@@ -48,4 +48,5 @@ flutter run -d windows
 
 - 本地使用 `flutter run` 调试。直接运行 `flutter build apk --release` 生成未签名包，供发布流程使用。
 - GitHub Actions 仅为 `main` 分支和 `v*` 标签签名。独立的签名任务使用 `android-release` 环境中的 `ANDROID_KEYSTORE_BASE64`（PKCS12，别名 `novelai-android`）与 `ANDROID_KEYSTORE_PASSWORD`。拉取请求不使用签名密钥。
+- 只需 Android 包时，在 Actions 中手动运行 `CI & Release` 并勾选 `android_only`，或在推送到 `main` 的最后一条提交消息中加入 `[android-only]`。流程保留测试和签名，产物在 `novelai-desktop-android` 中，不会自动改动任何发布附件。
 - 签名后核对证书 SHA-256 指纹 `2a53f2b984aba5e803638b24fad38d30934ce6d52982c8967b417b8fe6295552`。可以用 Android SDK 的 `apksigner verify --print-certs NovelAI-Studio-Android.apk` 复核。恢复配置时需使用原始签名库，重新生成证书会导致已安装的应用无法覆盖更新。
