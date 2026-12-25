@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 import '../l10n/app_strings.dart';
 import '../models/account_models.dart';
 import '../models/ai_models.dart';
+import '../models/drive_models.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
 import '../theme/app_theme.dart';
@@ -23,6 +24,7 @@ class AppPersistedState {
     this.imageBaseUrl = 'https://image.novelai.net',
     this.subscription,
     this.archive = const ArchiveConfig(),
+    this.drive = const GoogleDriveConfig(),
     this.snippets = const [],
     this.categories = const [],
     this.presets = const [],
@@ -41,6 +43,7 @@ class AppPersistedState {
   final String imageBaseUrl;
   final AccountSubscription? subscription;
   final ArchiveConfig archive;
+  final GoogleDriveConfig drive;
   final List<Snippet> snippets;
   final List<SnippetCategory> categories;
   final List<Preset> presets;
@@ -143,6 +146,9 @@ class StorageService {
         archive: json['archive'] is Map<String, dynamic>
             ? ArchiveConfig.fromJson(json['archive'] as Map<String, dynamic>)
             : const ArchiveConfig(),
+        drive: json['drive'] is Map<String, dynamic>
+            ? GoogleDriveConfig.fromJson(json['drive'] as Map<String, dynamic>)
+            : const GoogleDriveConfig(),
         snippets: snippets,
         categories: categories.isEmpty
             ? SnippetTreeHelper.defaultCategories
@@ -175,6 +181,7 @@ class StorageService {
       if (state.subscription != null)
         'subscription': state.subscription!.toJson(),
       'archive': state.archive.toJson(),
+      'drive': state.drive.toJson(),
       'snippets': state.snippets.map((e) => e.toJson()).toList(),
       'categories': state.categories.map((e) => e.toJson()).toList(),
       'presets': state.presets.map((e) => e.toJson()).toList(),
@@ -228,13 +235,21 @@ class StorageService {
       throw const FormatException('备份文件格式无效：根节点必须是 JSON 对象');
     }
 
-    final kind = (decoded['kind'] ?? 'novelai-desktop').toString();
-    final rawPresets = (decoded['presets'] as List<dynamic>? ?? const [])
-        .whereType<Map<String, dynamic>>()
-        .where((m) => m['deleted'] != true)
-        .map(Preset.fromJson)
-        .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
-        .toList();
+    final kind =
+        (decoded['kind'] ??
+                (decoded['schema'] == 1
+                    ? 'novelai-drive-sync'
+                    : 'novelai-desktop'))
+            .toString();
+    final rawPresets =
+        ((decoded['presets'] as List<dynamic>?) ??
+                (decoded['items'] as List<dynamic>?) ??
+                const [])
+            .whereType<Map<String, dynamic>>()
+            .where((m) => m['deleted'] != true)
+            .map(Preset.fromJson)
+            .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
+            .toList();
 
     final rawSnippets = (decoded['snippets'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
@@ -243,7 +258,9 @@ class StorageService {
         .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
         .toList();
 
-    final prefsMap = decoded['prefs'] as Map<String, dynamic>?;
+    final prefsMap =
+        (decoded['prefs'] as Map<String, dynamic>?) ??
+        (decoded['settings'] as Map<String, dynamic>?);
     final rawCategories =
         ((prefsMap?['snippetCategories'] as List<dynamic>?) ??
                 (decoded['categories'] as List<dynamic>?) ??

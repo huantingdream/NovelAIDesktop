@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
@@ -7,10 +8,12 @@ import 'package:uuid/uuid.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/models/account_models.dart';
 import '../core/models/ai_models.dart';
+import '../core/models/drive_models.dart';
 import '../core/models/gallery_models.dart';
 import '../core/models/generation_models.dart';
 import '../core/models/prompt_models.dart';
 import '../core/services/ai_prompt_service.dart';
+import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
 import '../core/services/novelai_api.dart';
 import '../core/services/novelai_auth.dart';
@@ -37,11 +40,13 @@ class AppController extends ChangeNotifier {
     StorageService? storage,
     ImageArchiveService? archiveService,
     AiPromptService? aiService,
+    GoogleDriveService? driveService,
     NovelAiAuthService? authService,
     NovelAiImageService? imageService,
   }) : _storage = storage ?? StorageService(),
        _archiveService = archiveService ?? ImageArchiveService(),
        _aiService = aiService ?? AiPromptService(),
+       _driveService = driveService ?? GoogleDriveService(),
        _customAuthService = authService,
        _customImageService = imageService;
 
@@ -50,8 +55,10 @@ class AppController extends ChangeNotifier {
   final StorageService _storage;
   final ImageArchiveService _archiveService;
   final AiPromptService _aiService;
+  final GoogleDriveService _driveService;
   final NovelAiAuthService? _customAuthService;
   final NovelAiImageService? _customImageService;
+  Timer? _driveAutoSyncTimer;
 
   // Navigation & UI preferences
   AppDestination _destination = AppDestination.studio;
@@ -108,8 +115,13 @@ class AppController extends ChangeNotifier {
   final List<AiConvertResult> _aiHistory = [];
   bool _isConvertingAi = false;
 
-  // Archive, gallery & usage
+  // Archive, Google Drive, gallery & usage
   ArchiveConfig _archive = const ArchiveConfig();
+  GoogleDriveConfig _drive = const GoogleDriveConfig();
+  bool _isConnectingDrive = false;
+  bool _isSyncingDrive = false;
+  int _pendingDriveUploads = 0;
+  String? _driveStatusMessage;
   String _resolvedSaveRootDir = '';
   List<GalleryItem> _galleryItems = [];
   bool _isScanningGallery = false;
@@ -173,6 +185,11 @@ class AppController extends ChangeNotifier {
   bool get isConvertingAi => _isConvertingAi;
 
   ArchiveConfig get archive => _archive;
+  GoogleDriveConfig get drive => _drive;
+  bool get isConnectingDrive => _isConnectingDrive;
+  bool get isSyncingDrive => _isSyncingDrive;
+  int get pendingDriveUploads => _pendingDriveUploads;
+  String? get driveStatusMessage => _driveStatusMessage;
   String get effectiveSaveRootDir => _archive.saveRootDir.trim().isNotEmpty
       ? _archive.saveRootDir.trim()
       : _resolvedSaveRootDir;
@@ -197,6 +214,7 @@ class AppController extends ChangeNotifier {
     _imageBaseUrl = state.imageBaseUrl;
     _subscription = state.subscription;
     _archive = state.archive;
+    _drive = state.drive;
     _snippets = List<Snippet>.from(state.snippets);
     _categories = List<SnippetCategory>.from(state.categories);
     _presets = List<Preset>.from(state.presets);
@@ -221,6 +239,13 @@ class AppController extends ChangeNotifier {
     if (isLoggedIn) {
       unawaited(refreshSubscription(silent: true));
     }
+    _restartDriveSyncTimer();
+  }
+
+  @override
+  void dispose() {
+    _driveAutoSyncTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> _persist() async {
@@ -235,6 +260,7 @@ class AppController extends ChangeNotifier {
           imageBaseUrl: _imageBaseUrl,
           subscription: _subscription,
           archive: _archive,
+          drive: _drive,
           snippets: _snippets,
           categories: _categories,
           presets: _presets,
@@ -593,6 +619,18 @@ class AppController extends ChangeNotifier {
           } catch (_) {
             // Keep generated image even if disk write fails
           }
+        }
+        if (_drive.isConnected && _drive.uploadImages) {
+          final relPath = ImageArchiveService.buildRelativePath(
+            dirTemplate: _archive.dirTemplate,
+            fileTemplate: _archive.fileTemplate,
+            when: item.createdAt,
+            presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
+            batchId: batchId,
+            index: i,
+            seed: item.seed,
+          );
+          unawaited(_uploadPngToDriveInBackground(relPath, item.bytes));
         }
         finalResults.add(item);
       }
@@ -1187,6 +1225,187 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     unawaited(_persist());
     unawaited(refreshGallery());
+  }
+
+  // ---- Google Drive Upload & Config Sync ----
+
+  void updateDriveConfig(GoogleDriveConfig next) {
+    _drive = next;
+    _restartDriveSyncTimer();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void _restartDriveSyncTimer() {
+    _driveAutoSyncTimer?.cancel();
+    if (_drive.isConnected &&
+        _drive.autoSync &&
+        (_drive.syncConfig || _drive.syncStats)) {
+      _driveAutoSyncTimer = Timer.periodic(
+        const Duration(minutes: 5),
+        (_) => unawaited(syncGoogleDriveNow(silent: true)),
+      );
+    }
+  }
+
+  Future<void> connectGoogleDrive() async {
+    if (_isConnectingDrive) return;
+    _isConnectingDrive = true;
+    _driveStatusMessage = null;
+    notifyListeners();
+    try {
+      final connected = await _driveService.connectInteractive(_drive);
+      _drive = connected;
+      _driveStatusMessage = '已连接 Google Drive（${connected.accountName}）';
+      _restartDriveSyncTimer();
+      await _persist();
+    } catch (e) {
+      _driveStatusMessage = e.toString();
+      rethrow;
+    } finally {
+      _isConnectingDrive = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnectGoogleDrive() async {
+    _driveAutoSyncTimer?.cancel();
+    _drive = _drive.disconnected();
+    _driveStatusMessage = '已断开 Google Drive 连接';
+    notifyListeners();
+    await _persist();
+  }
+
+  Future<void> _uploadPngToDriveInBackground(
+    String relativePath,
+    Uint8List bytes,
+  ) async {
+    _pendingDriveUploads++;
+    notifyListeners();
+    try {
+      final res = await _driveService.uploadPng(
+        config: _drive,
+        relativePath: relativePath,
+        bytes: bytes,
+      );
+      _drive = res.updatedConfig;
+      _driveStatusMessage = '已直传 Google Drive：${res.fileName}';
+      await _persist();
+    } catch (e) {
+      _driveStatusMessage = 'Drive 上传失败：$e';
+    } finally {
+      _pendingDriveUploads = (_pendingDriveUploads - 1).clamp(0, 999);
+      notifyListeners();
+    }
+  }
+
+  Future<DriveSyncResult> syncGoogleDriveNow({bool silent = false}) async {
+    if (!_drive.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    if (_isSyncingDrive) {
+      return const DriveSyncResult(
+        pulledPresets: 0,
+        pulledSnippets: 0,
+        pulledEvents: 0,
+        uploadedSnapshot: false,
+        remoteFileCount: 0,
+      );
+    }
+    _isSyncingDrive = true;
+    if (!silent) _driveStatusMessage = null;
+    notifyListeners();
+
+    try {
+      final localJson = _storage.buildPortableBackupJson(
+        AppPersistedState(
+          themePreset: _themePreset,
+          language: _language,
+          sidebarExpanded: _sidebarExpanded,
+          archive: _archive,
+          snippets: _drive.syncConfig ? _snippets : const [],
+          categories: _drive.syncConfig ? _categories : const [],
+          presets: _drive.syncConfig ? _presets : const [],
+          usageEvents: _drive.syncStats ? _usageEvents : const [],
+        ),
+      );
+
+      final exchange = await _driveService.exchangeSyncSnapshots(
+        config: _drive,
+        localPayloadJson: localJson,
+      );
+
+      var pulledPresets = 0;
+      var pulledSnippets = 0;
+      var pulledEvents = 0;
+
+      for (final raw in exchange.remotePayloads) {
+        try {
+          final parsed = _storage.parseBackupJson(raw);
+          if (_drive.syncConfig) {
+            final presetIds = _presets.map((e) => e.id).toSet();
+            for (final p in parsed.presets) {
+              if (!presetIds.contains(p.id)) {
+                _presets = [..._presets, p];
+                presetIds.add(p.id);
+                pulledPresets++;
+              }
+            }
+            final snippetIds = _snippets.map((e) => e.id).toSet();
+            for (final s in parsed.snippets) {
+              if (!snippetIds.contains(s.id)) {
+                _snippets = [..._snippets, s];
+                snippetIds.add(s.id);
+                pulledSnippets++;
+              }
+            }
+            if (parsed.categories.isNotEmpty) {
+              _categories = SnippetTreeHelper.allCategories(_snippets, [
+                ..._categories,
+                ...parsed.categories,
+              ]);
+            }
+          }
+          if (_drive.syncStats) {
+            final eventIds = _usageEvents.map((e) => e.id).toSet();
+            for (final e in parsed.events) {
+              if (!eventIds.contains(e.id)) {
+                _usageEvents = [..._usageEvents, e];
+                eventIds.add(e.id);
+                pulledEvents++;
+              }
+            }
+            _usageEvents.sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
+          }
+        } catch (_) {}
+      }
+
+      _drive = exchange.updatedConfig;
+      _driveStatusMessage =
+          'Drive 同步完成（拉取预设 $pulledPresets / 词块 $pulledSnippets / 统计 $pulledEvents）';
+      await _persist();
+
+      return DriveSyncResult(
+        pulledPresets: pulledPresets,
+        pulledSnippets: pulledSnippets,
+        pulledEvents: pulledEvents,
+        uploadedSnapshot: true,
+        remoteFileCount: exchange.remotePayloads.length,
+      );
+    } catch (e) {
+      _driveStatusMessage = e.toString();
+      if (!silent) rethrow;
+      return const DriveSyncResult(
+        pulledPresets: 0,
+        pulledSnippets: 0,
+        pulledEvents: 0,
+        uploadedSnapshot: false,
+        remoteFileCount: 0,
+      );
+    } finally {
+      _isSyncingDrive = false;
+      notifyListeners();
+    }
   }
 
   Future<void> refreshGallery() async {

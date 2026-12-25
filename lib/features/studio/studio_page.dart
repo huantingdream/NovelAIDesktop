@@ -842,11 +842,31 @@ class _StudioPageState extends State<StudioPage> {
               const SizedBox(width: 5),
               Expanded(
                 child: Text(
-                  c.archive.autoSave
-                      ? (zh
-                            ? '自动存图：${c.archive.dirTemplate}/${c.archive.fileTemplate}.png'
-                            : 'Auto-save: ${c.archive.dirTemplate}/${c.archive.fileTemplate}.png')
-                      : (zh ? '自动存图已关闭' : 'Auto-save OFF'),
+                  () {
+                    final localOn = c.archive.autoSave;
+                    final driveOn = c.drive.isConnected && c.drive.uploadImages;
+                    if (c.pendingDriveUploads > 0) {
+                      return zh
+                          ? '正在直传 Google Drive (${c.pendingDriveUploads})...'
+                          : 'Uploading to Google Drive (${c.pendingDriveUploads})...';
+                    }
+                    if (localOn && driveOn) {
+                      return zh
+                          ? '本地 + Google Drive 双端自动存图已开启'
+                          : 'Local + Google Drive auto-save ON';
+                    }
+                    if (driveOn) {
+                      return zh
+                          ? 'Google Drive 自动直传：${c.drive.rootFolderName}/'
+                          : 'Google Drive upload: ${c.drive.rootFolderName}/';
+                    }
+                    if (localOn) {
+                      return zh
+                          ? '本地存图：${c.archive.dirTemplate}/${c.archive.fileTemplate}.png'
+                          : 'Local save: ${c.archive.dirTemplate}/${c.archive.fileTemplate}.png';
+                    }
+                    return zh ? '自动存图已关闭' : 'Auto-save OFF';
+                  }(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: palette.mutedText, fontSize: 11),

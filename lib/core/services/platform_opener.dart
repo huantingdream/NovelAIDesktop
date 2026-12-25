@@ -24,4 +24,14 @@ abstract final class PlatformOpener {
       await Process.run('xdg-open', [dirPath]);
     }
   }
+
+  static Future<void> openUrl(String url) async {
+    if (Platform.isMacOS) {
+      await Process.run('open', [url]);
+    } else if (Platform.isWindows) {
+      await Process.run('cmd', ['/c', 'start', '', url]);
+    } else {
+      await Process.run('xdg-open', [url]);
+    }
+  }
 }

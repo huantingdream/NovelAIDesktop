@@ -25,6 +25,9 @@ class _SettingsPageState extends State<SettingsPage> {
   int _section = 0;
   late final TextEditingController _dirTemplateCtrl;
   late final TextEditingController _fileTemplateCtrl;
+  late final TextEditingController _driveClientIdCtrl;
+  late final TextEditingController _driveClientSecretCtrl;
+  late final TextEditingController _driveFolderCtrl;
   late final TextEditingController _apiBaseCtrl;
   late final TextEditingController _imageBaseCtrl;
 
@@ -34,6 +37,9 @@ class _SettingsPageState extends State<SettingsPage> {
     final c = widget.controller;
     _dirTemplateCtrl = TextEditingController(text: c.archive.dirTemplate);
     _fileTemplateCtrl = TextEditingController(text: c.archive.fileTemplate);
+    _driveClientIdCtrl = TextEditingController(text: c.drive.clientId);
+    _driveClientSecretCtrl = TextEditingController(text: c.drive.clientSecret);
+    _driveFolderCtrl = TextEditingController(text: c.drive.rootFolderName);
     _apiBaseCtrl = TextEditingController(text: c.apiBaseUrl);
     _imageBaseCtrl = TextEditingController(text: c.imageBaseUrl);
   }
@@ -42,6 +48,9 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     _dirTemplateCtrl.dispose();
     _fileTemplateCtrl.dispose();
+    _driveClientIdCtrl.dispose();
+    _driveClientSecretCtrl.dispose();
+    _driveFolderCtrl.dispose();
     _apiBaseCtrl.dispose();
     _imageBaseCtrl.dispose();
     super.dispose();
@@ -399,8 +408,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 (
                   value: 1,
-                  icon: Icons.save_alt_rounded,
-                  label: zh ? '自动存图' : 'Auto-Save',
+                  icon: Icons.cloud_upload_outlined,
+                  label: zh ? '存图与 Drive' : 'Save & Drive',
                 ),
                 (
                   value: 2,
@@ -551,102 +560,371 @@ class _SettingsPageState extends State<SettingsPage> {
       seed: 1234567890,
     );
 
-    return SectionCard(
-      title: zh ? '自动本地存图规则' : 'Automatic Local Image Saving',
-      subtitle: zh ? '每次生图完成后自动逐字节保留完整 NovelAI PNG 元数据并写入本地磁盘' : 'Saves original PNGs with full NovelAI metadata automatically after each generation',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          StudioSwitchRow(
-            label: zh ? '生图后自动保存原图到本地' : 'Auto-save generated PNGs',
-            value: c.archive.autoSave,
-            onChanged: (v) =>
-                c.updateArchiveConfig(c.archive.copyWith(autoSave: v)),
-          ),
-          const SizedBox(height: 8),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.folder_outlined),
-            title: Text(zh ? '本地存图根目录' : 'Save Root Directory'),
-            subtitle: Text(c.effectiveSaveRootDir),
-            trailing: Wrap(
-              spacing: 8,
-              children: [
-                OutlinedButton(
-                  onPressed: _pickSaveFolder,
-                  child: Text(zh ? '选择目录' : 'Choose Folder'),
-                ),
-                TextButton(
-                  onPressed: c.effectiveSaveRootDir.isEmpty
-                      ? null
-                      : () => PlatformOpener.openDirectory(
-                          c.effectiveSaveRootDir,
-                        ),
-                  child: Text(zh ? '打开' : 'Open'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
+    final drive = c.drive;
+    final palette = StudioPalette.of(context);
+    final lastSyncStr = drive.lastSyncAtMs > 0
+        ? DateTime.fromMillisecondsSinceEpoch(drive.lastSyncAtMs)
+              .toLocal()
+              .toString()
+              .substring(0, 19)
+        : (zh ? '尚未同步' : 'Never');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionCard(
+          title: zh ? '自动本地存图规则' : 'Automatic Local Image Saving',
+          subtitle: zh ? '每次生图完成后自动逐字节保留完整 NovelAI PNG 元数据并写入本地磁盘' : 'Saves original PNGs with full NovelAI metadata automatically after each generation',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: TextField(
-                  controller: _dirTemplateCtrl,
-                  decoration: InputDecoration(
-                    labelText: zh ? '子目录模板' : 'Subfolder Template',
-                    helperText: '{date}, {preset}, {id}',
-                  ),
-                  onChanged: (_) => setState(() {}),
+              StudioSwitchRow(
+                label: zh ? '生图后自动保存原图到本地' : 'Auto-save generated PNGs',
+                value: c.archive.autoSave,
+                onChanged: (v) =>
+                    c.updateArchiveConfig(c.archive.copyWith(autoSave: v)),
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.folder_outlined),
+                title: Text(zh ? '本地存图根目录' : 'Save Root Directory'),
+                subtitle: Text(c.effectiveSaveRootDir),
+                trailing: Wrap(
+                  spacing: 8,
+                  children: [
+                    OutlinedButton(
+                      onPressed: _pickSaveFolder,
+                      child: Text(zh ? '选择目录' : 'Choose Folder'),
+                    ),
+                    TextButton(
+                      onPressed: c.effectiveSaveRootDir.isEmpty
+                          ? null
+                          : () => PlatformOpener.openDirectory(
+                              c.effectiveSaveRootDir,
+                            ),
+                      child: Text(zh ? '打开' : 'Open'),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: TextField(
-                  controller: _fileTemplateCtrl,
-                  decoration: InputDecoration(
-                    labelText: zh ? '文件名模板' : 'Filename Template',
-                    helperText: '{time}, {seed}, {index}, {preset}',
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _dirTemplateCtrl,
+                      decoration: InputDecoration(
+                        labelText: zh ? '子目录模板' : 'Subfolder Template',
+                        helperText: '{date}, {preset}, {id}',
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
                   ),
-                  onChanged: (_) => setState(() {}),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: _fileTemplateCtrl,
+                      decoration: InputDecoration(
+                        labelText: zh ? '文件名模板' : 'Filename Template',
+                        helperText: '{time}, {seed}, {index}, {preset}',
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: palette.inputBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: Text(
+                  '${zh ? '保存路径预览（本地与 Drive 共用）：' : 'Path preview: '}$preview',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: () {
+                    c.updateArchiveConfig(
+                      c.archive.copyWith(
+                        dirTemplate: _dirTemplateCtrl.text.trim(),
+                        fileTemplate: _fileTemplateCtrl.text.trim(),
+                      ),
+                    );
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(zh ? '存图规则已保存' : 'Archive rules saved'),
+                      ),
+                    );
+                  },
+                  child: Text(zh ? '保存模板规则' : 'Save Template Rules'),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerLowest,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              '${zh ? '保存路径预览：' : 'Path preview: '}$preview',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              onPressed: () {
-                c.updateArchiveConfig(
-                  c.archive.copyWith(
-                    dirTemplate: _dirTemplateCtrl.text.trim(),
-                    fileTemplate: _fileTemplateCtrl.text.trim(),
+        ),
+        const SizedBox(height: 16),
+        SectionCard(
+          title: zh
+              ? 'Google Drive 原图直传与云同步'
+              : 'Google Drive Upload & Cloud Sync',
+          subtitle: zh
+              ? '支持同时直传原图 PNG 到 Google Drive，并跨设备同步预设、词块与统计（兼容 Chrome 插件同步目录，支持自动无感续期）'
+              : 'Direct PNG upload + cross-device sync for presets, snippets & stats (compatible with Chrome assistant)',
+          trailing: drive.isConnected
+              ? Wrap(
+                  spacing: 6,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () =>
+                          PlatformOpener.openUrl(drive.folderWebUrl),
+                      icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                      label: Text(zh ? '打开云端目录' : 'Open Drive'),
+                    ),
+                    TextButton(
+                      onPressed: c.disconnectGoogleDrive,
+                      child: Text(
+                        zh ? '断开连接' : 'Disconnect',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : null,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!drive.isConnected) ...[
+                Container(
+                  padding: const EdgeInsets.all(11),
+                  decoration: BoxDecoration(
+                    color: palette.accentSoft,
+                    borderRadius: BorderRadius.circular(9),
                   ),
-                );
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(zh ? '存图规则已保存' : 'Archive rules saved'),
+                  child: Text(
+                    zh
+                        ? '配置方法：在 Google Cloud 控制台启用 Google Drive API → 创建类型为「桌面应用 (Desktop app)」的 OAuth 2.0 客户端 → 填入客户端 ID（与密钥）后点击连接即可，使用本机 127.0.0.1 回调，无需配置重定向 URI，授权后自动续期。'
+                        : 'Setup: Enable Google Drive API in Google Cloud Console → Create a Desktop app OAuth 2.0 Client → Paste Client ID (& Secret) and click Connect.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(height: 1.45),
                   ),
-                );
-              },
-              child: Text(zh ? '保存模板规则' : 'Save Template Rules'),
-            ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _driveClientIdCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? 'Google OAuth 客户端 ID' : 'OAuth Client ID',
+                    hintText: 'xxxxxxxx.apps.googleusercontent.com',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: TextField(
+                        controller: _driveClientSecretCtrl,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          labelText: zh
+                              ? '客户端密钥 Client Secret（桌面应用必填）'
+                              : 'Client Secret (Desktop OAuth)',
+                          hintText: 'GOCSPX-...',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _driveFolderCtrl,
+                        decoration: InputDecoration(
+                          labelText: zh ? '云端根目录名' : 'Drive Folder',
+                          hintText: 'NovelAI',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: c.isConnectingDrive
+                        ? null
+                        : () async {
+                            c.updateDriveConfig(
+                              drive.copyWith(
+                                clientId: _driveClientIdCtrl.text.trim(),
+                                clientSecret: _driveClientSecretCtrl.text
+                                    .trim(),
+                                rootFolderName:
+                                    _driveFolderCtrl.text.trim().isEmpty
+                                    ? 'NovelAI'
+                                    : _driveFolderCtrl.text.trim(),
+                              ),
+                            );
+                            try {
+                              await c.connectGoogleDrive();
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    zh
+                                        ? 'Google Drive 已连接！'
+                                        : 'Google Drive connected!',
+                                  ),
+                                ),
+                              );
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(e.toString())),
+                              );
+                            }
+                          },
+                    icon: c.isConnectingDrive
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cloud_done_outlined, size: 16),
+                    label: Text(
+                      c.isConnectingDrive
+                          ? (zh ? '等待浏览器授权...' : 'Waiting for browser...')
+                          : (zh ? '连接 Google Drive' : 'Connect Google Drive'),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: palette.elevatedBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: palette.hairline),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.cloud_done_rounded,
+                        color: Color(0xFF4ADE80),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '${drive.accountName}${drive.accountEmail.isNotEmpty ? ' (${drive.accountEmail})' : ''}',
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(fontWeight: FontWeight.w600),
+                            ),
+                            Text(
+                              '${zh ? '云端目录：' : 'Folder: '}${drive.rootFolderName}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr',
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(color: palette.mutedText),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: c.isSyncingDrive
+                            ? null
+                            : () async {
+                                try {
+                                  final r = await c.syncGoogleDriveNow();
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        zh
+                                            ? '同步完成：新增预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
+                                            : 'Synced: +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
+                                      ),
+                                    ),
+                                  );
+                                } catch (e) {
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              },
+                        icon: c.isSyncingDrive
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.sync_rounded, size: 16),
+                        label: Text(
+                          c.isSyncingDrive
+                              ? (zh ? '同步中...' : 'Syncing...')
+                              : (zh ? '立即同步 Drive' : 'Sync Now'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                StudioSwitchRow(
+                  label: zh
+                      ? '生图后自动直传原图到 Google Drive'
+                      : 'Auto-upload PNGs to Google Drive',
+                  subtitle: zh
+                      ? '与本地存图独立开关，可同时开启双备份'
+                      : 'Runs in background alongside local auto-save',
+                  value: drive.uploadImages,
+                  onChanged: (v) =>
+                      c.updateDriveConfig(drive.copyWith(uploadImages: v)),
+                ),
+                StudioSwitchRow(
+                  label: zh
+                      ? '跨设备同步预设、词块与分类标签'
+                      : 'Sync presets, snippets & categories',
+                  subtitle: zh ? '不含明文密码与 API Key，兼容读取 Chrome 插件同步文件' : 'Excludes secrets; reads Chrome assistant sync files too',
+                  value: drive.syncConfig,
+                  onChanged: (v) =>
+                      c.updateDriveConfig(drive.copyWith(syncConfig: v)),
+                ),
+                StudioSwitchRow(
+                  label: zh ? '跨设备同步生图用量统计' : 'Sync usage statistics',
+                  value: drive.syncStats,
+                  onChanged: (v) =>
+                      c.updateDriveConfig(drive.copyWith(syncStats: v)),
+                ),
+                StudioSwitchRow(
+                  label: zh ? '每 5 分钟自动后台同步' : 'Auto-sync every 5 minutes',
+                  value: drive.autoSync,
+                  onChanged: (v) =>
+                      c.updateDriveConfig(drive.copyWith(autoSync: v)),
+                ),
+              ],
+              if (c.driveStatusMessage != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  c.driveStatusMessage!,
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.mutedText),
+                ),
+              ],
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
