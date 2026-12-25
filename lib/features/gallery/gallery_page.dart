@@ -577,8 +577,8 @@ class _GalleryPageState extends State<GalleryPage> {
               const SizedBox(height: 10),
               Text(
                 zh
-                    ? '云端目录「${c.drive.rootFolderName}/」暂未找到匹配图片'
-                    : 'No images found in Drive folder "${c.drive.rootFolderName}/"',
+                    ? '云端目录「${c.drive.folderPath}/」暂未找到匹配图片'
+                    : 'No images found in Drive folder "${c.drive.folderPath}/"',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ],

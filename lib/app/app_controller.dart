@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -14,6 +15,7 @@ import '../core/models/gallery_models.dart';
 import '../core/models/generation_models.dart';
 import '../core/models/prompt_models.dart';
 import '../core/services/ai_prompt_service.dart';
+import '../core/services/drive_sync.dart';
 import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
 import '../core/services/novelai_api.dart';
@@ -264,8 +266,12 @@ class AppController extends ChangeNotifier {
     if (isLoggedIn) {
       unawaited(refreshSubscription(silent: true));
     }
-    if (_drive.isConnected) {
+    if (_drive.hasGrant && !_drive.isConnected && isLoggedIn) {
+      unawaited(_bindLegacyDrive());
+    } else if (_drive.isConnected && isLoggedIn) {
       unawaited(refreshCloudImages(silent: true));
+    } else if (!isLoggedIn && _drive.isConnected) {
+      _drive = _drive.disconnected();
     }
     _restartDriveSyncTimer();
   }
@@ -397,7 +403,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       final sub = await _authService.fetchSubscription(token.trim());
-      _novelAiToken = token.trim();
+      _prepareLogin(token.trim());
       _subscription = sub;
       await _persist();
     } catch (e) {
@@ -425,7 +431,7 @@ class AppController extends ChangeNotifier {
         accessToken,
         accountHint: email.trim(),
       );
-      _novelAiToken = accessToken;
+      _prepareLogin(accessToken);
       _subscription = sub;
       await _persist();
     } catch (e) {
@@ -458,7 +464,14 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  void _prepareLogin(String token) {
+    if (_novelAiToken.isNotEmpty && _novelAiToken != token) _clearDrive();
+    _novelAiToken = token;
+    if (_drive.hasGrant && !_drive.isConnected) unawaited(_bindLegacyDrive());
+  }
+
   Future<void> logout() async {
+    _clearDrive();
     _novelAiToken = '';
     _subscription = null;
     _authError = null;
@@ -1579,6 +1592,23 @@ class AppController extends ChangeNotifier {
 
   // ---- Google Drive Upload & Config Sync ----
 
+  Future<void> _bindLegacyDrive() async {
+    final previous = _drive;
+    final token = _novelAiToken;
+    try {
+      final owner = await _authService.fetchDriveOwner(token);
+      if (_drive != previous || _novelAiToken != token) return;
+      final bound = await _driveService.bindAccountFolder(previous, owner);
+      if (_drive != previous || _novelAiToken != token) return;
+      updateDriveConfig(bound);
+      await refreshCloudImages(silent: true);
+    } catch (e) {
+      if (_drive != previous) return;
+      _driveStatusMessage = e.toString();
+      notifyListeners();
+    }
+  }
+
   void updateDriveConfig(GoogleDriveConfig next) {
     _drive = next;
     _restartDriveSyncTimer();
@@ -1604,7 +1634,13 @@ class AppController extends ChangeNotifier {
     _driveStatusMessage = null;
     notifyListeners();
     try {
-      final connected = await _driveService.connectInteractive(_drive);
+      final token = _novelAiToken;
+      final owner = await _authService.fetchDriveOwner(token);
+      if (token != _novelAiToken) return;
+      final connected = await _driveService.connectInteractive(
+        _drive.copyWith(owner: owner),
+      );
+      if (token != _novelAiToken) return;
       _drive = connected;
       _driveStatusMessage =
           '已连接 Google Drive（${connected.accountName}），正在同步历史数据...';
@@ -1622,11 +1658,16 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnectGoogleDrive() async {
+  void _clearDrive() {
     _driveAutoSyncTimer?.cancel();
     _drive = _drive.disconnected();
     _cloudImages = [];
     _cloudImageCache.clear();
+    _driveStatusMessage = null;
+  }
+
+  Future<void> disconnectGoogleDrive() async {
+    _clearDrive();
     _driveStatusMessage = '已断开 Google Drive 连接';
     notifyListeners();
     await _persist();
@@ -1638,7 +1679,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       final res = await _driveService.listCloudImages(config: _drive);
-      _drive = res.updatedConfig;
+      if (!_acceptDriveToken(res.updatedConfig)) return;
       final existingMetaById = {
         for (final item in _cloudImages)
           if (item.meta != null) item.id: item.meta!,
@@ -1673,7 +1714,7 @@ class AppController extends ChangeNotifier {
         config: _drive,
         fileId: img.id,
       );
-      _drive = res.updatedConfig;
+      if (!_acceptDriveToken(res.updatedConfig)) return null;
       if (_cloudImageCache.length >= 24) {
         _cloudImageCache.remove(_cloudImageCache.keys.first);
       }
@@ -1704,6 +1745,7 @@ class AppController extends ChangeNotifier {
       throw const GoogleDriveException('下载云端图片失败');
     }
     final cleanFolderSegments = img.folderPath
+        .replaceAll(r'\', '/')
         .split('/')
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty && s != '根目录')
@@ -1740,6 +1782,7 @@ class AppController extends ChangeNotifier {
       }
       for (final img in _cloudImages.take(limit)) {
         final cleanFolderSegments = img.folderPath
+            .replaceAll(r'\', '/')
             .split('/')
             .map((s) => s.trim())
             .where((s) => s.isNotEmpty && s != '根目录')
@@ -1790,7 +1833,7 @@ class AppController extends ChangeNotifier {
         relativePath: relativePath,
         bytes: bytes,
       );
-      _drive = res.updatedConfig;
+      if (!_acceptDriveToken(res.updatedConfig)) return;
       _driveStatusMessage = '已直传 Google Drive：${res.fileName}';
       await _persist();
     } catch (e) {
@@ -1801,141 +1844,152 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<DriveSyncResult> syncGoogleDriveNow({bool silent = false}) async {
+  // Cloud image operations can finish after a settings change or disconnect.
+  // Only copy credentials from their results, never stale sync preferences.
+  bool _acceptDriveToken(GoogleDriveConfig result) {
+    if (!_drive.isConnected ||
+        result.rootFolderId != _drive.rootFolderId ||
+        result.accountEmail != _drive.accountEmail ||
+        result.clientId != _drive.clientId) {
+      return false;
+    }
+    if (result.tokenExpiresAtMs > _drive.tokenExpiresAtMs) {
+      _drive = _drive.copyWith(
+        accessToken: result.accessToken,
+        tokenExpiresAtMs: result.tokenExpiresAtMs,
+        grantedScope: result.grantedScope,
+      );
+    }
+    return true;
+  }
+
+  AppPersistedState _syncState() => AppPersistedState(
+    drive: _drive,
+    archive: _archive,
+    snippets: _drive.syncConfig ? List.of(_snippets) : const [],
+    categories: _drive.syncConfig ? List.of(_categories) : const [],
+    presets: _drive.syncConfig ? List.of(_presets) : const [],
+    usageEvents: _drive.syncStats ? List.of(_usageEvents) : const [],
+  );
+
+  Future<DriveSyncResult> syncGoogleDriveNow({
+    bool silent = false,
+    Future<DriveConflictPolicy?> Function(int count)? resolveConflicts,
+  }) async {
+    const skipped = DriveSyncResult(
+      pulledPresets: 0,
+      pulledSnippets: 0,
+      pulledEvents: 0,
+      uploadedSnapshot: false,
+      remoteFileCount: 0,
+    );
     if (!_drive.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
-    if (_isSyncingDrive) {
-      return const DriveSyncResult(
-        pulledPresets: 0,
-        pulledSnippets: 0,
-        pulledEvents: 0,
-        uploadedSnapshot: false,
-        remoteFileCount: 0,
-      );
+    if (_isSyncingDrive || (!_drive.syncConfig && !_drive.syncStats)) {
+      return skipped;
     }
+    final start = _drive;
     _isSyncingDrive = true;
     if (!silent) _driveStatusMessage = null;
     notifyListeners();
 
+    bool sameSession() =>
+        _drive.isConnected &&
+        start.rootFolderId == _drive.rootFolderId &&
+        start.deviceId == _drive.deviceId &&
+        start.accountEmail == _drive.accountEmail &&
+        start.clientId == _drive.clientId &&
+        start.syncConfig == _drive.syncConfig &&
+        start.syncStats == _drive.syncStats &&
+        start.conflictPolicy == _drive.conflictPolicy;
     try {
-      final localJson = _storage.buildPortableBackupJson(
-        AppPersistedState(
-          themePreset: _themePreset,
-          language: _language,
-          sidebarExpanded: _sidebarExpanded,
-          archive: _archive,
-          snippets: _drive.syncConfig ? _snippets : const [],
-          categories: _drive.syncConfig ? _categories : const [],
-          presets: _drive.syncConfig ? _presets : const [],
-          usageEvents: _drive.syncStats ? _usageEvents : const [],
-        ),
-      );
-
-      final exchange = await _driveService.exchangeSyncSnapshots(
-        config: _drive,
-        localPayloadJson: localJson,
-      );
-
-      var pulledPresets = 0;
-      var pulledSnippets = 0;
-      var pulledEvents = 0;
-
-      for (final raw in exchange.remotePayloads) {
-        try {
-          final parsed = _storage.parseBackupJson(raw);
-          if (_drive.syncConfig) {
-            final presetIdxById = {
-              for (var i = 0; i < _presets.length; i++) _presets[i].id: i,
-            };
-            for (final p in parsed.presets) {
-              final existingIdx = presetIdxById[p.id];
-              if (existingIdx == null) {
-                _presets = [..._presets, p];
-                presetIdxById[p.id] = _presets.length - 1;
-                pulledPresets++;
-              } else if ((p.updatedAt ?? 0) >
-                  (_presets[existingIdx].updatedAt ?? 0)) {
-                _presets[existingIdx] = p;
-                pulledPresets++;
-              }
-            }
-            final snippetIdxById = {
-              for (var i = 0; i < _snippets.length; i++) _snippets[i].id: i,
-            };
-            for (final s in parsed.snippets) {
-              final existingIdx = snippetIdxById[s.id];
-              if (existingIdx == null) {
-                _snippets = [..._snippets, s];
-                snippetIdxById[s.id] = _snippets.length - 1;
-                pulledSnippets++;
-              } else if ((s.updatedAt ?? 0) >
-                  (_snippets[existingIdx].updatedAt ?? 0)) {
-                _snippets[existingIdx] = s;
-                pulledSnippets++;
-              }
-            }
-            if (parsed.categories.isNotEmpty) {
-              final mergedCats = <String, SnippetCategory>{
-                for (final c in _categories) c.name: c,
-              };
-              for (final incoming in parsed.categories) {
-                final existing = mergedCats[incoming.name];
-                if (existing == null) {
-                  mergedCats[incoming.name] = incoming;
-                } else {
-                  mergedCats[incoming.name] = existing.copyWith(
-                    subgroups: {
-                      ...existing.subgroups,
-                      ...incoming.subgroups,
-                    }.toList(),
-                  );
-                }
-              }
-              _categories = SnippetTreeHelper.allCategories(
-                _snippets,
-                mergedCats.values.toList(),
-              );
-            }
+      final batch = await _driveService.readSyncSnapshots(config: start);
+      if (!sameSession() || !_acceptDriveToken(batch.updatedConfig)) {
+        return skipped;
+      }
+      final local = _syncState();
+      final plan = DriveSyncPlan(_storage, batch.remotePayloads);
+      var policy = start.conflictPolicy;
+      var result = plan.resolve(local, policy);
+      if (policy == DriveConflictPolicy.ask && result.conflicts > 0) {
+        if (result.fingerprint == start.resolvedConflictHash) {
+          policy = DriveConflictPolicy.local;
+        } else {
+          final choice = silent
+              ? null
+              : await resolveConflicts?.call(result.conflicts);
+          if (!sameSession()) return skipped;
+          if (choice == null || choice == DriveConflictPolicy.ask) {
+            _driveStatusMessage = strings.zh
+                ? '同步已暂停，发现 ${result.conflicts} 项冲突。点击「立即同步 Drive」选择处理方式。'
+                : 'Sync paused for ${result.conflicts} conflicts. Choose Sync Now to resolve them.';
+            return skipped;
           }
-          if (_drive.syncStats) {
-            final eventIds = _usageEvents.map((e) => e.id).toSet();
-            for (final e in parsed.events) {
-              if (!eventIds.contains(e.id)) {
-                _usageEvents = [..._usageEvents, e];
-                eventIds.add(e.id);
-                pulledEvents++;
-              }
-            }
-            _usageEvents.sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
-          }
-        } catch (_) {}
+          policy = choice;
+        }
+        result = plan.resolve(local, policy);
+      }
+      // Do not overwrite edits made while the dialog or upload was in flight.
+      String contents(AppPersistedState state) => jsonEncode([
+        state.presets,
+        state.snippets,
+        state.categories,
+        state.usageEvents,
+      ]);
+      final baseline = contents(local);
+      bool unchanged() {
+        if (!sameSession()) return false;
+        if (contents(_syncState()) == baseline) return true;
+        _driveStatusMessage = strings.zh
+            ? '同步期间本地数据有变化，已保留本地修改，请重新同步。'
+            : 'Local edits were preserved. Please sync again.';
+        return false;
       }
 
-      _drive = exchange.updatedConfig;
-      _driveStatusMessage =
-          exchange.remotePayloads.isEmpty && !_drive.hasFullDriveScope
-          ? '未读取到历史同步文件：请点上方「升级授权」以允许读取 Chrome 插件目录'
-          : 'Drive 同步完成（发现 ${exchange.remotePayloads.length} 份同步快照 · 预设 $pulledPresets / 词块 $pulledSnippets / 统计 $pulledEvents）';
+      if (!unchanged()) return skipped;
+      final next = result.state;
+      final saved = await _driveService.writeSyncSnapshot(
+        config: batch.updatedConfig,
+        fileId: batch.fileId,
+        localPayloadJson: _storage.buildPortableBackupJson(next),
+      );
+      if (!unchanged() || !_acceptDriveToken(saved)) return skipped;
+      if (start.syncConfig) {
+        _presets = next.presets;
+        _snippets = next.snippets;
+        _categories = next.categories;
+      }
+      if (start.syncStats) _usageEvents = next.usageEvents;
+      _drive = _drive.copyWith(
+        deviceId: saved.deviceId,
+        lastSyncAtMs: saved.lastSyncAtMs,
+        resolvedConflictHash:
+            start.conflictPolicy == DriveConflictPolicy.ask &&
+                result.conflicts > 0
+            ? plan.resolve(next, DriveConflictPolicy.ask).fingerprint
+            : '',
+      );
+      final count = batch.remotePayloads.length;
+      _driveStatusMessage = count == 0 && !_drive.hasFullDriveScope
+          ? (strings.zh
+                ? '未读取到历史同步文件，请升级授权以读取 Chrome 插件目录'
+                : 'Upgrade authorization to read Chrome snapshots.')
+          : (strings.zh
+                ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 统计 ${result.events}）'
+                : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.events} events)');
       await _persist();
-
       return DriveSyncResult(
-        pulledPresets: pulledPresets,
-        pulledSnippets: pulledSnippets,
-        pulledEvents: pulledEvents,
+        pulledPresets: result.presets,
+        pulledSnippets: result.snippets,
+        pulledEvents: result.events,
         uploadedSnapshot: true,
-        remoteFileCount: exchange.remotePayloads.length,
+        remoteFileCount: count,
       );
     } catch (e) {
       _driveStatusMessage = e.toString();
       if (!silent) rethrow;
-      return const DriveSyncResult(
-        pulledPresets: 0,
-        pulledSnippets: 0,
-        pulledEvents: 0,
-        uploadedSnapshot: false,
-        remoteFileCount: 0,
-      );
+      return skipped;
     } finally {
       _isSyncingDrive = false;
       notifyListeners();

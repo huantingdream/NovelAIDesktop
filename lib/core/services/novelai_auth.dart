@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
 
@@ -25,6 +26,51 @@ class NovelAiAuthService {
 
   final http.Client _client;
   final String apiBaseUrl;
+
+  /// Match novelai-chrome-assistant/src/wire.ts accountId exactly.
+  static String? driveOwner(Map<String, dynamic> data) {
+    final info = data['information'] ?? data;
+    if (info is! Map) return null;
+    final id = info['id'];
+    final email = info['plainTextEmail'];
+    final created = info['accountCreatedAt'];
+    String? identity;
+    if (id is String && id.isNotEmpty || id is num && id != 0) {
+      identity = id.toString();
+    } else if (email is String && email.trim().isNotEmpty) {
+      identity = email.trim().toLowerCase();
+    } else if (created is num && created.isFinite && created > 0) {
+      identity =
+          'created:${created == created.toInt() ? created.toInt() : created}';
+    }
+    if (identity == null) return null;
+    return sha256
+        .convert(utf8.encode('nai-assistant/v1/$identity'))
+        .toString()
+        .substring(0, 32);
+  }
+
+  Future<String> fetchDriveOwner(String token) async {
+    if (token.isEmpty) {
+      throw const NovelAiAuthException('请先登录 NovelAI，再连接 Google Drive');
+    }
+    for (final base in _candidateBases(apiBaseUrl)) {
+      for (final path in ['/user/data', '/user/information']) {
+        final r = await _client
+            .get(
+              Uri.parse('$base$path'),
+              headers: {'Authorization': 'Bearer $token'},
+            )
+            .timeout(const Duration(seconds: 15));
+        if (r.statusCode != 200) continue;
+        final owner = driveOwner(
+          jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>,
+        );
+        if (owner != null) return owner;
+      }
+    }
+    throw const NovelAiAuthException('无法识别 NovelAI 账号，已暂停 Drive 同步。请重新登录后重试。');
+  }
 
   /// Derives the NovelAI login access key using Blake2b + Argon2id, matching
   /// NovelAI's official client authentication protocol.

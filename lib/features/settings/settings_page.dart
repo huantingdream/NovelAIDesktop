@@ -5,11 +5,14 @@ import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/ai_models.dart';
+import '../../core/models/drive_models.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
 
@@ -450,6 +453,13 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return SectionCard(
       title: zh ? '界面主题与语言' : 'Theme & Language',
+      trailing: OutlinedButton.icon(
+        onPressed: () => AppUpdateDialog.check(context, c),
+        icon: const Icon(Icons.system_update_alt_rounded, size: 15),
+        label: Text(
+          '${zh ? "检查更新" : "Check for updates"} · v${AppConstants.appVersion}',
+        ),
+      ),
       subtitle: zh
           ? '内置 5 套现代精调主题（支持深/浅多色域），以及即时中英文切换'
           : '5 curated modern studio themes and instant Chinese / English UI',
@@ -538,6 +548,49 @@ class _SettingsPageState extends State<SettingsPage> {
                 .toList(),
             selected: c.language,
             onChanged: c.setLanguage,
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _policyLabel(DriveConflictPolicy policy, bool zh) => switch (policy) {
+    DriveConflictPolicy.ask => zh ? '每次询问' : 'Ask each time',
+    DriveConflictPolicy.merge => zh ? '合并' : 'Merge',
+    DriveConflictPolicy.local => zh ? '保留本地' : 'Keep local',
+    DriveConflictPolicy.remote => zh ? '接受远端' : 'Use remote',
+  };
+
+  Future<DriveConflictPolicy?> _resolveConflicts(int count) async {
+    if (!mounted) return null;
+    final zh = widget.controller.strings.zh;
+    return showDialog<DriveConflictPolicy>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          zh ? 'Drive 同步发现 $count 项冲突' : 'Drive found $count conflicts',
+        ),
+        content: Text(
+          zh
+              ? '仅处理同一条记录的不同版本，双方新增的内容都会保留。合并时，预设和词块取较新版本，分类合并子分组，重复的用量记录保留本地版本。'
+              : 'Only conflicting records are affected. Additions from both sides are kept. Merge uses newer presets and snippets, combines subgroups and keeps local usage records for duplicate IDs.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          for (final policy in [
+            DriveConflictPolicy.local,
+            DriveConflictPolicy.remote,
+          ])
+            OutlinedButton(
+              onPressed: () => Navigator.pop(ctx, policy),
+              child: Text(_policyLabel(policy, zh)),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, DriveConflictPolicy.merge),
+            child: Text(_policyLabel(DriveConflictPolicy.merge, zh)),
           ),
         ],
       ),
@@ -881,7 +934,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ?.copyWith(fontWeight: FontWeight.w600),
                             ),
                             Text(
-                              '${zh ? '云端目录：' : 'Folder: '}${drive.rootFolderName}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr · ${zh ? '云图' : 'Cloud'} ${c.cloudImages.length}',
+                              '${zh ? '云端目录：' : 'Folder: '}${drive.folderPath}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr · ${zh ? '云图' : 'Cloud'} ${c.cloudImages.length}',
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(color: palette.mutedText),
                             ),
@@ -889,11 +942,16 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                       FilledButton.tonalIcon(
-                        onPressed: c.isSyncingDrive
+                        onPressed:
+                            c.isSyncingDrive ||
+                                (!drive.syncConfig && !drive.syncStats)
                             ? null
                             : () async {
                                 try {
-                                  final r = await c.syncGoogleDriveNow();
+                                  final r = await c.syncGoogleDriveNow(
+                                    resolveConflicts: _resolveConflicts,
+                                  );
+                                  if (!r.uploadedSnapshot) return;
                                   unawaited(c.refreshCloudImages(silent: true));
                                   if (!context.mounted) return;
                                   ScaffoldMessenger.of(context).showSnackBar(
@@ -962,6 +1020,39 @@ class _SettingsPageState extends State<SettingsPage> {
                   value: drive.autoSync,
                   onChanged: (v) =>
                       c.updateDriveConfig(drive.copyWith(autoSync: v)),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  zh ? '同步冲突处理' : 'Sync conflicts',
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+                const SizedBox(height: 8),
+                StudioSegment<DriveConflictPolicy>(
+                  items: DriveConflictPolicy.values
+                      .map(
+                        (p) =>
+                            (value: p, label: _policyLabel(p, zh), icon: null),
+                      )
+                      .toList(),
+                  selected: drive.conflictPolicy,
+                  onChanged: (p) => c.updateDriveConfig(
+                    c.drive.copyWith(
+                      conflictPolicy: p,
+                      resolvedConflictHash: '',
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  drive.conflictPolicy == DriveConflictPolicy.ask
+                      ? (zh
+                            ? '后台遇到冲突会暂停，点击「立即同步 Drive」处理。'
+                            : 'Background sync pauses on conflict. Choose Sync Now to resolve it.')
+                      : (zh
+                            ? '手动与后台同步均采用此规则，仅影响冲突项，保留双方新增内容。'
+                            : 'Applies to manual and background sync. Additions from both sides are kept.'),
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.mutedText),
                 ),
               ],
               if (c.driveStatusMessage != null) ...[

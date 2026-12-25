@@ -2,7 +2,7 @@
 ; Built automatically in GitHub Actions on windows-latest.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.1"
+  #define AppVersion "1.0.2"
 #endif
 
 [Setup]
@@ -40,4 +40,11 @@ Name: "{autoprograms}\NovelAI Desktop"; Filename: "{app}\novel_ai_desktop.exe"; 
 Name: "{autodesktop}\NovelAI Desktop"; Filename: "{app}\novel_ai_desktop.exe"; IconFilename: "{app}\novel_ai_desktop.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\novel_ai_desktop.exe"; Flags: nowait runasoriginaluser; Check: IsAppUpdate
 Filename: "{app}\novel_ai_desktop.exe"; Description: "{cm:LaunchProgram,NovelAI Desktop}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function IsAppUpdate(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:APPUPDATE|0}') = '1');
+end;

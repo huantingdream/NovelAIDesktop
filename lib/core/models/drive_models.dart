@@ -1,5 +1,7 @@
 import 'gallery_models.dart';
 
+enum DriveConflictPolicy { ask, merge, local, remote }
+
 class GoogleDriveConfig {
   const GoogleDriveConfig({
     this.clientId = '',
@@ -12,11 +14,14 @@ class GoogleDriveConfig {
     this.accountEmail = '',
     this.rootFolderId = '',
     this.rootFolderName = 'NovelAI',
+    this.owner = '',
     this.deviceId = '',
     this.uploadImages = false,
     this.syncConfig = false,
     this.syncStats = false,
     this.autoSync = true,
+    this.conflictPolicy = DriveConflictPolicy.ask,
+    this.resolvedConflictHash = '',
     this.lastSyncAtMs = 0,
   });
 
@@ -30,15 +35,24 @@ class GoogleDriveConfig {
   final String accountEmail;
   final String rootFolderId;
   final String rootFolderName;
+  // rootFolderId is the actual account folder, not its parent.
+  final String owner;
+  String get folderPath => owner.length == 32
+      ? '$rootFolderName/${owner.substring(0, 12)}'
+      : rootFolderName;
   final String deviceId;
   final bool uploadImages;
   final bool syncConfig;
   final bool syncStats;
   final bool autoSync;
+  final DriveConflictPolicy conflictPolicy;
+  final String resolvedConflictHash;
   final int lastSyncAtMs;
 
+  bool get hasGrant => accessToken.isNotEmpty || refreshToken.isNotEmpty;
   bool get isConnected =>
-      (accessToken.isNotEmpty || refreshToken.isNotEmpty) &&
+      hasGrant &&
+      RegExp(r'^[a-f0-9]{32}$').hasMatch(owner) &&
       rootFolderId.isNotEmpty;
 
   /// Full `drive` scope allows reading existing Chrome extension folders,
@@ -63,11 +77,14 @@ class GoogleDriveConfig {
     String? accountEmail,
     String? rootFolderId,
     String? rootFolderName,
+    String? owner,
     String? deviceId,
     bool? uploadImages,
     bool? syncConfig,
     bool? syncStats,
     bool? autoSync,
+    DriveConflictPolicy? conflictPolicy,
+    String? resolvedConflictHash,
     int? lastSyncAtMs,
   }) {
     return GoogleDriveConfig(
@@ -81,11 +98,14 @@ class GoogleDriveConfig {
       accountEmail: accountEmail ?? this.accountEmail,
       rootFolderId: rootFolderId ?? this.rootFolderId,
       rootFolderName: rootFolderName ?? this.rootFolderName,
+      owner: owner ?? this.owner,
       deviceId: deviceId ?? this.deviceId,
       uploadImages: uploadImages ?? this.uploadImages,
       syncConfig: syncConfig ?? this.syncConfig,
       syncStats: syncStats ?? this.syncStats,
       autoSync: autoSync ?? this.autoSync,
+      conflictPolicy: conflictPolicy ?? this.conflictPolicy,
+      resolvedConflictHash: resolvedConflictHash ?? this.resolvedConflictHash,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
     );
   }
@@ -99,6 +119,9 @@ class GoogleDriveConfig {
       accountName: '',
       accountEmail: '',
       rootFolderId: '',
+      owner: '',
+      lastSyncAtMs: 0,
+      resolvedConflictHash: '',
       uploadImages: false,
       syncConfig: false,
       syncStats: false,
@@ -116,11 +139,14 @@ class GoogleDriveConfig {
     'accountEmail': accountEmail,
     'rootFolderId': rootFolderId,
     'rootFolderName': rootFolderName,
+    'owner': owner,
     'deviceId': deviceId,
     'uploadImages': uploadImages,
     'syncConfig': syncConfig,
     'syncStats': syncStats,
     'autoSync': autoSync,
+    'conflictPolicy': conflictPolicy.name,
+    'resolvedConflictHash': resolvedConflictHash,
     'lastSyncAtMs': lastSyncAtMs,
   };
 
@@ -136,11 +162,17 @@ class GoogleDriveConfig {
       accountEmail: (json['accountEmail'] ?? '').toString(),
       rootFolderId: (json['rootFolderId'] ?? '').toString(),
       rootFolderName: (json['rootFolderName'] ?? 'NovelAI').toString(),
+      owner: (json['owner'] ?? '').toString(),
       deviceId: (json['deviceId'] ?? '').toString(),
       uploadImages: json['uploadImages'] == true,
       syncConfig: json['syncConfig'] == true,
       syncStats: json['syncStats'] == true,
       autoSync: json['autoSync'] != false,
+      conflictPolicy: DriveConflictPolicy.values.firstWhere(
+        (v) => v.name == json['conflictPolicy'],
+        orElse: () => DriveConflictPolicy.ask,
+      ),
+      resolvedConflictHash: (json['resolvedConflictHash'] ?? '').toString(),
       lastSyncAtMs: (json['lastSyncAtMs'] as num?)?.toInt() ?? 0,
     );
   }

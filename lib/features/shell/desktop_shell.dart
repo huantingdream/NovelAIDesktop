@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +11,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../account/account_usage_page.dart';
@@ -28,6 +30,18 @@ class DesktopShell extends StatefulWidget {
 }
 
 class _DesktopShellState extends State<DesktopShell> {
+  @override
+  void initState() {
+    super.initState();
+    if (kReleaseMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          AppUpdateDialog.check(context, widget.controller, automatic: true);
+        }
+      });
+    }
+  }
+
   bool _draggingOsFile = false;
 
   /// True lazy mounting for all 4 destinations.

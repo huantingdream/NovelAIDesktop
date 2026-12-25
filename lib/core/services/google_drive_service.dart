@@ -164,18 +164,7 @@ class GoogleDriveService {
       }
 
       final user = await _fetchAboutUser(accessToken);
-      final folderName = current.rootFolderName.trim().isEmpty
-          ? 'NovelAI'
-          : current.rootFolderName.trim();
-
-      // Prefer an existing folder that already contains Chrome extension data
-      // or files instead of creating an empty duplicate.
-      final rootFolderId = await _resolveBestRootFolder(
-        accessToken,
-        folderName: folderName,
-      );
-
-      return current.copyWith(
+      final authorized = current.copyWith(
         accessToken: accessToken,
         refreshToken: refreshToken.isNotEmpty
             ? refreshToken
@@ -185,13 +174,12 @@ class GoogleDriveService {
         grantedScope: grantedScope,
         accountName: user.displayName,
         accountEmail: user.email,
-        rootFolderId: rootFolderId,
-        rootFolderName: folderName,
         deviceId: current.deviceId.isEmpty ? _uuid.v4() : current.deviceId,
         uploadImages: true,
         syncConfig: true,
         syncStats: true,
       );
+      return await bindAccountFolder(authorized, current.owner);
     } finally {
       await sub.cancel();
       await server.close(force: true);
@@ -311,16 +299,15 @@ class GoogleDriveService {
     );
   }
 
-  /// Discovers ALL sync snapshots across:
-  /// 1) `rootFolderName` root folder(s) (`NovelAI/`)
-  /// 2) Chrome Assistant's nested account subfolder(s) (`NovelAI/<owner12>/`)
-  /// 3) Global Drive fallback for `nai-sync-v1-*.json` / `nai-desktop-sync-*.json`
-  /// Downloads all remote snapshots and uploads/updates this device's snapshot.
-  Future<({List<String> remotePayloads, GoogleDriveConfig updatedConfig})>
-  exchangeSyncSnapshots({
-    required GoogleDriveConfig config,
-    required String localPayloadJson,
-  }) async {
+  /// The previous upload of this device is not a competing peer.
+  Future<
+    ({
+      List<String> remotePayloads,
+      String? fileId,
+      GoogleDriveConfig updatedConfig,
+    })
+  >
+  readSyncSnapshots({required GoogleDriveConfig config}) async {
     if (!config.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
@@ -329,17 +316,18 @@ class GoogleDriveService {
     final deviceId = config.deviceId.isEmpty ? _uuid.v4() : config.deviceId;
     final myFileName = 'nai-desktop-sync-$deviceId.json';
 
-    final files = await _discoverAllSyncFiles(
-      accessToken,
-      rootFolderId: config.rootFolderId,
-      rootFolderName: config.rootFolderName,
-    );
+    final files = await _discoverSyncFiles(accessToken, config.rootFolderId);
     final payloads = <String>[];
     String? myFileId;
+    var total = 0;
 
     for (final f in files) {
       if (f.name == myFileName) {
+        if (myFileId != null) {
+          throw const GoogleDriveException('存在同名设备快照，已暂停同步');
+        }
         myFileId = f.id;
+        continue;
       }
       final resp = await _client
           .get(
@@ -348,15 +336,48 @@ class GoogleDriveService {
           )
           .timeout(const Duration(seconds: 25));
       if (resp.statusCode >= 200 && resp.statusCode < 300) {
-        payloads.add(utf8.decode(resp.bodyBytes));
+        total += resp.bodyBytes.length;
+        if (total > 64 * 1024 * 1024) {
+          throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
+        }
+        final raw = utf8.decode(resp.bodyBytes);
+        final doc = jsonDecode(raw) as Map<String, dynamic>;
+        if (doc['owner'] != config.owner) continue;
+        payloads.add(raw);
+      } else {
+        throw GoogleDriveException(
+          '无法读取 Drive 同步快照',
+          statusCode: resp.statusCode,
+        );
       }
     }
+    return (
+      remotePayloads: payloads,
+      fileId: myFileId,
+      updatedConfig: tok.updatedConfig.copyWith(deviceId: deviceId),
+    );
+  }
 
-    final uploadBytes = Uint8List.fromList(utf8.encode(localPayloadJson));
-    if (myFileId != null) {
+  Future<GoogleDriveConfig> writeSyncSnapshot({
+    required GoogleDriveConfig config,
+    required String? fileId,
+    required String localPayloadJson,
+  }) async {
+    if (!config.isConnected || config.deviceId.isEmpty) {
+      throw const GoogleDriveException('尚未绑定账号目录');
+    }
+    final tok = await ensureValidToken(config);
+    final accessToken = tok.accessToken;
+    final doc = jsonDecode(localPayloadJson) as Map<String, dynamic>;
+    doc['owner'] = config.owner;
+    final uploadBytes = Uint8List.fromList(utf8.encode(jsonEncode(doc)));
+    if (uploadBytes.length > 24 * 1024 * 1024) {
+      throw const GoogleDriveException('Drive 快照超过 24 MiB');
+    }
+    if (fileId != null) {
       await _updateResumable(
         accessToken,
-        fileId: myFileId,
+        fileId: fileId,
         mimeType: 'application/json',
         bytes: uploadBytes,
       );
@@ -364,22 +385,18 @@ class GoogleDriveService {
       await _uploadResumable(
         accessToken,
         parentId: config.rootFolderId,
-        fileName: myFileName,
+        fileName: 'nai-desktop-sync-${config.deviceId}.json',
         mimeType: 'application/json',
         bytes: uploadBytes,
       );
     }
 
-    final updated = tok.updatedConfig.copyWith(
-      deviceId: deviceId,
+    return tok.updatedConfig.copyWith(
       lastSyncAtMs: DateTime.now().millisecondsSinceEpoch,
     );
-    return (remotePayloads: payloads, updatedConfig: updated);
   }
 
-  /// Recursively lists generated images stored inside the Google Drive
-  /// `NovelAI` folder hierarchy (including Chrome extension's `NovelAI/<owner12>/...`
-  /// subfolders and Desktop's `{date}/{preset}/` subfolders).
+  /// Only walk this NovelAI account's directory, never neighboring accounts.
   Future<({List<DriveCloudImage> images, GoogleDriveConfig updatedConfig})>
   listCloudImages({required GoogleDriveConfig config, int limit = 240}) async {
     if (!config.isConnected) {
@@ -388,27 +405,12 @@ class GoogleDriveService {
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
 
-    final folderName = config.rootFolderName.trim().isEmpty
-        ? 'NovelAI'
-        : config.rootFolderName.trim();
-    final rootIds = <String>{
-      config.rootFolderId,
-      ...(await _findAllNamedFolders(
-        accessToken,
-        parentId: 'root',
-        name: folderName,
-      )),
-    };
-
-    // BFS folder traversal (up to 4 levels deep: NovelAI -> owner12 -> date -> preset)
-    final folderPaths = <String, String>{};
-    final queue = <({String id, String path, int depth})>[];
-    for (final rid in rootIds) {
-      folderPaths[rid] = '';
-      queue.add((id: rid, path: '', depth: 0));
-    }
-
-    final visited = <String>{...rootIds};
+    final root = config.rootFolderId;
+    final folderPaths = <String, String>{root: ''};
+    final queue = <({String id, String path, int depth})>[
+      (id: root, path: '', depth: 0),
+    ];
+    final visited = <String>{root};
     var scannedFolders = 0;
     while (queue.isNotEmpty && scannedFolders < 140) {
       final cur = queue.removeAt(0);
@@ -569,7 +571,10 @@ class GoogleDriveService {
         .get(uri, headers: {'Authorization': 'Bearer $token'})
         .timeout(const Duration(seconds: 20));
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      return const [];
+      throw GoogleDriveException(
+        '查询 Drive 账号目录失败',
+        statusCode: resp.statusCode,
+      );
     }
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
     return ((data['files'] as List<dynamic>?) ?? const [])
@@ -579,28 +584,58 @@ class GoogleDriveService {
         .toList();
   }
 
-  Future<String> _resolveBestRootFolder(
-    String token, {
-    required String folderName,
-  }) async {
-    final existingIds = await _findAllNamedFolders(
-      token,
-      parentId: 'root',
-      name: folderName,
+  Future<GoogleDriveConfig> bindAccountFolder(
+    GoogleDriveConfig config,
+    String owner,
+  ) async {
+    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(owner)) {
+      throw const GoogleDriveException('无法识别 NovelAI 账号');
+    }
+    final tok = await ensureValidToken(config);
+    final token = tok.accessToken;
+    final shortId = owner.substring(0, 12);
+    final parts = config.rootFolderName
+        .replaceAll(r'\', '/')
+        .split('/')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (parts.isNotEmpty && parts.last == shortId) parts.removeLast();
+    if (parts.isEmpty) parts.add('NovelAI');
+    if (parts.any(
+      (s) => s == '.' || s == '..' || RegExp(r'^[a-f0-9]{12}$').hasMatch(s),
+    )) {
+      throw const GoogleDriveException('请填写云端根目录，账号子目录会自动添加');
+    }
+    var parents = ['root'];
+    for (final name in [...parts, shortId]) {
+      final matches = <String>[];
+      for (final parent in parents) {
+        matches.addAll(
+          await _findAllNamedFolders(token, parentId: parent, name: name),
+        );
+      }
+      if (matches.isEmpty) {
+        matches.add(
+          await _ensureFolder(token, parentId: parents.first, name: name),
+        );
+      }
+      parents = matches;
+    }
+    if (parents.length > 1 &&
+        !(config.owner == owner && parents.contains(config.rootFolderId))) {
+      throw const GoogleDriveException('云端存在多个同名账号目录，请先在 Drive 中确认并保留一个匹配目录。');
+    }
+    final id = parents.length == 1 ? parents.single : config.rootFolderId;
+    return tok.updatedConfig.copyWith(
+      rootFolderName: parts.join('/'),
+      rootFolderId: id,
+      owner: owner,
+      lastSyncAtMs: id == config.rootFolderId ? config.lastSyncAtMs : 0,
+      resolvedConflictHash: id == config.rootFolderId
+          ? config.resolvedConflictHash
+          : '',
     );
-    if (existingIds.isEmpty) {
-      return _ensureFolder(token, parentId: 'root', name: folderName);
-    }
-    if (existingIds.length == 1) {
-      return existingIds.first;
-    }
-    // If duplicate folders exist (e.g. one from Chrome extension + one from earlier
-    // `drive.file` run), pick the folder that actually contains child folders/files.
-    for (final id in existingIds) {
-      final children = await _listChildFolders(token, id);
-      if (children.isNotEmpty) return id;
-    }
-    return existingIds.first;
   }
 
   Future<List<({String id, String name})>> _listChildFolders(
@@ -703,86 +738,50 @@ class GoogleDriveService {
     return data['id'].toString();
   }
 
-  /// Discovers both `nai-sync-v1-*.json` (Chrome Assistant, stored inside
-  /// `NovelAI/<owner12>/`) and `nai-desktop-sync-*.json` across the entire
-  /// Drive root + nested NovelAI subfolders.
-  Future<List<({String id, String name})>> _discoverAllSyncFiles(
-    String token, {
-    required String rootFolderId,
-    required String rootFolderName,
-  }) async {
-    final byId = <String, ({String id, String name})>{};
-
-    // 1. Direct global query for any non-trashed NovelAI sync JSONs accessible
-    //    to this token — immediately catches `NovelAI/<owner12>/nai-sync-v1-*.json`!
-    const globalQ =
-        "trashed = false and (name contains 'nai-sync-v1-' or name contains 'nai-desktop-sync-')";
-    final globalUri = Uri.https('www.googleapis.com', '/drive/v3/files', {
-      'q': globalQ,
-      'spaces': 'drive',
-      'fields': 'files(id,name,mimeType)',
-      'pageSize': '100',
-    });
-    final globalResp = await _client
-        .get(globalUri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 20));
-    if (globalResp.statusCode >= 200 && globalResp.statusCode < 300) {
-      final data = jsonDecode(globalResp.body) as Map<String, dynamic>;
-      for (final f
-          in ((data['files'] as List<dynamic>?) ?? const []).whereType<Map>()) {
-        final name = (f['name'] ?? '').toString();
-        final id = (f['id'] ?? '').toString();
-        if (id.isNotEmpty && name.endsWith('.json')) {
-          byId[id] = (id: id, name: name);
-        }
-      }
-    }
-
-    // 2. Also explicitly check `rootFolderId` & its immediate child folders
-    //    in case Drive search indexing is delayed for freshly created files.
-    final foldersToCheck = <String>{
-      rootFolderId,
-      ...(await _findAllNamedFolders(
-        token,
-        parentId: 'root',
-        name: rootFolderName.trim().isEmpty ? 'NovelAI' : rootFolderName.trim(),
-      )),
-    };
-    final childFolders = <String>[];
-    for (final fid in foldersToCheck) {
-      final kids = await _listChildFolders(token, fid);
-      childFolders.addAll(kids.map((k) => k.id));
-    }
-    foldersToCheck.addAll(childFolders);
-
-    for (final fid in foldersToCheck) {
-      final q =
-          "'${_escapeQuery(fid)}' in parents and trashed = false "
-          "and (name contains 'nai-desktop-sync-' or name contains 'nai-sync-v1-')";
+  Future<List<({String id, String name})>> _discoverSyncFiles(
+    String token,
+    String parent,
+  ) async {
+    final files = <({String id, String name})>[];
+    String? cursor;
+    do {
       final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
-        'q': q,
+        'q':
+            "'${_escapeQuery(parent)}' in parents and trashed = false and (name contains 'nai-desktop-sync-' or name contains 'nai-sync-v1-')",
         'spaces': 'drive',
-        'fields': 'files(id,name)',
-        'pageSize': '50',
+        'orderBy': 'modifiedTime desc',
+        'fields': 'nextPageToken,incompleteSearch,files(id,name,size)',
+        'pageSize': '100',
+        'pageToken': ?cursor,
       });
       final resp = await _client
           .get(uri, headers: {'Authorization': 'Bearer $token'})
           .timeout(const Duration(seconds: 20));
-      if (resp.statusCode >= 200 && resp.statusCode < 300) {
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        for (final f
-            in ((data['files'] as List<dynamic>?) ?? const [])
-                .whereType<Map>()) {
-          final name = (f['name'] ?? '').toString();
-          final id = (f['id'] ?? '').toString();
-          if (id.isNotEmpty && name.endsWith('.json')) {
-            byId[id] = (id: id, name: name);
-          }
-        }
+      if (resp.statusCode != 200) {
+        throw GoogleDriveException(
+          '无法列出 Drive 同步快照',
+          statusCode: resp.statusCode,
+        );
       }
-    }
-
-    return byId.values.toList();
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      if (data['incompleteSearch'] == true) {
+        throw const GoogleDriveException('Drive 列表不完整，请稍后再试');
+      }
+      for (final f in (data['files'] as List? ?? const []).whereType<Map>()) {
+        final name = f['name'].toString();
+        if (!RegExp(r'^nai-(desktop-sync|sync-v1)-[a-zA-Z0-9_-]+\.json$')
+            .hasMatch(name)) {
+          continue;
+        }
+        if ((int.tryParse(f['size'].toString()) ?? 0) > 24 * 1024 * 1024) {
+          throw const GoogleDriveException('Drive 快照超过 24 MiB');
+        }
+        files.add((id: f['id'] as String, name: name));
+      }
+      cursor = data['nextPageToken'] as String?;
+    } while (cursor != null && cursor.isNotEmpty);
+    return files;
   }
 
   Future<String> _uploadResumable(
