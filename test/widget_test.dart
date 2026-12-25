@@ -92,7 +92,12 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Navigate across the 4 streamlined top-level destinations
+      // Navigate across all 5 top-level destinations
+      await tester.tap(find.text('词库'));
+      await tester.pumpAndSettle();
+      expect(controller.destination, AppDestination.library);
+      expect(find.text('分类与子分组'), findsOneWidget);
+
       await tester.tap(find.text('画廊'));
       await tester.pumpAndSettle();
       expect(controller.destination, AppDestination.gallery);

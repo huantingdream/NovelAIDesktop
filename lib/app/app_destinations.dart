@@ -9,19 +9,29 @@ enum AppDestination {
     icon: Icons.auto_awesome_outlined,
     selectedIcon: Icons.auto_awesome,
   ),
+  library(
+    zhLabel: '词库',
+    enLabel: 'Library',
+    zhSubtitle: '全屏词块与预设管理中心：分类树、二级子分组、换装分支与批量整理',
+    enSubtitle: 'Dedicated Snippets & Presets Manager with category tree & branch editor',
+    icon: Icons.inventory_2_outlined,
+    selectedIcon: Icons.inventory_2_rounded,
+  ),
   gallery(
     zhLabel: '画廊',
     enLabel: 'Gallery',
-    zhSubtitle: '自动本地存图库、PNG 元数据检视与一键读图导参',
-    enSubtitle: 'Local image library, PNG metadata inspector & 1-click import',
+    zhSubtitle: '本地与 Google Drive 云端画廊、PNG 元数据检视与一键导参',
+    enSubtitle:
+        'Local & Google Drive gallery, PNG metadata inspector & 1-click import',
     icon: Icons.photo_library_outlined,
     selectedIcon: Icons.photo_library,
   ),
   account(
     zhLabel: '用量',
     enLabel: 'Account',
-    zhSubtitle: 'NovelAI 账号登录、Anlas 余额预测与近 14 天生图趋势',
-    enSubtitle: 'NovelAI account login, Anlas forecast & 14-day usage chart',
+    zhSubtitle: 'NovelAI 账号登录、Anlas 余额预测与多维可视化统计图表',
+    enSubtitle:
+        'NovelAI account login, Anlas forecast & visual usage analytics',
     icon: Icons.bar_chart_rounded,
     selectedIcon: Icons.bar_chart_rounded,
   ),

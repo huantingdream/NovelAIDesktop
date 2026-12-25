@@ -8,8 +8,8 @@
 
 - **默认交流语言**：中文；UI 默认简体中文（`zh_CN`）并保留英文实时切换。
 - **核心架构**：
-  - 左侧固定 `72px` 图标栏仅保留 4 个一级页面：`创作 (Studio)`、`画廊 (Gallery)`、`用量 (Account)`、`设置 (Settings)`。
-  - **创作页同屏三栏**：左侧 `StudioLibraryPanel`（词块 / AI 转换 / 预设）+ 中间「上点阵画布 / 下宽幅提示词与多角色编辑区」+ 右侧紧凑参数检查器与吸底生图按钮。
+  - 左侧固定 `72px` 图标栏保留 5 个一级页面：`创作 (Studio)`、`词库 (Library)`、`画廊 (Gallery)`、`用量 (Account)`、`设置 (Settings)`。
+  - **创作与管理分离**：创作页左侧 `StudioLibraryPanel`（词块 / AI 转换 / 预设）专注快速单击插入与拖拽；独立 `词库 (LibraryManagerPage)` 提供全屏三栏词块管理（分类树、二级子分组、换装分支、批量移动/删除）与全屏预设编辑器。
   - 每次提交前必须本地跑通：`dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test`。
   - 严禁把 NovelAI Token、账号密码、AI API Key、Google OAuth Client Secret / Refresh Token 写入仓库、导出备份或日志。
 
@@ -43,7 +43,7 @@
 ### 2.3 快捷键、字体与图标
 - **修饰键**：所有快捷键与 UI 提示统一通过 `DesktopPlatform.isMacOS` / `DesktopPlatform.primaryModifierLabel` 适配（macOS 为 `⌘`，Windows 为 `Ctrl`）：
   - `⌘/Ctrl + Enter`：立即生图
-  - `⌘/Ctrl + 1~4`：切换 4 个主页面
+  - `⌘/Ctrl + 1~5`：切换 5 个主页面
   - `⌘/Ctrl + B`：折叠/展开创作页左侧词块与预设栏
 - **内嵌字体**：项目内置 `assets/fonts/Inter-*.ttf`（UI）与 `assets/fonts/JetBrainsMono-*.ttf`（提示词、Seed、数值等宽），中文字体回退同时包含 `PingFang SC`（macOS）与 `Microsoft YaHei UI`（Windows）。改动 `pubspec.yaml` 字体后必须重新编译启动（不能仅靠热重载）。
 - **应用图标**：macOS 位于 `macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_{16,32,64,128,256,512,1024}.png`，Windows 位于 `windows/runner/resources/app_icon.ico`（需包含多分辨率 `16~256`）。更新图标时双端必须同步生成替换。

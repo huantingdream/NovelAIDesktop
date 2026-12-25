@@ -14,6 +14,7 @@ import '../../shared/widgets/interactive_guide_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
+import '../library/library_manager_page.dart';
 import '../settings/settings_page.dart';
 import '../studio/studio_page.dart';
 
@@ -90,8 +91,9 @@ class _DesktopShellState extends State<DesktopShell> {
     final c = widget.controller;
     return switch (index) {
       0 => StudioPage(controller: c),
-      1 => GalleryPage(controller: c),
-      2 => AccountUsagePage(controller: c),
+      1 => LibraryManagerPage(controller: c),
+      2 => GalleryPage(controller: c),
+      3 => AccountUsagePage(controller: c),
       _ => SettingsPage(controller: c),
     };
   }
@@ -115,15 +117,21 @@ class _DesktopShellState extends State<DesktopShell> {
         meta: isMac,
         control: !isMac,
       ): () =>
-          c.selectDestination(AppDestination.gallery),
+          c.selectDestination(AppDestination.library),
       SingleActivator(
         LogicalKeyboardKey.digit3,
         meta: isMac,
         control: !isMac,
       ): () =>
-          c.selectDestination(AppDestination.account),
+          c.selectDestination(AppDestination.gallery),
       SingleActivator(
         LogicalKeyboardKey.digit4,
+        meta: isMac,
+        control: !isMac,
+      ): () =>
+          c.selectDestination(AppDestination.account),
+      SingleActivator(
+        LogicalKeyboardKey.digit5,
         meta: isMac,
         control: !isMac,
       ): () =>
@@ -172,7 +180,11 @@ class _DesktopShellState extends State<DesktopShell> {
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                for (var i = 0; i < 4; i++)
+                                for (
+                                  var i = 0;
+                                  i < AppDestination.values.length;
+                                  i++
+                                )
                                   if (_mountedPages.contains(i))
                                     _LazyAnimatedPage(
                                       active: currentIdx == i,

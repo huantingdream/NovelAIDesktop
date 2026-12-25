@@ -60,8 +60,8 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
             ? '左右栏之间、画布与底部提示词区之间都可以按住细线自由拖拽调宽调高，双击分割线恢复默认比例；连续出图 ≥2 张时，可在画布右上角开启「对比」拖动中线细看差异。'
             : 'Drag the vertical or horizontal hairline dividers to customize pane sizes (double-click to reset). Toggle Split Compare on the canvas to compare outputs.',
         tip: zh
-            ? '快捷键：$mod+Enter 立即生图 · $mod+1~4 切页面 · $mod+B 开关词块栏'
-            : 'Shortcuts: $mod+Enter Generate · $mod+1..4 Switch Views · $mod+B Toggle Library',
+            ? '快捷键：$mod+Enter 立即生图 · $mod+1~5 切页面 · $mod+B 开关词块栏'
+            : 'Shortcuts: $mod+Enter Generate · $mod+1..5 Switch Views · $mod+B Toggle Library',
       ),
     ];
 

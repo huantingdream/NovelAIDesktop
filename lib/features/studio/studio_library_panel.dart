@@ -810,10 +810,16 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
+              StudioTopPill(
+                icon: Icons.open_in_new_rounded,
+                tooltip: zh ? '打开全屏词块管理页' : 'Open Library Manager',
+                onTap: () => c.openLibraryManager(tab: 0),
+              ),
+              const SizedBox(width: 3),
               StudioTopPill(
                 icon: Icons.add_rounded,
-                tooltip: zh ? '新建词块' : 'New Snippet',
+                tooltip: zh ? '快速新建词块' : 'New Snippet',
                 accent: true,
                 onTap: () => _openEditor(),
               ),
@@ -2133,7 +2139,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                   onChanged: (_) => setState(() {}),
                 ),
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
+              StudioTopPill(
+                icon: Icons.open_in_new_rounded,
+                tooltip: zh ? '打开全屏预设管理页' : 'Open Presets Manager',
+                onTap: () => c.openLibraryManager(tab: 1),
+              ),
+              const SizedBox(width: 3),
               StudioTopPill(
                 icon: Icons.image_search_outlined,
                 tooltip: zh ? '从 PNG 读图建预设' : 'From PNG',

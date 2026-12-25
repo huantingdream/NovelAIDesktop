@@ -75,6 +75,7 @@ class AppController extends ChangeNotifier {
   bool _showLibraryPane = true;
   bool _showParamsPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
+  int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
 
   // Account & endpoints
   String _novelAiToken = '';
@@ -149,6 +150,7 @@ class AppController extends ChangeNotifier {
   bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
   int get libraryTabIndex => _libraryTabIndex;
+  int get managerTabIndex => _managerTabIndex;
 
   String get novelAiToken => _novelAiToken;
   bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
@@ -371,6 +373,19 @@ class AppController extends ChangeNotifier {
     if (_libraryTabIndex == next && _showLibraryPane) return;
     _libraryTabIndex = next;
     _showLibraryPane = true;
+    notifyListeners();
+  }
+
+  void setManagerTabIndex(int idx) {
+    final next = idx.clamp(0, 1);
+    if (_managerTabIndex == next) return;
+    _managerTabIndex = next;
+    notifyListeners();
+  }
+
+  void openLibraryManager({int tab = 0}) {
+    _managerTabIndex = tab.clamp(0, 1);
+    _destination = AppDestination.library;
     notifyListeners();
   }
 
@@ -969,6 +984,123 @@ class AppController extends ChangeNotifier {
     _categories = _categories.where((c) => c.name != categoryName).toList();
     notifyListeners();
     unawaited(_persist());
+  }
+
+  void renameCategory(String oldName, String newName) {
+    final clean = newName.trim();
+    if (clean.isEmpty || clean == oldName) return;
+    if (_categories.any((c) => c.name == clean)) return;
+    _categories = _categories
+        .map((c) => c.name == oldName ? c.copyWith(name: clean) : c)
+        .toList();
+    _snippets = _snippets
+        .map((s) => s.category == oldName ? s.copyWith(category: clean) : s)
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void removeSubgroupFromCategory(String categoryName, String subgroupName) {
+    _categories = _categories
+        .map(
+          (c) => c.name == categoryName
+              ? c.copyWith(
+                  subgroups: c.subgroups
+                      .where((s) => s != subgroupName)
+                      .toList(),
+                )
+              : c,
+        )
+        .toList();
+    _snippets = _snippets
+        .map(
+          (s) => s.category == categoryName && s.subgroup == subgroupName
+              ? s.copyWith(clearSubgroup: true)
+              : s,
+        )
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void moveSnippetsBatch({
+    required Set<String> ids,
+    required String category,
+    String? subgroup,
+    bool updateSubgroup = false,
+  }) {
+    if (ids.isEmpty || category.trim().isEmpty) return;
+    final cleanCat = category.trim();
+    final cleanSub = subgroup?.trim() ?? '';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _snippets = _snippets.map((s) {
+      if (!ids.contains(s.id)) return s;
+      return s.copyWith(
+        category: cleanCat,
+        subgroup: updateSubgroup ? (cleanSub.isEmpty ? null : cleanSub) : null,
+        clearSubgroup: updateSubgroup && cleanSub.isEmpty,
+        updatedAt: now,
+      );
+    }).toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  int deleteSnippetsBatch(Set<String> ids) {
+    if (ids.isEmpty) return 0;
+    final before = _snippets.length;
+    _snippets = _snippets
+        .where((s) => !ids.contains(s.id))
+        .map(
+          (s) => (s.parentId != null && ids.contains(s.parentId))
+              ? s.copyWith(
+                  clearParent: true,
+                  clearBranchGroup: true,
+                  branchDefault: false,
+                )
+              : s,
+        )
+        .toList();
+    final removed = before - _snippets.length;
+    if (removed > 0) {
+      notifyListeners();
+      unawaited(_persist());
+    }
+    return removed;
+  }
+
+  Snippet? duplicateSnippet(String id) {
+    final src = _snippets.where((s) => s.id == id).firstOrNull;
+    if (src == null) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final copy = src.copyWith(
+      id: _uuid.v4(),
+      name: '${src.name} (副本)',
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _snippets = [copy, ..._snippets];
+    notifyListeners();
+    unawaited(_persist());
+    return copy;
+  }
+
+  Preset? duplicatePreset(String id) {
+    final src = _presets.where((p) => p.id == id).firstOrNull;
+    if (src == null) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final copy = src.copyWith(
+      id: _uuid.v4(),
+      name: '${src.name} (副本)',
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _presets = [copy, ..._presets];
+    notifyListeners();
+    unawaited(_persist());
+    return copy;
   }
 
   /// Inserts snippets into Studio, routing base positive/negative and character
