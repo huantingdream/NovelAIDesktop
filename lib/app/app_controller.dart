@@ -136,6 +136,9 @@ class AppController extends ChangeNotifier {
   List<DriveCloudImage> _cloudImages = [];
   bool _isLoadingCloudImages = false;
   bool _isSyncingCloudImages = false;
+  List<DriveLegacyFolder> _legacyDriveFolders = [];
+  bool _isScanningLegacyDrive = false;
+  bool _isMigratingDrive = false;
   final Map<String, Uint8List> _cloudImageCache = {};
   final Set<String> _loadingCloudImageIds = {};
   String _resolvedSaveRootDir = '';
@@ -220,6 +223,10 @@ class AppController extends ChangeNotifier {
   List<DriveCloudImage> get cloudImages => List.unmodifiable(_cloudImages);
   bool get isLoadingCloudImages => _isLoadingCloudImages;
   bool get isSyncingCloudImages => _isSyncingCloudImages;
+  List<DriveLegacyFolder> get legacyDriveFolders =>
+      List.unmodifiable(_legacyDriveFolders);
+  bool get isScanningLegacyDrive => _isScanningLegacyDrive;
+  bool get isMigratingDrive => _isMigratingDrive;
   Uint8List? cachedCloudImageBytes(String fileId) => _cloudImageCache[fileId];
   bool isLoadingCloudImage(String fileId) =>
       _loadingCloudImageIds.contains(fileId);
@@ -266,11 +273,6 @@ class AppController extends ChangeNotifier {
       _resolvedSaveRootDir = '';
     }
 
-    if (!isLoggedIn && _drive.isConnected) {
-      _drive = _drive.disconnected();
-      unawaited(_persist());
-    }
-
     _initialized = true;
     notifyListeners();
 
@@ -280,10 +282,11 @@ class AppController extends ChangeNotifier {
     if (isLoggedIn) {
       unawaited(refreshSubscription(silent: true));
     }
-    if (_drive.hasGrant && !_drive.isConnected && isLoggedIn) {
-      unawaited(_bindLegacyDrive());
-    } else if (_drive.isConnected && isLoggedIn) {
+    if (_drive.hasGrant && (!_drive.isConnected || _drive.owner.isNotEmpty)) {
+      unawaited(_rebindRootFolder());
+    } else if (_drive.isConnected) {
       unawaited(refreshCloudImages(silent: true));
+      unawaited(scanLegacyDriveFolders(silent: true));
     }
     _restartDriveSyncTimer();
   }
@@ -478,13 +481,10 @@ class AppController extends ChangeNotifier {
   }
 
   void _prepareLogin(String token) {
-    if (_novelAiToken.isNotEmpty && _novelAiToken != token) _clearDrive();
     _novelAiToken = token;
-    if (_drive.hasGrant && !_drive.isConnected) unawaited(_bindLegacyDrive());
   }
 
   Future<void> logout() async {
-    _clearDrive();
     _novelAiToken = '';
     _subscription = null;
     _authError = null;
@@ -1620,15 +1620,13 @@ class AppController extends ChangeNotifier {
 
   // ---- Google Drive Upload & Config Sync ----
 
-  Future<void> _bindLegacyDrive() async {
+  Future<void> _rebindRootFolder() async {
     final previous = _drive;
-    final token = _novelAiToken;
     try {
-      final owner = await _authService.fetchDriveOwner(token);
-      if (_drive != previous || _novelAiToken != token) return;
-      final bound = await _driveService.bindAccountFolder(previous, owner);
-      if (_drive != previous || _novelAiToken != token) return;
+      final bound = await _driveService.bindRootFolder(previous);
+      if (_drive != previous) return;
       updateDriveConfig(bound);
+      unawaited(scanLegacyDriveFolders(silent: true));
       unawaited(syncGoogleDriveNow(silent: true));
       await refreshCloudImages(silent: true);
     } catch (e) {
@@ -1644,16 +1642,13 @@ class AppController extends ChangeNotifier {
     _driveStatusMessage = null;
     notifyListeners();
     try {
-      final token = _novelAiToken;
-      final owner = await _authService.fetchDriveOwner(token);
-      if (token != _novelAiToken) return false;
-      final bound = await _driveService.bindAccountFolder(_drive, owner);
-      if (token != _novelAiToken) return false;
+      final bound = await _driveService.bindRootFolder(_drive);
       _drive = bound;
-      _driveStatusMessage = '已绑定 Google Drive 账号目录（${bound.folderPath}/）';
+      _driveStatusMessage = '已绑定 Google Drive 目录（${bound.folderPath}/）';
       _restartDriveSyncTimer();
       await _persist();
       notifyListeners();
+      unawaited(scanLegacyDriveFolders(silent: true));
       if (autoSyncAfter) {
         unawaited(syncGoogleDriveNow(silent: true));
       }
@@ -1664,6 +1659,73 @@ class AppController extends ChangeNotifier {
       rethrow;
     } finally {
       _isConnectingDrive = false;
+      notifyListeners();
+    }
+  }
+
+  Future<List<DriveLegacyFolder>> scanLegacyDriveFolders({
+    bool silent = false,
+  }) async {
+    if (!_drive.isConnected || _isScanningLegacyDrive) {
+      return _legacyDriveFolders;
+    }
+    _isScanningLegacyDrive = true;
+    notifyListeners();
+    try {
+      final res = await _driveService.scanLegacyFolders(config: _drive);
+      if (!_acceptDriveToken(res.updatedConfig)) return const [];
+      _legacyDriveFolders = res.folders;
+      if (!silent) {
+        _driveStatusMessage = res.folders.isEmpty
+            ? (strings.zh
+                  ? '未发现需要迁移的旧版账号目录，所有文件均已在 ${_drive.folderPath}/ 下。'
+                  : 'No legacy folders found. Everything is already in ${_drive.folderPath}/.')
+            : (strings.zh
+                  ? '发现 ${res.folders.length} 个旧版云端目录可一键迁移至 ${_drive.folderPath}/'
+                  : 'Found ${res.folders.length} legacy folders ready to migrate into ${_drive.folderPath}/.');
+      }
+      return _legacyDriveFolders;
+    } catch (e) {
+      if (!silent) {
+        _driveStatusMessage = e.toString();
+        rethrow;
+      }
+      return const [];
+    } finally {
+      _isScanningLegacyDrive = false;
+      notifyListeners();
+    }
+  }
+
+  Future<DriveMigrationResult> migrateLegacyDriveFolders() async {
+    if (!_drive.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    if (_isMigratingDrive) {
+      throw const GoogleDriveException('正在执行云端目录迁移，请稍候');
+    }
+    _isMigratingDrive = true;
+    _driveStatusMessage = strings.zh
+        ? '正在将旧版子目录文件迁移至 ${_drive.folderPath}/...'
+        : 'Migrating legacy Drive folders into ${_drive.folderPath}/...';
+    notifyListeners();
+    try {
+      final res = await _driveService.migrateLegacyFolders(config: _drive);
+      if (_acceptDriveToken(res.updatedConfig)) {
+        await _persist();
+      }
+      _legacyDriveFolders = [];
+      _driveStatusMessage = strings.zh
+          ? '云端迁移完成：处理 ${res.migratedFolders} 个旧目录（移动 ${res.movedFiles} 个文件 / ${res.movedFolders} 个目录，合并 ${res.mergedFolders} 个重名目录，清理 ${res.trashedEmptyFolders} 个空目录）'
+          : 'Migration complete: ${res.migratedFolders} legacy folders (${res.movedFiles} files, ${res.movedFolders} folders moved, ${res.mergedFolders} merged)';
+      notifyListeners();
+      unawaited(refreshCloudImages(silent: true));
+      return res;
+    } catch (e) {
+      _driveStatusMessage = e.toString();
+      rethrow;
+    } finally {
+      _isMigratingDrive = false;
       notifyListeners();
     }
   }
@@ -1698,11 +1760,8 @@ class AppController extends ChangeNotifier {
     _driveStatusMessage = null;
     notifyListeners();
     try {
-      final token = _novelAiToken;
-      final owner = await _authService.fetchDriveOwner(token);
-      if (token != _novelAiToken) return false;
       final connected = await _driveService.connectInteractive(
-        _drive.copyWith(owner: owner),
+        _drive,
         onAuthUrl: (url, opened) {
           _pendingDriveAuthUrl = url;
           _driveStatusMessage = opened
@@ -1715,20 +1774,19 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         },
         onAuthorized: (authorized) {
-          if (token != _novelAiToken) return;
           // Persist the OAuth grant before binding the folder so transient
           // folder errors do not force the user through browser OAuth again.
           _drive = authorized.copyWith(owner: '', rootFolderId: '');
           unawaited(_persist());
         },
       );
-      if (token != _novelAiToken) return false;
       _drive = connected;
       _driveStatusMessage =
           '已连接 Google Drive（${connected.accountName}），正在同步历史数据...';
       _restartDriveSyncTimer();
       await _persist();
       notifyListeners();
+      unawaited(scanLegacyDriveFolders(silent: true));
       if (autoSyncAfter) {
         unawaited(syncGoogleDriveNow(silent: true));
       }
@@ -1749,6 +1807,7 @@ class AppController extends ChangeNotifier {
     _drive = _drive.disconnected();
     _cloudImages = [];
     _cloudImageCache.clear();
+    _legacyDriveFolders = [];
     _driveStatusMessage = null;
   }
 

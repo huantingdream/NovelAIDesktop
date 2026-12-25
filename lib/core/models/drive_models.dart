@@ -35,11 +35,10 @@ class GoogleDriveConfig {
   final String accountEmail;
   final String rootFolderId;
   final String rootFolderName;
-  // rootFolderId is the actual account folder, not its parent.
+  // Legacy field kept for JSON migration from v1.0.2~v1.0.4 (unused for binding).
   final String owner;
-  String get folderPath => owner.length == 32
-      ? '$rootFolderName/${owner.substring(0, 12)}'
-      : rootFolderName;
+  String get folderPath =>
+      rootFolderName.trim().isEmpty ? 'NovelAI' : rootFolderName.trim();
   final String deviceId;
   final bool uploadImages;
   final bool syncConfig;
@@ -50,10 +49,7 @@ class GoogleDriveConfig {
   final int lastSyncAtMs;
 
   bool get hasGrant => accessToken.isNotEmpty || refreshToken.isNotEmpty;
-  bool get isConnected =>
-      hasGrant &&
-      RegExp(r'^[a-f0-9]{32}$').hasMatch(owner) &&
-      rootFolderId.isNotEmpty;
+  bool get isConnected => hasGrant && rootFolderId.isNotEmpty;
 
   /// Full `drive` scope allows reading existing Chrome extension folders,
   /// `nai-sync-v1-*.json` snapshots, and previously uploaded PNG images across
@@ -227,4 +223,36 @@ class DriveCloudImage {
       meta: meta ?? this.meta,
     );
   }
+}
+
+class DriveLegacyFolder {
+  const DriveLegacyFolder({
+    required this.id,
+    required this.name,
+    required this.isDuplicateRoot,
+    required this.itemCount,
+  });
+
+  final String id;
+  final String name;
+  final bool isDuplicateRoot;
+  final int itemCount;
+}
+
+class DriveMigrationResult {
+  const DriveMigrationResult({
+    required this.migratedFolders,
+    required this.movedFiles,
+    required this.movedFolders,
+    required this.mergedFolders,
+    required this.trashedEmptyFolders,
+    required this.updatedConfig,
+  });
+
+  final int migratedFolders;
+  final int movedFiles;
+  final int movedFolders;
+  final int mergedFolders;
+  final int trashedEmptyFolders;
+  final GoogleDriveConfig updatedConfig;
 }

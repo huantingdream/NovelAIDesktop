@@ -68,8 +68,8 @@ class GoogleDriveService {
         '请先填写 Google OAuth 客户端 ID（*.apps.googleusercontent.com）',
       );
     }
-    // Validate owner & root folder path BEFORE opening the browser.
-    _parseRootFolderParts(current.rootFolderName, current.owner);
+    // Validate root folder path BEFORE opening the browser.
+    _parseRootFolderParts(current.rootFolderName);
 
     final verifier = _randomUrlSafe(48);
     final challenge = _pkceChallenge(verifier);
@@ -204,7 +204,7 @@ class GoogleDriveService {
         syncStats: enableDefaults ? true : current.syncStats,
       );
       onAuthorized?.call(authorized);
-      return await bindAccountFolder(authorized, current.owner);
+      return await bindRootFolder(authorized);
     } finally {
       if (identical(_pendingAuthCompleter, codeCompleter)) {
         _pendingAuthCompleter = null;
@@ -327,7 +327,9 @@ class GoogleDriveService {
     );
   }
 
-  /// The previous upload of this device is not a competing peer.
+  /// Discovers sync snapshots inside `config.rootFolderId` (`NovelAI/`) and
+  /// any unmigrated legacy 12-hex subfolders. This device's own snapshot is not
+  /// treated as a competing peer.
   Future<
     ({
       List<String> remotePayloads,
@@ -344,12 +346,25 @@ class GoogleDriveService {
     final deviceId = config.deviceId.isEmpty ? _uuid.v4() : config.deviceId;
     final myFileName = 'nai-desktop-sync-$deviceId.json';
 
-    final files = await _discoverSyncFiles(accessToken, config.rootFolderId);
+    final rootFiles = await _discoverSyncFiles(
+      accessToken,
+      config.rootFolderId,
+    );
+    final legacyChildren = (await _listChildFolders(
+      accessToken,
+      config.rootFolderId,
+    )).where((f) => _legacyAccountFolderPattern.hasMatch(f.name)).toList();
+
+    final legacyFiles = <({String id, String name})>[];
+    for (final child in legacyChildren) {
+      legacyFiles.addAll(await _discoverSyncFiles(accessToken, child.id));
+    }
+
     final payloads = <String>[];
     String? myFileId;
     var total = 0;
 
-    for (final f in files) {
+    for (final f in rootFiles) {
       if (f.name == myFileName) {
         if (myFileId != null) {
           throw const GoogleDriveException('存在同名设备快照，已暂停同步');
@@ -357,40 +372,65 @@ class GoogleDriveService {
         myFileId = f.id;
         continue;
       }
-      final resp = await _client
-          .get(
-            Uri.parse('$_apiBase/drive/v3/files/${f.id}?alt=media'),
-            headers: {'Authorization': 'Bearer $accessToken'},
-          )
-          .timeout(const Duration(seconds: 25));
-      if (resp.statusCode >= 200 && resp.statusCode < 300) {
-        total += resp.bodyBytes.length;
-        if (total > 64 * 1024 * 1024) {
-          throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
-        }
-        final raw = utf8.decode(resp.bodyBytes);
-        try {
-          final decoded = jsonDecode(raw);
-          if (decoded is! Map<String, dynamic>) continue;
-          final docOwner = decoded['owner'];
-          if (docOwner != null && docOwner != config.owner) continue;
-          payloads.add(raw);
-        } catch (_) {
-          // Ignore corrupted/non-JSON files so one bad upload cannot break sync.
-          continue;
-        }
-      } else {
-        throw GoogleDriveException(
-          '无法读取 Drive 同步快照',
-          statusCode: resp.statusCode,
-        );
-      }
+      final raw = await _downloadSyncPayload(
+        accessToken,
+        fileId: f.id,
+        accumulatedBytes: total,
+        onBytes: (n) => total += n,
+      );
+      if (raw != null) payloads.add(raw);
     }
+
+    // Read-only fallback for unmigrated legacy 12-hex folders so Chrome
+    // snapshots remain readable even before running Cloud Migration.
+    for (final f in legacyFiles) {
+      if (f.name == myFileName) continue;
+      final raw = await _downloadSyncPayload(
+        accessToken,
+        fileId: f.id,
+        accumulatedBytes: total,
+        onBytes: (n) => total += n,
+      );
+      if (raw != null) payloads.add(raw);
+    }
+
     return (
       remotePayloads: payloads,
       fileId: myFileId,
       updatedConfig: tok.updatedConfig.copyWith(deviceId: deviceId),
     );
+  }
+
+  Future<String?> _downloadSyncPayload(
+    String accessToken, {
+    required String fileId,
+    required int accumulatedBytes,
+    required void Function(int added) onBytes,
+  }) async {
+    final resp = await _client
+        .get(
+          Uri.parse('$_apiBase/drive/v3/files/$fileId?alt=media'),
+          headers: {'Authorization': 'Bearer $accessToken'},
+        )
+        .timeout(const Duration(seconds: 25));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw GoogleDriveException(
+        '无法读取 Drive 同步快照',
+        statusCode: resp.statusCode,
+      );
+    }
+    if (accumulatedBytes + resp.bodyBytes.length > 64 * 1024 * 1024) {
+      throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
+    }
+    onBytes(resp.bodyBytes.length);
+    final raw = utf8.decode(resp.bodyBytes);
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      return raw;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<GoogleDriveConfig> writeSyncSnapshot({
@@ -399,13 +439,11 @@ class GoogleDriveService {
     required String localPayloadJson,
   }) async {
     if (!config.isConnected || config.deviceId.isEmpty) {
-      throw const GoogleDriveException('尚未绑定账号目录');
+      throw const GoogleDriveException('尚未绑定云端目录');
     }
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
-    final doc = jsonDecode(localPayloadJson) as Map<String, dynamic>;
-    doc['owner'] = config.owner;
-    final uploadBytes = Uint8List.fromList(utf8.encode(jsonEncode(doc)));
+    final uploadBytes = Uint8List.fromList(utf8.encode(localPayloadJson));
     if (uploadBytes.length > 24 * 1024 * 1024) {
       throw const GoogleDriveException('Drive 快照超过 24 MiB');
     }
@@ -619,26 +657,22 @@ class GoogleDriveService {
         .toList();
   }
 
-  static List<String> _parseRootFolderParts(
-    String rootFolderName,
-    String owner,
-  ) {
-    if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(owner)) {
-      throw const GoogleDriveException('无法识别 NovelAI 账号');
-    }
-    final shortId = owner.substring(0, 12);
+  static final RegExp _legacyAccountFolderPattern = RegExp(r'^[a-f0-9]{12}$');
+
+  static List<String> _parseRootFolderParts(String rootFolderName) {
     final parts = rootFolderName
         .replaceAll(r'\', '/')
         .split('/')
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty)
         .toList();
-    if (parts.isNotEmpty && parts.last == shortId) parts.removeLast();
+    // Strip trailing legacy 12-hex account folder if user previously entered it.
+    if (parts.length > 1 && _legacyAccountFolderPattern.hasMatch(parts.last)) {
+      parts.removeLast();
+    }
     if (parts.isEmpty) parts.add('NovelAI');
-    if (parts.any(
-      (s) => s == '.' || s == '..' || RegExp(r'^[a-f0-9]{12}$').hasMatch(s),
-    )) {
-      throw const GoogleDriveException('请填写云端根目录，账号子目录会自动添加');
+    if (parts.any((s) => s == '.' || s == '..')) {
+      throw const GoogleDriveException('云端根目录名不能包含 . 或 ..');
     }
     return parts;
   }
@@ -660,16 +694,14 @@ class GoogleDriveService {
     return files.isNotEmpty;
   }
 
-  Future<GoogleDriveConfig> bindAccountFolder(
-    GoogleDriveConfig config,
-    String owner,
-  ) async {
-    final parts = _parseRootFolderParts(config.rootFolderName, owner);
-    final shortId = owner.substring(0, 12);
+  /// Resolves or creates the configured root folder (e.g. `NovelAI/`) directly
+  /// under Google Drive root — without appending any per-account subfolder.
+  Future<GoogleDriveConfig> bindRootFolder(GoogleDriveConfig config) async {
+    final parts = _parseRootFolderParts(config.rootFolderName);
     final tok = await ensureValidToken(config);
     final token = tok.accessToken;
     var parents = ['root'];
-    for (final name in [...parts, shortId]) {
+    for (final name in parts) {
       final matches = <String>[];
       for (final parent in parents) {
         matches.addAll(
@@ -686,35 +718,364 @@ class GoogleDriveService {
     String id;
     if (parents.length == 1) {
       id = parents.single;
+    } else if (config.rootFolderId.isNotEmpty &&
+        parents.contains(config.rootFolderId)) {
+      id = config.rootFolderId;
     } else {
-      // If a legacy `drive.file` run created an empty duplicate account folder
-      // alongside Chrome's populated folder, prefer the sole non-empty folder.
-      final nonEmpty = <String>[];
+      // If duplicate `NovelAI` folders exist, prefer the first populated one;
+      // the remaining duplicate(s) can be merged via Cloud Migration.
+      String? populated;
       for (final candidate in parents) {
         if (await _folderHasAnyChild(token, candidate)) {
-          nonEmpty.add(candidate);
+          populated = candidate;
+          break;
         }
       }
-      if (nonEmpty.length == 1) {
-        id = nonEmpty.single;
-      } else if (config.owner == owner &&
-          parents.contains(config.rootFolderId)) {
-        id = config.rootFolderId;
-      } else {
-        throw const GoogleDriveException(
-          '云端存在多个同名账号目录，请先在 Drive 中确认并保留一个匹配目录。',
-        );
-      }
+      id = populated ?? parents.first;
     }
     return tok.updatedConfig.copyWith(
       rootFolderName: parts.join('/'),
       rootFolderId: id,
-      owner: owner,
+      owner: '',
       lastSyncAtMs: id == config.rootFolderId ? config.lastSyncAtMs : 0,
       resolvedConflictHash: id == config.rootFolderId
           ? config.resolvedConflictHash
           : '',
     );
+  }
+
+  /// Scans for legacy 12-char hex account subfolders under `NovelAI/` and any
+  /// duplicate `NovelAI` folders at Drive root that can be consolidated.
+  Future<({List<DriveLegacyFolder> folders, GoogleDriveConfig updatedConfig})>
+  scanLegacyFolders({required GoogleDriveConfig config}) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    final tok = await ensureValidToken(config);
+    final token = tok.accessToken;
+    final found = <DriveLegacyFolder>[];
+
+    // 1. Legacy 12-hex account subfolders directly inside `rootFolderId`.
+    final children = await _listChildFolders(token, config.rootFolderId);
+    for (final child in children) {
+      if (!_legacyAccountFolderPattern.hasMatch(child.name)) continue;
+      final items = await _listDirectChildren(token, child.id);
+      found.add(
+        DriveLegacyFolder(
+          id: child.id,
+          name: child.name,
+          isDuplicateRoot: false,
+          itemCount: items.length,
+        ),
+      );
+    }
+
+    // 2. Duplicate root folders with the same top-level name (e.g. from older
+    //    `drive.file` runs alongside Chrome's `NovelAI` folder).
+    final parts = _parseRootFolderParts(config.rootFolderName);
+    if (parts.length == 1) {
+      final roots = await _findAllNamedFolders(
+        token,
+        parentId: 'root',
+        name: parts.first,
+      );
+      for (final rid in roots) {
+        if (rid == config.rootFolderId) continue;
+        final items = await _listDirectChildren(token, rid);
+        found.add(
+          DriveLegacyFolder(
+            id: rid,
+            name: '${parts.first} (重复目录)',
+            isDuplicateRoot: true,
+            itemCount: items.length,
+          ),
+        );
+      }
+    }
+
+    return (folders: found, updatedConfig: tok.updatedConfig);
+  }
+
+  /// Moves all files and subfolders from legacy 12-hex account folders (and any
+  /// duplicate `NovelAI` root folders) directly into `config.rootFolderId`
+  /// using server-side Drive moves (no re-uploading, no overwrites). Empty
+  /// source folders are moved to Drive Trash only after verifying zero items
+  /// remain inside.
+  Future<DriveMigrationResult> migrateLegacyFolders({
+    required GoogleDriveConfig config,
+  }) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    final scanned = await scanLegacyFolders(config: config);
+    final token = scanned.updatedConfig.accessToken;
+    final myFileName = config.deviceId.isNotEmpty
+        ? 'nai-desktop-sync-${config.deviceId}.json'
+        : '';
+
+    var migratedFolders = 0;
+    var movedFiles = 0;
+    var movedFolders = 0;
+    var mergedFolders = 0;
+    var trashedEmpty = 0;
+
+    Future<void> mergeInto({
+      required String sourceFolderId,
+      required String targetFolderId,
+      required String sourceTag,
+    }) async {
+      final sourceItems = await _listDirectChildren(token, sourceFolderId);
+      if (sourceItems.isEmpty) return;
+      final targetItems = await _listDirectChildren(token, targetFolderId);
+      final targetFoldersByName = <String, String>{};
+      final targetFilesByName = <String, ({String id, DateTime modifiedAt})>{};
+      for (final t in targetItems) {
+        if (t.isFolder) {
+          targetFoldersByName.putIfAbsent(t.name, () => t.id);
+        } else {
+          targetFilesByName.putIfAbsent(
+            t.name,
+            () => (id: t.id, modifiedAt: t.modifiedAt),
+          );
+        }
+      }
+
+      for (final item in sourceItems) {
+        if (item.isFolder) {
+          // If a duplicate root itself contains a legacy 12-hex folder, flatten
+          // its contents directly into the target root too.
+          if (targetFolderId == config.rootFolderId &&
+              _legacyAccountFolderPattern.hasMatch(item.name)) {
+            await mergeInto(
+              sourceFolderId: item.id,
+              targetFolderId: targetFolderId,
+              sourceTag: item.name,
+            );
+            if (!await _folderHasAnyChild(token, item.id)) {
+              await _trashFile(token, item.id);
+              trashedEmpty++;
+            }
+            continue;
+          }
+
+          final existingTargetFolder = targetFoldersByName[item.name];
+          if (existingTargetFolder == null) {
+            await _moveItem(
+              token,
+              fileId: item.id,
+              oldParentId: sourceFolderId,
+              newParentId: targetFolderId,
+            );
+            targetFoldersByName[item.name] = item.id;
+            movedFolders++;
+          } else {
+            await mergeInto(
+              sourceFolderId: item.id,
+              targetFolderId: existingTargetFolder,
+              sourceTag: sourceTag,
+            );
+            mergedFolders++;
+            if (!await _folderHasAnyChild(token, item.id)) {
+              await _trashFile(token, item.id);
+              trashedEmpty++;
+            }
+          }
+          continue;
+        }
+
+        // File item: check name collision in target folder.
+        final existing = targetFilesByName[item.name];
+        if (existing == null) {
+          await _moveItem(
+            token,
+            fileId: item.id,
+            oldParentId: sourceFolderId,
+            newParentId: targetFolderId,
+          );
+          targetFilesByName[item.name] = (
+            id: item.id,
+            modifiedAt: item.modifiedAt,
+          );
+          movedFiles++;
+          continue;
+        }
+
+        // Duplicate snapshot of THIS exact desktop device: keep the newer one
+        // and trash the older duplicate so sync won't see two files with the
+        // same deviceId.
+        if (myFileName.isNotEmpty &&
+            targetFolderId == config.rootFolderId &&
+            item.name == myFileName) {
+          if (item.modifiedAt.isAfter(existing.modifiedAt)) {
+            await _trashFile(token, existing.id);
+            await _moveItem(
+              token,
+              fileId: item.id,
+              oldParentId: sourceFolderId,
+              newParentId: targetFolderId,
+            );
+            targetFilesByName[item.name] = (
+              id: item.id,
+              modifiedAt: item.modifiedAt,
+            );
+            movedFiles++;
+          } else {
+            await _trashFile(token, item.id);
+          }
+          continue;
+        }
+
+        // Regular file or peer snapshot with name collision: pick a unique name
+        // before moving so nothing is ever overwritten.
+        final safeName = _pickNonCollidingName(
+          item.name,
+          targetFilesByName.keys.toSet(),
+          tag: sourceTag,
+        );
+        await _moveItem(
+          token,
+          fileId: item.id,
+          oldParentId: sourceFolderId,
+          newParentId: targetFolderId,
+          newName: safeName,
+        );
+        targetFilesByName[safeName] = (
+          id: item.id,
+          modifiedAt: item.modifiedAt,
+        );
+        movedFiles++;
+      }
+    }
+
+    for (final legacy in scanned.folders) {
+      await mergeInto(
+        sourceFolderId: legacy.id,
+        targetFolderId: config.rootFolderId,
+        sourceTag: legacy.isDuplicateRoot ? 'dup' : legacy.name,
+      );
+      migratedFolders++;
+      if (!await _folderHasAnyChild(token, legacy.id)) {
+        await _trashFile(token, legacy.id);
+        trashedEmpty++;
+      }
+    }
+
+    return DriveMigrationResult(
+      migratedFolders: migratedFolders,
+      movedFiles: movedFiles,
+      movedFolders: movedFolders,
+      mergedFolders: mergedFolders,
+      trashedEmptyFolders: trashedEmpty,
+      updatedConfig: scanned.updatedConfig,
+    );
+  }
+
+  static String _pickNonCollidingName(
+    String fileName,
+    Set<String> existingNames, {
+    required String tag,
+  }) {
+    final dot = fileName.lastIndexOf('.');
+    final stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+    final ext = dot > 0 ? fileName.substring(dot) : '';
+    final cleanTag = tag.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '');
+    if (cleanTag.isNotEmpty) {
+      final tagged = '${stem}_$cleanTag$ext';
+      if (!existingNames.contains(tagged)) return tagged;
+    }
+    for (var i = 1; i <= 200; i++) {
+      final candidate = '${stem}_$i$ext';
+      if (!existingNames.contains(candidate)) return candidate;
+    }
+    return '${stem}_${DateTime.now().millisecondsSinceEpoch}$ext';
+  }
+
+  Future<List<({String id, String name, bool isFolder, DateTime modifiedAt})>>
+  _listDirectChildren(String token, String parentId) async {
+    final items =
+        <({String id, String name, bool isFolder, DateTime modifiedAt})>[];
+    String? cursor;
+    do {
+      final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+        'q': "'${_escapeQuery(parentId)}' in parents and trashed = false",
+        'spaces': 'drive',
+        'fields': 'nextPageToken,files(id,name,mimeType,modifiedTime)',
+        'pageSize': '100',
+        'pageToken': ?cursor,
+      });
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '列出 Drive 目录内容失败 (${resp.statusCode})',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      for (final f in (data['files'] as List? ?? const []).whereType<Map>()) {
+        final id = (f['id'] ?? '').toString();
+        final name = (f['name'] ?? '').toString();
+        if (id.isEmpty || name.isEmpty) continue;
+        final isFolder = f['mimeType'] == _folderMime;
+        final mod =
+            DateTime.tryParse((f['modifiedTime'] ?? '').toString()) ??
+            DateTime.fromMillisecondsSinceEpoch(0);
+        items.add((id: id, name: name, isFolder: isFolder, modifiedAt: mod));
+      }
+      cursor = data['nextPageToken'] as String?;
+    } while (cursor != null && cursor.isNotEmpty);
+    return items;
+  }
+
+  Future<void> _moveItem(
+    String token, {
+    required String fileId,
+    required String oldParentId,
+    required String newParentId,
+    String? newName,
+  }) async {
+    final uri = Uri.https('www.googleapis.com', '/drive/v3/files/$fileId', {
+      'addParents': newParentId,
+      'removeParents': oldParentId,
+      'fields': 'id,parents',
+    });
+    final resp = await _client
+        .patch(
+          uri,
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json; charset=UTF-8',
+          },
+          body: jsonEncode({'name': ?newName}),
+        )
+        .timeout(const Duration(seconds: 25));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw GoogleDriveException(
+        '移动 Drive 文件失败 (${resp.statusCode})：${_extractErr(resp.body)}',
+        statusCode: resp.statusCode,
+      );
+    }
+  }
+
+  Future<void> _trashFile(String token, String fileId) async {
+    final resp = await _client
+        .patch(
+          Uri.parse('$_apiBase/drive/v3/files/$fileId'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json; charset=UTF-8',
+          },
+          body: jsonEncode({'trashed': true}),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw GoogleDriveException(
+        '清理空旧目录失败 (${resp.statusCode})',
+        statusCode: resp.statusCode,
+      );
+    }
   }
 
   Future<List<({String id, String name})>> _listChildFolders(

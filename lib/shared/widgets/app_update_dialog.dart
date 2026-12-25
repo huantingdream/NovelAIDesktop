@@ -102,6 +102,7 @@ abstract final class AppUpdateDialog {
                                   controller.isGenerating ||
                                   controller.isSyncingDrive ||
                                   controller.isSyncingCloudImages ||
+                                  controller.isMigratingDrive ||
                                   controller.pendingDriveUploads > 0 ||
                                   controller.isConvertingAi ||
                                   controller.isConnectingDrive;
