@@ -4,57 +4,90 @@ import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/app/app_destinations.dart';
 import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
+import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 
 void main() {
-  testWidgets('Desktop shell navigates across all 5 workspaces cleanly', (
-    WidgetTester tester,
-  ) async {
-    tester.view.physicalSize = const Size(1440, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'Single-screen Studio integrates Library (Snippets/AI/Presets), Canvas, Prompt Dock & Inspector, and navigates 4 tabs',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    final controller = AppController();
-    addTearDown(controller.dispose);
+      final controller = AppController();
+      addTearDown(controller.dispose);
+      controller.upsertSnippet(
+        const Snippet(
+          id: 's1',
+          name: '赛璐璐光影',
+          category: '画风',
+          target: SnippetTarget.positive,
+          content: 'cel shading, volumetric light',
+        ),
+      );
 
-    await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
+      await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
 
-    expect(find.text('正向提示词编排'), findsOneWidget);
-    expect(find.text('模型与画布参数'), findsOneWidget);
+      // Verify Studio 3-column layout is live on first screen
+      expect(find.text('创作画布就绪'), findsOneWidget);
+      expect(find.text('正向提示词'), findsOneWidget);
+      expect(find.text('生图参数'), findsOneWidget);
+      expect(find.text('赛璐璐光影'), findsOneWidget);
 
-    // Open interactive guide dialog
-    await tester.tap(find.byIcon(Icons.help_outline_rounded));
-    await tester.pumpAndSettle();
-    expect(find.text('桌面端交互与快捷指南'), findsOneWidget);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(Dialog),
-        matching: find.byIcon(Icons.close_rounded),
-      ),
-    );
-    await tester.pumpAndSettle();
+      // Single-click snippet inserts straight into live Studio prompt
+      await tester.tap(find.text('赛璐璐光影'));
+      await tester.pumpAndSettle();
+      expect(controller.config.prompt, contains('cel shading'));
 
-    await tester.tap(find.text('词块与 AI'));
-    await tester.pumpAndSettle();
-    expect(controller.destination, AppDestination.workshop);
-    expect(find.text('直放工坊'), findsOneWidget);
+      // Switch Left Library tabs inside Studio: AI -> Presets -> Snippets
+      await tester.tap(find.text('AI 转换'));
+      await tester.pumpAndSettle();
+      expect(controller.libraryTabIndex, 1);
 
-    await tester.tap(find.text('图片画廊'));
-    await tester.pumpAndSettle();
-    expect(controller.destination, AppDestination.gallery);
-    expect(find.text('外部 PNG 读图导参'), findsOneWidget);
+      await tester.tap(find.text('预设'));
+      await tester.pumpAndSettle();
+      expect(controller.libraryTabIndex, 2);
 
-    await tester.tap(find.text('账号与用量'));
-    await tester.pumpAndSettle();
-    expect(controller.destination, AppDestination.account);
-    expect(find.text('登录 NovelAI 账号'), findsOneWidget);
+      // Switch Bottom Prompt Dock tabs: Negative -> Characters
+      await tester.tap(find.text('负面词'));
+      await tester.pumpAndSettle();
+      expect(find.text('整理去重'), findsOneWidget);
 
-    await tester.tap(find.text('设置'));
-    await tester.pumpAndSettle();
-    expect(controller.destination, AppDestination.settings);
-    expect(find.text('界面主题与语言'), findsOneWidget);
-  });
+      await tester.tap(find.text('多角色'));
+      await tester.pumpAndSettle();
+      expect(find.text('添加角色'), findsOneWidget);
+
+      // Open interactive guide dialog
+      await tester.tap(find.byIcon(Icons.help_outline_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('桌面端交互与快捷指南'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byIcon(Icons.close_rounded),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Navigate across the 4 streamlined top-level destinations
+      await tester.tap(find.text('画廊'));
+      await tester.pumpAndSettle();
+      expect(controller.destination, AppDestination.gallery);
+      expect(find.text('外部 PNG 读图导参'), findsOneWidget);
+
+      await tester.tap(find.text('用量'));
+      await tester.pumpAndSettle();
+      expect(controller.destination, AppDestination.account);
+      expect(find.text('登录 NovelAI 账号'), findsOneWidget);
+
+      await tester.tap(find.text('设置'));
+      await tester.pumpAndSettle();
+      expect(controller.destination, AppDestination.settings);
+      expect(find.text('界面主题与语言'), findsOneWidget);
+    },
+  );
 
   testWidgets('5 curated themes and Chinese/English switching work live', (
     WidgetTester tester,

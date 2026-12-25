@@ -191,6 +191,15 @@ class Snippet {
   }
 }
 
+/// Payload carried when dragging a snippet (or master + selected branches)
+/// directly from the Studio Library Panel onto Positive, Negative, or Character zones.
+class DraggedSnippetBundle {
+  const DraggedSnippetBundle({required this.title, required this.items});
+
+  final String title;
+  final List<Snippet> items;
+}
+
 class PromptBlock {
   const PromptBlock({
     required this.id,

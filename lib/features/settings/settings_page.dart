@@ -538,12 +538,6 @@ class _SettingsPageState extends State<SettingsPage> {
             selected: c.language,
             onChanged: c.setLanguage,
           ),
-          const SizedBox(height: 14),
-          StudioSwitchRow(
-            label: zh ? '宽屏下展开左侧导航栏' : 'Expand sidebar on wide windows',
-            value: c.sidebarExpanded,
-            onChanged: c.setSidebarExpanded,
-          ),
         ],
       ),
     );

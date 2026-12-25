@@ -68,9 +68,9 @@ class AppController extends ChangeNotifier {
   bool _initialized = false;
 
   // Studio chrome layout toggles
+  bool _showLibraryPane = true;
   bool _showParamsPane = true;
-  bool _showSnippetsDrawer = false;
-  int _workshopTabIndex = 0;
+  int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
 
   // Account & endpoints
   String _novelAiToken = '';
@@ -136,9 +136,9 @@ class AppController extends ChangeNotifier {
   AppLanguage get language => _language;
   S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
+  bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
-  bool get showSnippetsDrawer => _showSnippetsDrawer;
-  int get workshopTabIndex => _workshopTabIndex;
+  int get libraryTabIndex => _libraryTabIndex;
 
   String get novelAiToken => _novelAiToken;
   bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
@@ -324,25 +324,27 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  void toggleLibraryPane() {
+    _showLibraryPane = !_showLibraryPane;
+    notifyListeners();
+  }
+
+  void setShowLibraryPane(bool value) {
+    if (_showLibraryPane == value) return;
+    _showLibraryPane = value;
+    notifyListeners();
+  }
+
   void toggleParamsPane() {
     _showParamsPane = !_showParamsPane;
     notifyListeners();
   }
 
-  void toggleSnippetsDrawer() {
-    _showSnippetsDrawer = !_showSnippetsDrawer;
-    notifyListeners();
-  }
-
-  void setShowSnippetsDrawer(bool value) {
-    if (_showSnippetsDrawer == value) return;
-    _showSnippetsDrawer = value;
-    notifyListeners();
-  }
-
-  void setWorkshopTabIndex(int idx) {
-    if (_workshopTabIndex == idx) return;
-    _workshopTabIndex = idx.clamp(0, 2);
+  void setLibraryTabIndex(int idx) {
+    final next = idx.clamp(0, 2);
+    if (_libraryTabIndex == next && _showLibraryPane) return;
+    _libraryTabIndex = next;
+    _showLibraryPane = true;
     notifyListeners();
   }
 

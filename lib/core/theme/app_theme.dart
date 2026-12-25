@@ -69,7 +69,36 @@ enum AppThemePreset {
   }
 }
 
-/// Semantic surface tokens for clean non-boxy modern desktop layering.
+abstract final class StudioFonts {
+  static const String ui = 'Inter';
+  static const String mono = 'JetBrainsMono';
+  static const List<String> cjkFallback = [
+    'PingFang SC',
+    'Hiragino Sans GB',
+    'Microsoft YaHei UI',
+    'Noto Sans CJK SC',
+    'sans-serif',
+  ];
+
+  static TextStyle monoStyle({
+    double size = 12,
+    FontWeight weight = FontWeight.w400,
+    Color? color,
+    double height = 1.45,
+  }) {
+    return TextStyle(
+      fontFamily: mono,
+      fontFamilyFallback: cjkFallback,
+      fontSize: size,
+      fontWeight: weight,
+      color: color,
+      height: height,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+  }
+}
+
+/// Semantic surface tokens for refined modern desktop layering.
 class StudioPalette extends ThemeExtension<StudioPalette> {
   const StudioPalette({
     required this.canvasBg,
@@ -154,18 +183,18 @@ abstract final class AppTheme {
         secondary: const Color(0xFF56C9A8),
         error: const Color(0xFFFF6B7A),
         palette: const StudioPalette(
-          canvasBg: Color(0xFF0A0B0F),
-          sidebarBg: Color(0xFF0E1016),
-          panelBg: Color(0xFF12141C),
-          elevatedBg: Color(0xFF191C26),
-          inputBg: Color(0xFF0E1017),
-          hairline: Color(0xFF232736),
-          hoverBg: Color(0xFF1E2230),
-          accentSoft: Color(0x267C8CFF),
-          mutedText: Color(0xFF8B92A9),
-          dotColor: Color(0xFF222635),
+          canvasBg: Color(0xFF090A0E),
+          sidebarBg: Color(0xFF0D0F14),
+          panelBg: Color(0xFF11131A),
+          elevatedBg: Color(0xFF171A23),
+          inputBg: Color(0xFF0D0F15),
+          hairline: Color(0xFF212533),
+          hoverBg: Color(0xFF1D212E),
+          accentSoft: Color(0x227C8CFF),
+          mutedText: Color(0xFF838BA3),
+          dotColor: Color(0xFF1E2230),
         ),
-        onSurface: const Color(0xFFEDF0F7),
+        onSurface: const Color(0xFFE9ECF5),
       ),
       AppThemePreset.atelierGold => _build(
         brightness: Brightness.dark,
@@ -174,18 +203,18 @@ abstract final class AppTheme {
         secondary: const Color(0xFF939BFF),
         error: const Color(0xFFFF7A8A),
         palette: const StudioPalette(
-          canvasBg: Color(0xFF0B0D16),
-          sidebarBg: Color(0xFF101321),
-          panelBg: Color(0xFF141829),
-          elevatedBg: Color(0xFF1C2138),
-          inputBg: Color(0xFF0F1220),
-          hairline: Color(0xFF282E4A),
-          hoverBg: Color(0xFF222842),
-          accentSoft: Color(0x24F0DC9C),
-          mutedText: Color(0xFF98A0C2),
-          dotColor: Color(0xFF242A45),
+          canvasBg: Color(0xFF0A0C14),
+          sidebarBg: Color(0xFF0F121F),
+          panelBg: Color(0xFF131727),
+          elevatedBg: Color(0xFF1B2036),
+          inputBg: Color(0xFF0E111E),
+          hairline: Color(0xFF262C46),
+          hoverBg: Color(0xFF202640),
+          accentSoft: Color(0x20F0DC9C),
+          mutedText: Color(0xFF939BBD),
+          dotColor: Color(0xFF222842),
         ),
-        onSurface: const Color(0xFFF2F3FA),
+        onSurface: const Color(0xFFF0F2FA),
       ),
       AppThemePreset.porcelain => _build(
         brightness: Brightness.light,
@@ -194,18 +223,18 @@ abstract final class AppTheme {
         secondary: const Color(0xFF0D9488),
         error: const Color(0xFFDC2626),
         palette: const StudioPalette(
-          canvasBg: Color(0xFFF3F4F8),
-          sidebarBg: Color(0xFFF9FAFC),
+          canvasBg: Color(0xFFF2F4F8),
+          sidebarBg: Color(0xFFF8F9FC),
           panelBg: Color(0xFFFFFFFF),
           elevatedBg: Color(0xFFF5F6FA),
           inputBg: Color(0xFFF7F8FB),
-          hairline: Color(0xFFE5E7EF),
-          hoverBg: Color(0xFFECEFF6),
-          accentSoft: Color(0x1A4F46E5),
+          hairline: Color(0xFFE4E7EF),
+          hoverBg: Color(0xFFEBEEF5),
+          accentSoft: Color(0x164F46E5),
           mutedText: Color(0xFF6B7280),
-          dotColor: Color(0xFFD8DCE8),
+          dotColor: Color(0xFFD6DBE6),
         ),
-        onSurface: const Color(0xFF111827),
+        onSurface: const Color(0xFF141824),
       ),
       AppThemePreset.sakura => _build(
         brightness: Brightness.light,
@@ -214,16 +243,16 @@ abstract final class AppTheme {
         secondary: const Color(0xFF7B6CE0),
         error: const Color(0xFFDC2626),
         palette: const StudioPalette(
-          canvasBg: Color(0xFFF8F2F4),
-          sidebarBg: Color(0xFFFDF8FA),
+          canvasBg: Color(0xFFF7F1F3),
+          sidebarBg: Color(0xFFFCF7F9),
           panelBg: Color(0xFFFFFFFF),
-          elevatedBg: Color(0xFFFCF4F7),
-          inputBg: Color(0xFFFAF3F6),
-          hairline: Color(0xFFEFDCE3),
-          hoverBg: Color(0xFFF7E8EE),
-          accentSoft: Color(0x1AD65480),
+          elevatedBg: Color(0xFFFBF3F6),
+          inputBg: Color(0xFFFAF2F5),
+          hairline: Color(0xFFEEDBE2),
+          hoverBg: Color(0xFFF5E6EC),
+          accentSoft: Color(0x16D65480),
           mutedText: Color(0xFF836874),
-          dotColor: Color(0xFFE8CFD8),
+          dotColor: Color(0xFFE7CDD6),
         ),
         onSurface: const Color(0xFF23181D),
       ),
@@ -234,20 +263,55 @@ abstract final class AppTheme {
         secondary: const Color(0xFFE9C97E),
         error: const Color(0xFFFF7A85),
         palette: const StudioPalette(
-          canvasBg: Color(0xFF0A100E),
-          sidebarBg: Color(0xFF0F1714),
-          panelBg: Color(0xFF131D19),
-          elevatedBg: Color(0xFF1A2823),
-          inputBg: Color(0xFF0E1613),
-          hairline: Color(0xFF23362F),
-          hoverBg: Color(0xFF1E302A),
-          accentSoft: Color(0x246CD6A8),
-          mutedText: Color(0xFF8CA79C),
-          dotColor: Color(0xFF21342D),
+          canvasBg: Color(0xFF090F0D),
+          sidebarBg: Color(0xFF0E1613),
+          panelBg: Color(0xFF121C18),
+          elevatedBg: Color(0xFF192621),
+          inputBg: Color(0xFF0D1512),
+          hairline: Color(0xFF21332C),
+          hoverBg: Color(0xFF1D2E28),
+          accentSoft: Color(0x206CD6A8),
+          mutedText: Color(0xFF88A398),
+          dotColor: Color(0xFF1E3029),
         ),
-        onSurface: const Color(0xFFEBF5F0),
+        onSurface: const Color(0xFFEAF4EF),
       ),
     };
+  }
+
+  /// Refined compact desktop typography scale (matching Linear / Figma / macOS).
+  static TextTheme _desktopTextTheme(Color fg, Color muted) {
+    TextStyle s(
+      double size, {
+      FontWeight weight = FontWeight.w400,
+      Color? color,
+      double? height,
+      double? letterSpacing,
+    }) {
+      return TextStyle(
+        fontFamily: StudioFonts.ui,
+        fontFamilyFallback: StudioFonts.cjkFallback,
+        fontSize: size,
+        fontWeight: weight,
+        color: color ?? fg,
+        height: height,
+        letterSpacing: letterSpacing,
+      );
+    }
+
+    return TextTheme(
+      headlineMedium: s(19, weight: FontWeight.w700, letterSpacing: -0.3),
+      headlineSmall: s(17, weight: FontWeight.w700, letterSpacing: -0.25),
+      titleLarge: s(15, weight: FontWeight.w700, letterSpacing: -0.2),
+      titleMedium: s(13.5, weight: FontWeight.w600, letterSpacing: -0.15),
+      titleSmall: s(12.5, weight: FontWeight.w600, letterSpacing: -0.1),
+      bodyLarge: s(13, weight: FontWeight.w400, height: 1.45),
+      bodyMedium: s(12.5, weight: FontWeight.w400, height: 1.45),
+      bodySmall: s(11.5, weight: FontWeight.w400, color: muted, height: 1.4),
+      labelLarge: s(12, weight: FontWeight.w600),
+      labelMedium: s(11.5, weight: FontWeight.w500),
+      labelSmall: s(10.5, weight: FontWeight.w500, color: muted),
+    );
   }
 
   static ThemeData _build({
@@ -268,13 +332,13 @@ abstract final class AppTheme {
       onPrimaryContainer: primary,
       secondary: secondary,
       onSecondary: isDark ? const Color(0xFF0A1412) : Colors.white,
-      secondaryContainer: secondary.withValues(alpha: isDark ? 0.18 : 0.14),
+      secondaryContainer: secondary.withValues(alpha: isDark ? 0.16 : 0.12),
       onSecondaryContainer: isDark ? secondary : onSurface,
       tertiary: secondary,
       onTertiary: onPrimary,
       error: error,
       onError: Colors.white,
-      errorContainer: error.withValues(alpha: 0.16),
+      errorContainer: error.withValues(alpha: 0.14),
       onErrorContainer: error,
       surface: palette.canvasBg,
       surfaceContainerLowest: palette.inputBg,
@@ -288,21 +352,26 @@ abstract final class AppTheme {
       outlineVariant: palette.hairline,
     );
 
+    final textTheme = _desktopTextTheme(onSurface, palette.mutedText);
+
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: StudioFonts.ui,
+      fontFamilyFallback: StudioFonts.cjkFallback,
+      textTheme: textTheme,
       colorScheme: colorScheme,
       extensions: [palette],
       visualDensity: VisualDensity.compact,
       scaffoldBackgroundColor: palette.canvasBg,
       splashFactory: NoSplash.splashFactory,
-      hoverColor: palette.hoverBg.withValues(alpha: 0.6),
+      hoverColor: palette.hoverBg.withValues(alpha: 0.55),
       cardTheme: CardThemeData(
         elevation: 0,
         margin: EdgeInsets.zero,
         color: palette.panelBg,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(10),
           side: BorderSide(color: palette.hairline, width: 1),
         ),
       ),
@@ -310,24 +379,24 @@ abstract final class AppTheme {
         filled: true,
         fillColor: palette.inputBg,
         isDense: true,
-        labelStyle: TextStyle(fontSize: 12, color: palette.mutedText),
+        labelStyle: TextStyle(fontSize: 11, color: palette.mutedText),
         hintStyle: TextStyle(
-          fontSize: 12.5,
-          color: palette.mutedText.withValues(alpha: 0.7),
+          fontSize: 11.5,
+          color: palette.mutedText.withValues(alpha: 0.65),
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: palette.hairline),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: palette.hairline),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
-          borderSide: BorderSide(color: primary, width: 1.4),
+          borderRadius: BorderRadius.circular(8),
+          borderSide: BorderSide(color: primary, width: 1.25),
         ),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       ),
       dividerTheme: DividerThemeData(
         color: palette.hairline,
@@ -337,53 +406,81 @@ abstract final class AppTheme {
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          textStyle: textTheme.labelLarge,
+          minimumSize: const Size(0, 32),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
+          textStyle: textTheme.labelMedium,
+          minimumSize: const Size(0, 30),
           side: BorderSide(color: palette.hairline),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          textStyle: textTheme.labelMedium,
+          minimumSize: const Size(0, 28),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         ),
       ),
       chipTheme: ChipThemeData(
         backgroundColor: palette.elevatedBg,
         selectedColor: palette.accentSoft,
         checkmarkColor: primary,
-        labelStyle: TextStyle(fontSize: 12, color: onSurface),
+        labelStyle: textTheme.labelSmall?.copyWith(color: onSurface),
         side: BorderSide(color: palette.hairline),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(7)),
       ),
       sliderTheme: SliderThemeData(
-        trackHeight: 3,
-        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-        overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+        trackHeight: 2.5,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 11),
         activeTrackColor: primary,
         inactiveTrackColor: palette.hairline,
         thumbColor: primary,
       ),
+      tooltipTheme: TooltipThemeData(
+        waitDuration: const Duration(milliseconds: 350),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        textStyle: const TextStyle(
+          fontFamily: StudioFonts.ui,
+          fontFamilyFallback: StudioFonts.cjkFallback,
+          fontSize: 11,
+          color: Colors.white,
+        ),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C202E),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFF2E344B)),
+        ),
+      ),
       dialogTheme: DialogThemeData(
         backgroundColor: palette.panelBg,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(13),
           side: BorderSide(color: palette.hairline),
         ),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
+        width: 400,
         backgroundColor: isDark
-            ? const Color(0xFF222638)
-            : const Color(0xFF1F2430),
-        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 12.5),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ? const Color(0xFF1E2233)
+            : const Color(0xFF1A1E2B),
+        contentTextStyle: const TextStyle(
+          fontFamily: StudioFonts.ui,
+          fontFamilyFallback: StudioFonts.cjkFallback,
+          color: Colors.white,
+          fontSize: 12,
+        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
       ),
     );
   }

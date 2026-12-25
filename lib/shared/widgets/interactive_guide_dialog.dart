@@ -34,13 +34,13 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
         tip: zh ? '支持同时撤回：导入后点顶栏「撤回」即可无损还原原草稿。' : 'Non-destructive: click Undo in the toolbar to restore your previous draft.',
       ),
       (
-        icon: Icons.drag_indicator_rounded,
-        title: zh ? '拖拽词块 & 积木块自由排序' : 'Drag Snippets & Reorder Blocks',
+        icon: Icons.widgets_outlined,
+        title: zh ? '左侧词块 / AI / 预设与画布同屏协作' : 'All-in-One Creation Dock',
         desc: zh
-            ? '在「创作工坊」顶栏打开「词块抽屉」，把词块直接拖入正向区、负面区或任意角色框！正向积木块支持按住左侧手柄直接拖拽排序、单块权重 ±0.1 微调与临时静音。'
-            : 'Open the Quick Snippets drawer right inside Studio and drag snippets straight into Positive, Negative, or Character cards. Drag block handles to reorder.',
+            ? '「词块 / AI 转换 / 预设」全部直接停靠在创作页左侧，单击词块立刻插入下方提示词，也支持直接拖拽词块到「正向提示词」「负面词」或「多角色」标签及角色框内！主词块还支持一键展开换装分支。'
+            : 'Snippets, AI Converter, and Presets live right beside your Canvas and Prompt Dock. Click to insert immediately or drag snippets onto Positive, Negative, or Character tabs.',
         tip: zh
-            ? '标题仅用于本地整理，发送给 NovelAI 时绝不泄露。'
+            ? '积木块标题仅用于本地整理，发送给 NovelAI 时绝不泄露。'
             : 'Block titles stay strictly local and are never sent to NovelAI.',
       ),
       (
@@ -55,13 +55,13 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
       ),
       (
         icon: Icons.view_column_outlined,
-        title: zh ? '流式可调分栏与双图滑动对比' : 'Resizable Panes & Split Compare',
+        title: zh ? '自由拖拽分栏与双图滑动对比' : 'Resizable Panes & Split Compare',
         desc: zh
-            ? '鼠标悬停在创作工坊三栏之间的细线即可自由拖拽调整宽度，双击分割线恢复默认比例；连续出图 ≥2 张时，可在右侧画布开启「双图对比」拖动中线细看差异。'
-            : 'Drag the hairline dividers between Studio panes to customize widths (double-click to reset). Toggle Split Compare on the canvas to compare two outputs.',
+            ? '左右栏之间、画布与底部提示词区之间都可以按住细线自由拖拽调宽调高，双击分割线恢复默认比例；连续出图 ≥2 张时，可在画布右上角开启「对比」拖动中线细看差异。'
+            : 'Drag the vertical or horizontal hairline dividers to customize pane sizes (double-click to reset). Toggle Split Compare on the canvas to compare outputs.',
         tip: zh
-            ? '快捷键：$mod+Enter 立即生图 · $mod+1~5 切页面 · $mod+B 折叠导航 · $mod+K 开关词块抽屉'
-            : 'Shortcuts: $mod+Enter Generate · $mod+1..5 Switch Views · $mod+B Sidebar · $mod+K Snippets Drawer',
+            ? '快捷键：$mod+Enter 立即生图 · $mod+1~4 切页面 · $mod+B 开关词块栏'
+            : 'Shortcuts: $mod+Enter Generate · $mod+1..4 Switch Views · $mod+B Toggle Library',
       ),
     ];
 

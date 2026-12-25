@@ -435,9 +435,9 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
       child: GestureDetector(
         onTap: widget.loading ? null : widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          duration: const Duration(milliseconds: 140),
+          height: 38,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             gradient: LinearGradient(
               colors: widget.loading
@@ -449,12 +449,12 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
-            borderRadius: BorderRadius.circular(11),
+            borderRadius: BorderRadius.circular(9),
             boxShadow: [
               BoxShadow(
-                color: cs.primary.withValues(alpha: _hovered ? 0.36 : 0.2),
-                blurRadius: _hovered ? 18 : 10,
-                offset: const Offset(0, 4),
+                color: cs.primary.withValues(alpha: _hovered ? 0.34 : 0.18),
+                blurRadius: _hovered ? 14 : 8,
+                offset: const Offset(0, 3),
               ),
             ],
           ),
@@ -463,31 +463,34 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
             children: [
               if (widget.loading)
                 SizedBox(
-                  width: 16,
-                  height: 16,
+                  width: 14,
+                  height: 14,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     color: cs.onPrimary,
                   ),
                 )
               else
-                Icon(Icons.auto_awesome_rounded, size: 17, color: cs.onPrimary),
-              const SizedBox(width: 8),
+                Icon(Icons.auto_awesome_rounded, size: 15, color: cs.onPrimary),
+              const SizedBox(width: 7),
               Flexible(
                 child: Text(
                   widget.label,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: cs.onPrimary,
-                    fontSize: 13.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.1,
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 7),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 5.5,
+                  vertical: 2,
+                ),
                 decoration: BoxDecoration(
                   color: cs.onPrimary.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(5),
@@ -496,14 +499,17 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
                   widget.costBadge,
                   style: TextStyle(
                     color: cs.onPrimary,
-                    fontSize: 10.5,
+                    fontSize: 10,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4.5,
+                  vertical: 2,
+                ),
                 decoration: BoxDecoration(
                   color: cs.onPrimary.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(5),
@@ -512,7 +518,7 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
                   '$mod↵',
                   style: TextStyle(
                     color: cs.onPrimary.withValues(alpha: 0.9),
-                    fontSize: 10,
+                    fontSize: 9.5,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -604,7 +610,7 @@ class _WinBtnState extends State<_WinBtn> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 100),
           width: 40,
-          height: 44,
+          height: 42,
           color: bg,
           alignment: Alignment.center,
           child: Icon(widget.icon, size: widget.size, color: fg),

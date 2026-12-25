@@ -34,28 +34,27 @@ class PromptBlocksEditor extends StatelessWidget {
       children: [
         if (blocks.isEmpty)
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 24, horizontal: 16),
+            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
             decoration: BoxDecoration(
               color: palette.inputBg,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(9),
               border: Border.all(color: palette.hairline),
             ),
-            child: Column(
+            child: Row(
               children: [
-                Text(
-                  zh
-                      ? '暂无积木块 — 可点下方添加，或从左侧词块抽屉直接拖入'
-                      : 'No blocks yet — add one below or drag snippets here',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: palette.mutedText),
+                Expanded(
+                  child: Text(
+                    zh ? '暂无积木块 — 直接点击或拖入左侧词块，或点右侧新建' : 'No blocks yet — click/drag snippets from the left library',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(width: 10),
                 OutlinedButton.icon(
                   onPressed: () => controller.addPromptBlock(
                     title: zh ? '新词块' : 'New Block',
                   ),
-                  icon: const Icon(Icons.add, size: 15),
-                  label: Text(zh ? '添加第一个积木块' : 'Add First Block'),
+                  icon: const Icon(Icons.add_rounded, size: 14),
+                  label: Text(zh ? '新建积木块' : 'Add Block'),
                 ),
               ],
             ),
@@ -397,11 +396,11 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 2, 12, 9),
+                        padding: const EdgeInsets.fromLTRB(10, 1, 10, 7),
                         child: TextField(
                           controller: _contentCtrl,
                           minLines: 1,
-                          maxLines: 5,
+                          maxLines: 4,
                           decoration: InputDecoration(
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
@@ -413,8 +412,11 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 ? '输入英文标签或自然语言描述...'
                                 : 'Enter English tags or prompt...',
                           ),
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(height: 1.45, fontSize: 13),
+                          style: StudioFonts.monoStyle(
+                            size: 12,
+                            color: Theme.of(context).colorScheme.onSurface,
+                            height: 1.45,
+                          ),
                           onChanged: (v) {
                             var updated = b.copyWith(content: v);
                             if (b.sourceSnippetId != null && !_manualTitle) {
