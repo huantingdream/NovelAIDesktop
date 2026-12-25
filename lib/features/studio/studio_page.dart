@@ -15,6 +15,7 @@ import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/split_image_compare.dart';
@@ -231,6 +232,7 @@ class _StudioPageState extends State<StudioPage> {
     final resolvedRoleIdx = c.applySnippetsToStudio(
       items: bundle.items,
       replace: false,
+      targetCharacterIndex: c.activeCharacterIndex,
     );
 
     final hasPos = bundle.items.any((s) => s.target == SnippetTarget.positive);
@@ -772,6 +774,60 @@ class _StudioPageState extends State<StudioPage> {
                   onTap: () => setState(() => _promptDockTab = 2),
                   onDropSnippet: _acceptSmartDrop,
                 ),
+                if (roleCount > 0) ...[
+                  const SizedBox(width: 6),
+                  Builder(
+                    builder: (ctx) {
+                      final activeIdx = c.activeCharacterIndex;
+                      final activeRole = c.config.characters[activeIdx];
+                      final color =
+                          CharacterStage2D.tokenColors[activeIdx %
+                              CharacterStage2D.tokenColors.length];
+                      final label = activeRole.name.trim().isEmpty
+                          ? '#${activeIdx + 1}'
+                          : activeRole.name.trim();
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _promptDockTab = 2),
+                          child: Container(
+                            height: 22,
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                color: color.withValues(alpha: 0.55),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    color: color,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  zh ? '目标: $label' : 'Target: $label',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: color,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
                 const Spacer(),
                 if (_promptDockTab == 0 || _promptDockTab == 2) ...[
                   StudioSegment<bool>(
@@ -927,6 +983,28 @@ class _StudioPageState extends State<StudioPage> {
   // RIGHT INSPECTOR: COMPACT PARAMETERS + STICKY BOTTOM GENERATE CTA
   // -------------------------------------------------------------------------
 
+  void _applyDimensionField({required bool isWidth, required String raw}) {
+    final c = widget.controller;
+    final cfg = c.config;
+    final n = int.tryParse(raw.trim());
+    if (n == null || n < 64 || n > 2048) {
+      if (isWidth) {
+        _widthCtrl.text = '${cfg.width}';
+      } else {
+        _heightCtrl.text = '${cfg.height}';
+      }
+      return;
+    }
+    final snapped = (n ~/ 64) * 64;
+    if (isWidth) {
+      if (snapped != cfg.width) c.updateConfig(cfg.copyWith(width: snapped));
+      _widthCtrl.text = '$snapped';
+    } else {
+      if (snapped != cfg.height) c.updateConfig(cfg.copyWith(height: snapped));
+      _heightCtrl.text = '$snapped';
+    }
+  }
+
   Widget _buildParamsInspector(BuildContext context) {
     final c = widget.controller;
     final cfg = c.config;
@@ -1019,14 +1097,12 @@ class _StudioPageState extends State<StudioPage> {
                           decoration: InputDecoration(
                             labelText: zh ? '宽' : 'W',
                           ),
-                          onSubmitted: (v) {
-                            final n = int.tryParse(v);
-                            if (n != null && n >= 64 && n <= 2048) {
-                              c.updateConfig(
-                                cfg.copyWith(width: (n ~/ 64) * 64),
-                              );
-                            }
-                          },
+                          onSubmitted: (v) =>
+                              _applyDimensionField(isWidth: true, raw: v),
+                          onTapOutside: (_) => _applyDimensionField(
+                            isWidth: true,
+                            raw: _widthCtrl.text,
+                          ),
                         ),
                       ),
                       IconButton(
@@ -1048,14 +1124,12 @@ class _StudioPageState extends State<StudioPage> {
                           decoration: InputDecoration(
                             labelText: zh ? '高' : 'H',
                           ),
-                          onSubmitted: (v) {
-                            final n = int.tryParse(v);
-                            if (n != null && n >= 64 && n <= 2048) {
-                              c.updateConfig(
-                                cfg.copyWith(height: (n ~/ 64) * 64),
-                              );
-                            }
-                          },
+                          onSubmitted: (v) =>
+                              _applyDimensionField(isWidth: false, raw: v),
+                          onTapOutside: (_) => _applyDimensionField(
+                            isWidth: false,
+                            raw: _heightCtrl.text,
+                          ),
                         ),
                       ),
                     ],
@@ -1235,6 +1309,24 @@ class _StudioPageState extends State<StudioPage> {
                     onChanged: (v) =>
                         c.updateConfig(cfg.copyWith(qualityToggle: v)),
                   ),
+                  const SizedBox(height: 6),
+                  Text(
+                    zh ? '自动负面预设 (UC Preset)' : 'Undesired Content Preset',
+                    style: textTheme.labelSmall,
+                  ),
+                  const SizedBox(height: 5),
+                  StudioSegment<int>(
+                    compact: true,
+                    items: [
+                      (value: 0, label: zh ? '重度' : 'Heavy', icon: null),
+                      (value: 1, label: zh ? '轻度' : 'Light', icon: null),
+                      (value: 2, label: zh ? '人物' : 'Human', icon: null),
+                      (value: 3, label: zh ? '关闭' : 'None', icon: null),
+                    ],
+                    selected: cfg.ucPreset.clamp(0, 3),
+                    onChanged: (v) => c.updateConfig(cfg.copyWith(ucPreset: v)),
+                  ),
+                  const SizedBox(height: 4),
                   if (cfg.model.isV4Family)
                     StudioSwitchRow(
                       label: zh ? 'Variety+ 多样性' : 'Variety+',

@@ -8,6 +8,7 @@ import '../../core/services/usage_analytics.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
+import '../../shared/widgets/tier_badge.dart';
 import '../../shared/widgets/usage_charts.dart';
 
 class AccountUsagePage extends StatefulWidget {
@@ -308,18 +309,19 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Expanded(
-                        child: _KpiTile(
-                          label: zh ? '订阅方案' : 'Tier',
-                          value: sub?.tier.enLabel ?? '-',
-                          sublabel: expiresHint,
-                          icon: Icons.workspace_premium_outlined,
+                        flex: 3,
+                        child: MembershipTierCard(
+                          subscription: sub,
+                          expiresHint: expiresHint,
+                          zh: zh,
                         ),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        flex: 2,
+                        flex: 4,
                         child: _AnlasBalanceTile(
                           total: totalAnlas,
                           fixed: sub?.fixedAnlas ?? 0,

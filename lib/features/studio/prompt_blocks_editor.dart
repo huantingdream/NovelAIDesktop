@@ -331,10 +331,10 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 },
                               ),
                             ),
-                            // Compact weight stepper
+                            // Compact weight stepper with comfortable hit areas & click-to-reset
                             Container(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
+                                horizontal: 3,
                                 vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
@@ -347,46 +347,88 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  GestureDetector(
-                                    onTap: () => widget.onChanged(
-                                      b.copyWith(
-                                        weight: PromptTools.clampWeight(
-                                          b.weight - 0.1,
+                                  Tooltip(
+                                    message: zh
+                                        ? '降低权重 (-0.1)'
+                                        : 'Decrease (-0.1)',
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => widget.onChanged(
+                                          b.copyWith(
+                                            weight: PromptTools.clampWeight(
+                                              b.weight - 0.1,
+                                            ),
+                                          ),
+                                        ),
+                                        child: const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          child: Icon(Icons.remove, size: 12),
                                         ),
                                       ),
                                     ),
-                                    child: const Padding(
-                                      padding: EdgeInsets.symmetric(
-                                        horizontal: 2,
-                                      ),
-                                      child: Icon(Icons.remove, size: 11.5),
-                                    ),
                                   ),
-                                  Text(
-                                    '×${PromptTools.formatWeight(b.weight)}',
-                                    style: StudioFonts.monoStyle(
-                                      size: 10.5,
-                                      weight: hasCustomWeight
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: hasCustomWeight
-                                          ? primary
-                                          : palette.mutedText,
-                                    ),
-                                  ),
-                                  GestureDetector(
-                                    onTap: () => widget.onChanged(
-                                      b.copyWith(
-                                        weight: PromptTools.clampWeight(
-                                          b.weight + 0.1,
+                                  Tooltip(
+                                    message: zh
+                                        ? '点击重置权重为 1.0'
+                                        : 'Click to reset weight to 1.0',
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: hasCustomWeight
+                                            ? () => widget.onChanged(
+                                                b.copyWith(weight: 1.0),
+                                              )
+                                            : null,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 3,
+                                            vertical: 1,
+                                          ),
+                                          child: Text(
+                                            '×${PromptTools.formatWeight(b.weight)}',
+                                            style: StudioFonts.monoStyle(
+                                              size: 10.5,
+                                              weight: hasCustomWeight
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              color: hasCustomWeight
+                                                  ? primary
+                                                  : palette.mutedText,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                    child: const Padding(
-                                      padding: EdgeInsets.symmetric(
-                                        horizontal: 2,
+                                  ),
+                                  Tooltip(
+                                    message: zh
+                                        ? '提高权重 (+0.1)'
+                                        : 'Increase (+0.1)',
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTap: () => widget.onChanged(
+                                          b.copyWith(
+                                            weight: PromptTools.clampWeight(
+                                              b.weight + 0.1,
+                                            ),
+                                          ),
+                                        ),
+                                        child: const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          child: Icon(Icons.add, size: 12),
+                                        ),
                                       ),
-                                      child: Icon(Icons.add, size: 11.5),
                                     ),
                                   ),
                                 ],

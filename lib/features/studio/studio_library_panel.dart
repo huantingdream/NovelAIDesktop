@@ -12,6 +12,7 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 /// Docked Left Creation Library right inside Studio:
@@ -131,8 +132,6 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   bool _compactView = false;
   bool _composerMode = false;
   bool _replaceMode = false;
-  int _targetRoleIdx = 0;
-  bool _createNewRole = false;
 
   static const String _ungroupedSentinel = '__ungrouped__';
 
@@ -158,27 +157,35 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   }
 
   void _applyItems(List<Snippet> items, {Map<String, double>? weights}) {
-    final zh = widget.controller.strings.zh;
-    final resolved = widget.controller.applySnippetsToStudio(
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final hasChar = items.any(
+      (s) =>
+          s.target == SnippetTarget.character ||
+          s.target == SnippetTarget.characterNegative,
+    );
+    final resolved = c.applySnippetsToStudio(
       items: items,
       weights: weights ?? const {},
       replace: _replaceMode,
-      targetCharacterIndex: _targetRoleIdx,
-      createNewCharacter: _createNewRole,
+      targetCharacterIndex: c.activeCharacterIndex,
     );
-    if (_createNewRole) {
-      setState(() {
-        _createNewRole = false;
-        _targetRoleIdx = resolved;
-      });
-    }
+    final roleName = hasChar && resolved < c.config.characters.length
+        ? (c.config.characters[resolved].name.trim().isNotEmpty
+              ? c.config.characters[resolved].name.trim()
+              : (zh ? '角色 #${resolved + 1}' : 'Role #${resolved + 1}'))
+        : '';
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         duration: const Duration(milliseconds: 1600),
         content: Text(
-          zh
-              ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块到下方提示词'
-              : 'Applied ${items.length} snippet(s) to prompt',
+          hasChar
+              ? (zh
+                    ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块 → $roleName'
+                    : 'Applied ${items.length} snippet(s) → $roleName')
+              : (zh
+                    ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块到下方提示词'
+                    : 'Applied ${items.length} snippet(s) to prompt'),
         ),
       ),
     );
@@ -749,7 +756,6 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
           return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
         });
 
-    final roleCount = max(1, c.config.characters.length);
     final byId = {for (final s in c.snippets) s.id: s};
     final pickedComposer = _composerIds
         .map((id) => byId[id])
@@ -847,63 +853,6 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 onTap: () => setState(() => _replaceMode = !_replaceMode),
               ),
               const Spacer(),
-              // Target role picker for character snippets
-              PopupMenuButton<int>(
-                tooltip: zh ? '人物词默认写入目标角色' : 'Target character slot',
-                onSelected: (v) {
-                  setState(() {
-                    if (v < 0) {
-                      _createNewRole = true;
-                    } else {
-                      _createNewRole = false;
-                      _targetRoleIdx = v;
-                    }
-                  });
-                },
-                itemBuilder: (_) => [
-                  for (var i = 0; i < roleCount; i++)
-                    PopupMenuItem(
-                      value: i,
-                      child: Text(zh ? '写入角色 #${i + 1}' : 'Role #${i + 1}'),
-                    ),
-                  PopupMenuItem(
-                    value: -1,
-                    child: Text(zh ? '＋ 自动新建角色' : '+ New Role'),
-                  ),
-                ],
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.inputBg,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: palette.hairline),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(
-                        Icons.person_outline_rounded,
-                        size: 12,
-                        color: Color(0xFFA78BFA),
-                      ),
-                      const SizedBox(width: 2),
-                      Text(
-                        _createNewRole
-                            ? (zh ? '新角色' : 'New')
-                            : '#${_targetRoleIdx + 1}',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 3),
               StudioTopPill(
                 icon: Icons.casino_outlined,
                 tooltip: zh ? '从当前筛选随机抽选' : 'Random Pick',
@@ -920,6 +869,156 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 onTap: () => setState(() => _compactView = !_compactView),
               ),
             ],
+          ),
+        ),
+        // Prominent, color-coded target character strip (synced with Multi-Character panel & 2D Stage)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: palette.elevatedBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: palette.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.person_pin_circle_outlined,
+                      size: 13,
+                      color:
+                          CharacterStage2D.tokenColors[c.activeCharacterIndex %
+                              CharacterStage2D.tokenColors.length],
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      zh ? '人物词写入目标' : 'Character Target',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.mutedText,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (c.config.characters.length < 6)
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: c.addCharacter,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.accentSoft,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              zh ? '+ 新角色' : '+ Role',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                if (c.config.characters.isEmpty)
+                  Text(
+                    zh
+                        ? '点击任意「人物」词块将自动创建 角色 #1'
+                        : 'Click any character snippet to create Role #1',
+                    style: TextStyle(fontSize: 10.5, color: palette.mutedText),
+                  )
+                else
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      for (var i = 0; i < c.config.characters.length; i++)
+                        Builder(
+                          builder: (ctx) {
+                            final role = c.config.characters[i];
+                            final active = i == c.activeCharacterIndex;
+                            final color =
+                                CharacterStage2D.tokenColors[i %
+                                    CharacterStage2D.tokenColors.length];
+                            final shortName =
+                                role.name.trim().isEmpty ||
+                                    role.name.trim() == '角色 #${i + 1}'
+                                ? '#${i + 1}'
+                                : '#${i + 1} ${role.name.trim()}';
+                            return MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => c.selectActiveCharacter(i),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: active
+                                        ? color.withValues(alpha: 0.22)
+                                        : palette.inputBg,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: active ? color : palette.hairline,
+                                      width: active ? 1.4 : 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: BoxDecoration(
+                                          color: color,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 5),
+                                      ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          maxWidth: 92,
+                                        ),
+                                        child: Text(
+                                          shortName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: active
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: active
+                                                ? Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurface
+                                                : palette.mutedText,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
         const SizedBox(height: 6),

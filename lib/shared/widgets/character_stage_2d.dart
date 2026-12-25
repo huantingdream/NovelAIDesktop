@@ -6,8 +6,9 @@ import '../../core/models/generation_models.dart';
 import '../../core/theme/app_theme.dart';
 
 /// Interactive proportional 2D stage matching the active canvas aspect ratio.
-/// Users can freely drag numbered character tokens anywhere on the stage, with
-/// optional 5×5 grid snapping.
+/// Uses direct pointer/pan capture on the entire stage surface so parent
+/// scroll views never steal vertical drags, and tracks dragging smoothly at
+/// 60/120fps with click-to-place and optional 5×5 grid snapping.
 class CharacterStage2D extends StatefulWidget {
   const CharacterStage2D({
     super.key,
@@ -40,6 +41,20 @@ class CharacterStage2D extends StatefulWidget {
     Color(0xFFB58BF7),
   ];
 
+  /// Non-overlapping default positions for roles #1..#6 on the 5×5 grid.
+  static ({double x, double y}) defaultPositionFor(int index) {
+    const slots = [
+      (x: 30.0, y: 50.0),
+      (x: 70.0, y: 50.0),
+      (x: 50.0, y: 50.0),
+      (x: 30.0, y: 30.0),
+      (x: 70.0, y: 30.0),
+      (x: 50.0, y: 70.0),
+    ];
+    if (index == 0) return (x: 50.0, y: 50.0);
+    return slots[index % slots.length];
+  }
+
   @override
   State<CharacterStage2D> createState() => _CharacterStage2DState();
 }
@@ -47,9 +62,10 @@ class CharacterStage2D extends StatefulWidget {
 class _CharacterStage2DState extends State<CharacterStage2D> {
   bool _snapToGrid = true;
   int? _draggingIndex;
+  Offset? _dragPercent; // Live local (x%, y%) while dragging for 120fps feel
 
   double _snap(double pct) {
-    if (!_snapToGrid) return pct.clamp(5, 95);
+    if (!_snapToGrid) return pct.clamp(5.0, 95.0);
     const centers = [10.0, 30.0, 50.0, 70.0, 90.0];
     var best = 50.0;
     var minDist = 999.0;
@@ -63,6 +79,87 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
     return best;
   }
 
+  /// Picks the closest token within hit radius (preferring the selected token
+  /// when overlapping), or returns null if clicking empty space.
+  int? _hitTestToken(Offset localPos, double w, double h) {
+    const hitRadius = 24.0;
+    int? bestIdx;
+    var bestDist = hitRadius;
+    // Check selected token first so overlapping top token is always grabbable.
+    final order = <int>[
+      if (widget.selectedIndex >= 0 &&
+          widget.selectedIndex < widget.characters.length)
+        widget.selectedIndex,
+      for (var i = widget.characters.length - 1; i >= 0; i--)
+        if (i != widget.selectedIndex) i,
+    ];
+    for (final i in order) {
+      final c = widget.characters[i];
+      final cx = (c.x / 100.0) * w;
+      final cy = (c.y / 100.0) * h;
+      final d = (localPos - Offset(cx, cy)).distance;
+      if (d <= bestDist) {
+        bestDist = d;
+        bestIdx = i;
+        if (i == widget.selectedIndex && d <= 18.0) break;
+      }
+    }
+    return bestIdx;
+  }
+
+  Offset _toPercent(Offset localPos, double w, double h) {
+    final x = ((localPos.dx / max(1.0, w)) * 100.0).clamp(5.0, 95.0);
+    final y = ((localPos.dy / max(1.0, h)) * 100.0).clamp(5.0, 95.0);
+    return Offset(x, y);
+  }
+
+  void _handlePanStart(DragStartDetails details, double w, double h) {
+    if (!widget.useCoords || widget.characters.isEmpty) return;
+    final hit = _hitTestToken(details.localPosition, w, h);
+    final target =
+        hit ?? widget.selectedIndex.clamp(0, widget.characters.length - 1);
+    widget.onSelect(target);
+    final pct = hit != null
+        ? Offset(widget.characters[target].x, widget.characters[target].y)
+        : _toPercent(details.localPosition, w, h);
+    setState(() {
+      _draggingIndex = target;
+      _dragPercent = pct;
+    });
+  }
+
+  void _handlePanUpdate(DragUpdateDetails details, double w, double h) {
+    if (!widget.useCoords || _draggingIndex == null) return;
+    final pct = _toPercent(details.localPosition, w, h);
+    setState(() => _dragPercent = pct);
+  }
+
+  void _handlePanEnd() {
+    final idx = _draggingIndex;
+    final pct = _dragPercent;
+    if (idx == null || pct == null) return;
+    final finalX = _snap(pct.dx);
+    final finalY = _snap(pct.dy);
+    setState(() {
+      _draggingIndex = null;
+      _dragPercent = null;
+    });
+    widget.onMoveCharacter(idx, finalX, finalY);
+  }
+
+  void _handleTapDown(TapDownDetails details, double w, double h) {
+    if (!widget.useCoords || widget.characters.isEmpty) return;
+    final hit = _hitTestToken(details.localPosition, w, h);
+    if (hit != null) {
+      widget.onSelect(hit);
+      return;
+    }
+    // Clicking empty grid space places the active character right there!
+    final target = widget.selectedIndex.clamp(0, widget.characters.length - 1);
+    final pct = _toPercent(details.localPosition, w, h);
+    widget.onMoveCharacter(target, _snap(pct.dx), _snap(pct.dy));
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
@@ -71,44 +168,61 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
       1.85,
     );
     final zh = widget.zh;
+    final activeIdx = widget.characters.isEmpty
+        ? 0
+        : widget.selectedIndex.clamp(0, widget.characters.length - 1);
+    final displayX = _draggingIndex != null && _dragPercent != null
+        ? _dragPercent!.dx
+        : (widget.characters.isNotEmpty ? widget.characters[activeIdx].x : 50);
+    final displayY = _draggingIndex != null && _dragPercent != null
+        ? _dragPercent!.dy
+        : (widget.characters.isNotEmpty ? widget.characters[activeIdx].y : 50);
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              zh
-                  ? '2D 角色站位舞台（直接拖动圆点定位）'
-                  : '2D Character Stage (drag tokens to position)',
+              zh ? '2D 站位舞台' : '2D Stage',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                 color: palette.mutedText,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
               ),
             ),
-            const Spacer(),
-            InkWell(
-              onTap: () => setState(() => _snapToGrid = !_snapToGrid),
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: _snapToGrid ? palette.accentSoft : palette.elevatedBg,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: palette.hairline),
-                ),
-                child: Text(
-                  _snapToGrid
-                      ? (zh ? '吸附 5×5 网格：开' : 'Snap 5×5: ON')
-                      : (zh ? '自由坐标' : 'Free Coords'),
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(fontSize: 10.5),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => setState(() => _snapToGrid = !_snapToGrid),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _snapToGrid
+                        ? palette.accentSoft
+                        : palette.elevatedBg,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: palette.hairline),
+                  ),
+                  child: Text(
+                    _snapToGrid
+                        ? (zh ? '5×5 吸附' : 'Snap 5×5')
+                        : (zh ? '自由坐标' : 'Free'),
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(fontSize: 10),
+                  ),
                 ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 205, maxWidth: 320),
@@ -119,25 +233,61 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
                   final w = box.maxWidth;
                   final h = box.maxHeight;
 
+                  // Draw selected/dragging token LAST so it always renders on top.
+                  final renderOrder = <int>[
+                    for (var i = 0; i < widget.characters.length; i++)
+                      if (i != (_draggingIndex ?? widget.selectedIndex)) i,
+                    if (widget.characters.isNotEmpty)
+                      (_draggingIndex ?? widget.selectedIndex).clamp(
+                        0,
+                        widget.characters.length - 1,
+                      ),
+                  ];
+
                   return Opacity(
                     opacity: widget.useCoords ? 1.0 : 0.45,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: palette.canvasBg,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: palette.hairline),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _GridPainter(color: palette.hairline),
+                    child: MouseRegion(
+                      cursor: widget.useCoords
+                          ? (_draggingIndex != null
+                                ? SystemMouseCursors.grabbing
+                                : SystemMouseCursors.click)
+                          : SystemMouseCursors.basic,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        // Claiming Pan directly on the stage container wins the
+                        // gesture arena against any outer SingleChildScrollView!
+                        onTapDown: (d) => _handleTapDown(d, w, h),
+                        onPanStart: (d) => _handlePanStart(d, w, h),
+                        onPanUpdate: (d) => _handlePanUpdate(d, w, h),
+                        onPanEnd: (_) => _handlePanEnd(),
+                        onPanCancel: _handlePanEnd,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: palette.canvasBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: _draggingIndex != null
+                                  ? Theme.of(context).colorScheme.primary
+                                  : palette.hairline,
+                              width: _draggingIndex != null ? 1.4 : 1,
                             ),
                           ),
-                          for (var i = 0; i < widget.characters.length; i++)
-                            _buildToken(i, widget.characters[i], w, h),
-                        ],
+                          clipBehavior: Clip.antiAlias,
+                          child: Stack(
+                            children: [
+                              Positioned.fill(
+                                child: CustomPaint(
+                                  painter: _GridPainter(
+                                    color: palette.hairline,
+                                    showSnapDots: _snapToGrid,
+                                  ),
+                                ),
+                              ),
+                              for (final i in renderOrder)
+                                _buildToken(i, widget.characters[i], w, h),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   );
@@ -145,6 +295,16 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
               ),
             ),
           ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          widget.characters.isEmpty
+              ? (zh ? '添加角色后可拖动或点击定位' : 'Add roles to position')
+              : (zh
+                    ? '拖动圆点或直接点格子定位 · #${activeIdx + 1} (${displayX.round()}%, ${displayY.round()}%)'
+                    : 'Drag token or click grid · #${activeIdx + 1} (${displayX.round()}%, ${displayY.round()}%)'),
+          textAlign: TextAlign.center,
+          style: StudioFonts.monoStyle(size: 10, color: palette.mutedText),
         ),
       ],
     );
@@ -155,78 +315,47 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
         .tokenColors[index % CharacterStage2D.tokenColors.length];
     final selected = index == widget.selectedIndex;
     final dragging = _draggingIndex == index;
-    const tokenSize = 30.0;
-    final left = ((c.x / 100.0) * w - tokenSize / 2)
+    const tokenSize = 32.0;
+
+    final rawX = dragging && _dragPercent != null ? _dragPercent!.dx : c.x;
+    final rawY = dragging && _dragPercent != null ? _dragPercent!.dy : c.y;
+    final left = ((rawX / 100.0) * w - tokenSize / 2)
         .clamp(2.0, max(2.0, w - tokenSize - 2))
         .toDouble();
-    final top = ((c.y / 100.0) * h - tokenSize / 2)
+    final top = ((rawY / 100.0) * h - tokenSize / 2)
         .clamp(2.0, max(2.0, h - tokenSize - 2))
         .toDouble();
 
     return Positioned(
       left: left,
       top: top,
-      child: MouseRegion(
-        cursor: widget.useCoords
-            ? (dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab)
-            : SystemMouseCursors.basic,
-        child: GestureDetector(
-          onTap: () => widget.onSelect(index),
-          onPanStart: widget.useCoords
-              ? (_) {
-                  widget.onSelect(index);
-                  setState(() => _draggingIndex = index);
-                }
-              : null,
-          onPanUpdate: widget.useCoords
-              ? (details) {
-                  final nx = (c.x + (details.delta.dx / w) * 100).clamp(
-                    5.0,
-                    95.0,
-                  );
-                  final ny = (c.y + (details.delta.dy / h) * 100).clamp(
-                    5.0,
-                    95.0,
-                  );
-                  widget.onMoveCharacter(index, nx, ny);
-                }
-              : null,
-          onPanEnd: widget.useCoords
-              ? (_) {
-                  setState(() => _draggingIndex = null);
-                  if (_snapToGrid) {
-                    widget.onMoveCharacter(index, _snap(c.x), _snap(c.y));
-                  }
-                }
-              : null,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 100),
-            width: tokenSize,
-            height: tokenSize,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: selected
-                    ? Colors.white
-                    : Colors.white.withValues(alpha: 0.6),
-                width: selected || dragging ? 2.5 : 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: color.withValues(alpha: dragging ? 0.55 : 0.3),
-                  blurRadius: dragging ? 12 : 6,
-                ),
-              ],
+      child: IgnorePointer(
+        child: Container(
+          width: tokenSize,
+          height: tokenSize,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: selected || dragging
+                  ? Colors.white
+                  : Colors.white.withValues(alpha: 0.6),
+              width: selected || dragging ? 2.5 : 1.5,
             ),
-            child: Text(
-              '${index + 1}',
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 12,
-                fontWeight: FontWeight.w800,
+            boxShadow: [
+              BoxShadow(
+                color: color.withValues(alpha: dragging ? 0.65 : 0.3),
+                blurRadius: dragging ? 14 : 6,
               ),
+            ],
+          ),
+          child: Text(
+            '${index + 1}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
             ),
           ),
         ),
@@ -236,8 +365,9 @@ class _CharacterStage2DState extends State<CharacterStage2D> {
 }
 
 class _GridPainter extends CustomPainter {
-  const _GridPainter({required this.color});
+  const _GridPainter({required this.color, required this.showSnapDots});
   final Color color;
+  final bool showSnapDots;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -250,9 +380,19 @@ class _GridPainter extends CustomPainter {
       canvas.drawLine(Offset(dx, 0), Offset(dx, size.height), paint);
       canvas.drawLine(Offset(0, dy), Offset(size.width, dy), paint);
     }
+    if (showSnapDots) {
+      final dotPaint = Paint()..color = color.withValues(alpha: 0.45);
+      for (var gx = 0; gx < 5; gx++) {
+        for (var gy = 0; gy < 5; gy++) {
+          final cx = size.width * (gx + 0.5) / 5;
+          final cy = size.height * (gy + 0.5) / 5;
+          canvas.drawCircle(Offset(cx, cy), 1.6, dotPaint);
+        }
+      }
+    }
   }
 
   @override
   bool shouldRepaint(covariant _GridPainter oldDelegate) =>
-      oldDelegate.color != color;
+      oldDelegate.color != color || oldDelegate.showSnapDots != showSnapDots;
 }

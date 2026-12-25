@@ -4,8 +4,10 @@ import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/app/app_destinations.dart';
 import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
+import 'package:novel_ai_desktop/core/models/account_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
+import 'package:novel_ai_desktop/shared/widgets/tier_badge.dart';
 
 void main() {
   testWidgets(
@@ -61,6 +63,24 @@ void main() {
       );
       expect(controller.characterPromptBlocks(0), hasLength(1));
       expect(controller.characterPromptBlocks(0).first.title, '银发女仆');
+
+      // Clicking "+ 新角色" in the prominent Character Target strip immediately
+      // creates & activates Role #2 with non-overlapping 2D coordinates!
+      await tester.tap(find.text('+ 新角色'));
+      await tester.pumpAndSettle();
+      expect(controller.config.characters, hasLength(2));
+      expect(controller.activeCharacterIndex, 1);
+      expect(controller.config.characters[0].x, 30.0);
+      expect(controller.config.characters[1].x, 70.0);
+
+      await tester.tap(find.text('银发女仆'));
+      await tester.pumpAndSettle();
+      expect(controller.config.characters[1].prompt, contains('maid outfit'));
+
+      // Clicking "#1" pill switches active target back to Role #1
+      await tester.tap(find.text('#1'));
+      await tester.pumpAndSettle();
+      expect(controller.activeCharacterIndex, 0);
 
       // Switch Left Library tabs inside Studio: AI -> Presets -> Snippets
       await tester.tap(find.text('AI 转换'));
@@ -140,5 +160,97 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.language, AppLanguage.en);
     expect(find.text('Theme & Language'), findsOneWidget);
+  });
+
+  testWidgets('4-tier membership visuals render distinct styles and perks', (
+    WidgetTester tester,
+  ) async {
+    const opusSub = AccountSubscription(
+      tier: SubscriptionTier.opus,
+      active: true,
+      fixedAnlas: 10000,
+      purchasedAnlas: 500,
+    );
+    const scrollSub = AccountSubscription(
+      tier: SubscriptionTier.scroll,
+      active: true,
+      fixedAnlas: 1000,
+      purchasedAnlas: 0,
+    );
+    const tabletSub = AccountSubscription(
+      tier: SubscriptionTier.tablet,
+      active: true,
+      fixedAnlas: 1000,
+      purchasedAnlas: 0,
+    );
+    const expiredOpus = AccountSubscription(
+      tier: SubscriptionTier.opus,
+      active: false,
+      fixedAnlas: 0,
+      purchasedAnlas: 120,
+    );
+
+    final opusStyle = TierVisualStyle.of(
+      SubscriptionTier.opus,
+      active: true,
+      isDark: true,
+    );
+    final paperFallback = TierVisualStyle.of(
+      SubscriptionTier.opus,
+      active: false,
+      isDark: true,
+    );
+    expect(opusStyle.prestigious, isTrue);
+    expect(opusStyle.zhTitle, 'Opus 尊享会员');
+    expect(paperFallback.prestigious, isFalse);
+    expect(paperFallback.zhTitle, 'Paper 免费版');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(AppThemePreset.obsidian),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                TopBarAccountCapsule(
+                  isLoggedIn: true,
+                  subscription: opusSub,
+                  zh: true,
+                  onTap: () {},
+                ),
+                const MembershipTierCard(
+                  subscription: opusSub,
+                  expiresHint: '有效期至 2027-01-01',
+                  zh: true,
+                ),
+                const MembershipTierCard(
+                  subscription: scrollSub,
+                  expiresHint: '有效期至 2027-01-01',
+                  zh: true,
+                ),
+                const MembershipTierCard(
+                  subscription: tabletSub,
+                  expiresHint: '有效期至 2027-01-01',
+                  zh: true,
+                ),
+                const MembershipTierCard(
+                  subscription: expiredOpus,
+                  expiresHint: '已到期',
+                  zh: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Opus ★ · 10500 Anlas'), findsOneWidget);
+    expect(find.text('Opus 尊享会员'), findsOneWidget);
+    expect(find.text('旗舰尊享'), findsOneWidget);
+    expect(find.text('标准生图无限免费'), findsOneWidget);
+    expect(find.text('Scroll 高级会员'), findsOneWidget);
+    expect(find.text('Tablet 进阶会员'), findsOneWidget);
+    expect(find.text('Paper 免费版'), findsOneWidget);
   });
 }

@@ -16,6 +16,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
+import '../../shared/widgets/tier_badge.dart';
 import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
 import '../library/library_manager_page.dart';
@@ -605,7 +606,6 @@ class _FramelessTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
     final zh = controller.strings.zh;
     final sub = controller.subscription;
     final dest = controller.destination;
@@ -699,56 +699,12 @@ class _FramelessTopBar extends StatelessWidget {
             ),
           ],
           const Expanded(child: WindowDragArea(child: SizedBox.expand())),
-          // Account & Anlas capsule
-          MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              onTap: () => controller.selectDestination(AppDestination.account),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                height: 26,
-                padding: const EdgeInsets.symmetric(horizontal: 9),
-                decoration: BoxDecoration(
-                  color: controller.isLoggedIn
-                      ? palette.accentSoft
-                      : palette.elevatedBg,
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(
-                    color: controller.isLoggedIn
-                        ? primary.withValues(alpha: 0.35)
-                        : palette.hairline,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: controller.isLoggedIn
-                            ? const Color(0xFF4ADE80)
-                            : palette.mutedText,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      controller.isLoggedIn
-                          ? '${sub?.tier.enLabel ?? 'NAI'} · ${sub?.totalAnlas ?? 0} Anlas'
-                          : (zh ? '登录账号' : 'Sign In'),
-                      style: StudioFonts.monoStyle(
-                        size: 11,
-                        weight: FontWeight.w500,
-                        color: controller.isLoggedIn
-                            ? primary
-                            : palette.mutedText,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          // Tier-differentiated Account & Anlas capsule (Opus Gold / Scroll Violet / Tablet Cyan / Paper Silver)
+          TopBarAccountCapsule(
+            isLoggedIn: controller.isLoggedIn,
+            subscription: sub,
+            zh: zh,
+            onTap: () => controller.selectDestination(AppDestination.account),
           ),
           const SizedBox(width: 6),
           // 5-Theme Visual Orb Popover

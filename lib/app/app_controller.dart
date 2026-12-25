@@ -28,6 +28,7 @@ import '../core/services/prompt_tools.dart';
 import '../core/services/snippet_tree.dart';
 import '../core/services/storage_service.dart';
 import '../core/theme/app_theme.dart';
+import '../shared/widgets/character_stage_2d.dart';
 import 'app_destinations.dart';
 
 class StudioSnapshot {
@@ -117,6 +118,7 @@ class AppController extends ChangeNotifier {
     ),
   ];
   List<List<PromptBlock>> _characterPromptBlocks = [];
+  int _activeCharacterIndex = 0;
   StudioSnapshot? _undoSnapshot;
   String _activePresetName = '';
   bool _isGenerating = false;
@@ -202,6 +204,25 @@ class AppController extends ChangeNotifier {
       return const [];
     }
     return List.unmodifiable(_characterPromptBlocks[index]);
+  }
+
+  int get activeCharacterIndex {
+    if (_config.characters.isEmpty) return 0;
+    return _activeCharacterIndex.clamp(0, _config.characters.length - 1);
+  }
+
+  void selectActiveCharacter(int index) {
+    if (_config.characters.isEmpty) {
+      if (_activeCharacterIndex != 0) {
+        _activeCharacterIndex = 0;
+        notifyListeners();
+      }
+      return;
+    }
+    final next = index.clamp(0, _config.characters.length - 1);
+    if (_activeCharacterIndex == next) return;
+    _activeCharacterIndex = next;
+    notifyListeners();
   }
 
   bool get canUndoStudio => _undoSnapshot != null;
@@ -1169,14 +1190,25 @@ class AppController extends ChangeNotifier {
 
   void addCharacter() {
     if (_config.characters.length >= 6) return;
-    final idx = _config.characters.length + 1;
+    final nextIndex = _config.characters.length;
+    final pos = CharacterStage2D.defaultPositionFor(nextIndex);
+    // If adding Role #2 while Role #1 is still at center (50, 50), gently shift
+    // Role #1 to (30, 50) so Role #1 and Role #2 sit cleanly side by side.
+    final existing = List<CharacterPrompt>.from(_config.characters);
+    if (nextIndex == 1 &&
+        existing.length == 1 &&
+        existing.first.x == 50.0 &&
+        existing.first.y == 50.0) {
+      existing[0] = existing[0].copyWith(x: 30.0, y: 50.0);
+    }
     _config = _config.copyWith(
       characters: [
-        ..._config.characters,
-        CharacterPrompt(name: '角色 #$idx'),
+        ...existing,
+        CharacterPrompt(name: '角色 #${nextIndex + 1}', x: pos.x, y: pos.y),
       ],
     );
     _characterPromptBlocks = [..._characterPromptBlocks, []];
+    _activeCharacterIndex = _config.characters.length - 1;
     notifyListeners();
   }
 
@@ -1206,6 +1238,11 @@ class AppController extends ChangeNotifier {
       )..removeAt(index);
     }
     _ensureCharacterBlocksAligned();
+    if (_config.characters.isEmpty) {
+      _activeCharacterIndex = 0;
+    } else if (_activeCharacterIndex >= _config.characters.length) {
+      _activeCharacterIndex = _config.characters.length - 1;
+    }
     notifyListeners();
   }
 
@@ -1533,10 +1570,11 @@ class AppController extends ChangeNotifier {
     required List<Snippet> items,
     Map<String, double> weights = const {},
     required bool replace,
-    int targetCharacterIndex = 0,
+    int? targetCharacterIndex,
     bool createNewCharacter = false,
   }) {
-    if (items.isEmpty) return targetCharacterIndex;
+    final desiredIdx = targetCharacterIndex ?? activeCharacterIndex;
+    if (items.isEmpty) return desiredIdx;
     _captureUndo('应用词块 (${items.length} 项)');
 
     final posItems = items
@@ -1585,7 +1623,7 @@ class AppController extends ChangeNotifier {
       );
     }
 
-    var resolvedCharIdx = targetCharacterIndex;
+    var resolvedCharIdx = desiredIdx;
     if (charItems.isNotEmpty || charNegItems.isNotEmpty) {
       final roles = List<CharacterPrompt>.from(_config.characters);
       _ensureCharacterBlocksAligned();
@@ -1645,6 +1683,7 @@ class AppController extends ChangeNotifier {
       }
       roles[resolvedCharIdx] = role;
       _characterPromptBlocks = blockLists;
+      _activeCharacterIndex = resolvedCharIdx;
       _config = _config.copyWith(characters: roles);
     }
 
