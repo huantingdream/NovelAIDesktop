@@ -364,7 +364,10 @@ class _GalleryPageState extends State<GalleryPage> {
         : (filtered.isNotEmpty ? filtered.first : null);
 
     if (selectedItem != null && selectedItem.meta == null) {
-      unawaited(c.ensureGalleryMetaLoaded(selectedItem.path));
+      final path = selectedItem.path;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(c.ensureGalleryMetaLoaded(path));
+      });
     }
 
     if (filtered.isEmpty) {
@@ -592,7 +595,10 @@ class _GalleryPageState extends State<GalleryPage> {
     if (selectedCloud != null &&
         c.cachedCloudImageBytes(selectedCloud.id) == null &&
         !c.isLoadingCloudImage(selectedCloud.id)) {
-      unawaited(c.loadCloudImageBytes(selectedCloud));
+      final target = selectedCloud;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(c.loadCloudImageBytes(target));
+      });
     }
 
     return LayoutBuilder(
