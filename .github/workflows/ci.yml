@@ -97,7 +97,9 @@ jobs:
             $isccPath = $iscc.Source
           }
 
-          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { "1.0.0" }
+          $versionLine = Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9]+\.[0-9]+\.[0-9]+)'
+          if (-not $versionLine) { throw "Missing app version in pubspec.yaml" }
+          $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { $versionLine.Matches[0].Groups[1].Value }
           & $isccPath "/DAppVersion=$ver" "windows\packaging\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
