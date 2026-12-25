@@ -3,13 +3,13 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/png_metadata.dart';
+import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
@@ -338,7 +338,7 @@ class _FramelessSidebar extends StatelessWidget {
       child: Column(
         children: [
           // Top draggable window zone (on macOS, native traffic lights float here!)
-          DragToMoveArea(
+          WindowDragArea(
             child: SizedBox(height: isMac ? 40 : 14, width: double.infinity),
           ),
           // Brand Mark
@@ -673,7 +673,7 @@ class _UnifiedFramelessTopBar extends StatelessWidget {
           ],
 
           // Flexible draggable titlebar spacer (drag anywhere here to move window!)
-          const Expanded(child: DragToMoveArea(child: SizedBox.expand())),
+          const Expanded(child: WindowDragArea(child: SizedBox.expand())),
 
           // Right global utility cluster
           MouseRegion(

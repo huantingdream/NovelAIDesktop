@@ -1,7 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 
 /// Sleek 34×19 macOS-inspired toggle switch replacing bulky Material switches.
@@ -535,31 +537,14 @@ class WindowsCaptionControls extends StatefulWidget {
 class _WindowsCaptionControlsState extends State<WindowsCaptionControls> {
   bool _isMaximized = false;
 
-  void _minimize() {
-    try {
-      WindowManager.instance.getCurrent()?.minimize();
-    } catch (_) {}
+  void _minimize() => unawaited(WindowChrome.minimize());
+
+  Future<void> _toggleMaximize() async {
+    final next = await WindowChrome.toggleMaximize();
+    if (mounted) setState(() => _isMaximized = next);
   }
 
-  void _toggleMaximize() {
-    try {
-      final win = WindowManager.instance.getCurrent();
-      if (win == null) return;
-      if (win.isMaximized) {
-        win.unmaximize();
-        setState(() => _isMaximized = false);
-      } else {
-        win.maximize();
-        setState(() => _isMaximized = true);
-      }
-    } catch (_) {}
-  }
-
-  void _close() {
-    try {
-      WindowManager.instance.getCurrent()?.close();
-    } catch (_) {}
-  }
+  void _close() => unawaited(WindowChrome.close());
 
   @override
   Widget build(BuildContext context) {
