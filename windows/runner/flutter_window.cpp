@@ -5,12 +5,14 @@
 #include <flutter_windows.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <optional>
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "utils.h"
 
 namespace {
 
@@ -69,6 +71,29 @@ bool ShellRevealWide(HWND hwnd, std::wstring path) {
   const auto res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
       hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL));
   return res > 32;
+}
+
+flutter::EncodableMap ReadSystemProxySettings() {
+  flutter::EncodableMap out;
+  std::string raw_proxy;
+  std::string bypass;
+  WINHTTP_CURRENT_USER_IE_PROXY_CONFIG config{};
+  if (::WinHttpGetIEProxyConfigForCurrentUser(&config)) {
+    if (config.lpszProxy != nullptr) {
+      raw_proxy = Utf8FromUtf16(config.lpszProxy);
+      ::GlobalFree(config.lpszProxy);
+    }
+    if (config.lpszProxyBypass != nullptr) {
+      bypass = Utf8FromUtf16(config.lpszProxyBypass);
+      ::GlobalFree(config.lpszProxyBypass);
+    }
+    if (config.lpszAutoConfigUrl != nullptr) {
+      ::GlobalFree(config.lpszAutoConfigUrl);
+    }
+  }
+  out[flutter::EncodableValue("rawProxy")] = flutter::EncodableValue(raw_proxy);
+  out[flutter::EncodableValue("bypass")] = flutter::EncodableValue(bypass);
+  return out;
 }
 
 }  // namespace
@@ -150,6 +175,8 @@ bool FlutterWindow::OnCreate() {
           const bool ok = arg != nullptr &&
                           ShellRevealWide(hwnd_handle, Utf16FromUtf8(*arg));
           result->Success(flutter::EncodableValue(ok));
+        } else if (method == "getSystemProxy") {
+          result->Success(flutter::EncodableValue(ReadSystemProxySettings()));
         } else {
           result->NotImplemented();
         }

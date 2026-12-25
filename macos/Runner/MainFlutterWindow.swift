@@ -1,3 +1,4 @@
+import CFNetwork
 import Cocoa
 import FlutterMacOS
 
@@ -63,6 +64,8 @@ class MainFlutterWindow: NSWindow {
         } else {
           result(false)
         }
+      case "getSystemProxy":
+        result(Self.readSystemProxySettings())
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -74,5 +77,45 @@ class MainFlutterWindow: NSWindow {
       NSApp.activate(ignoringOtherApps: true)
       self.makeKeyAndOrderFront(nil)
     }
+  }
+
+  private static func readSystemProxySettings() -> [String: String] {
+    guard
+      let raw = CFNetworkCopySystemProxySettings()?.takeRetainedValue()
+        as? [String: Any]
+    else {
+      return ["httpsProxy": "", "httpProxy": "", "bypass": ""]
+    }
+
+    func extractProxy(enableKey: CFString, hostKey: CFString, portKey: CFString) -> String {
+      let enabled = (raw[enableKey as String] as? NSNumber)?.intValue ?? 0
+      guard enabled != 0,
+        let host = raw[hostKey as String] as? String,
+        !host.isEmpty
+      else {
+        return ""
+      }
+      let port = (raw[portKey as String] as? NSNumber)?.intValue ?? 0
+      return port > 0 ? "\(host):\(port)" : host
+    }
+
+    let httpsProxy = extractProxy(
+      enableKey: kCFNetworkProxiesHTTPSEnable,
+      hostKey: kCFNetworkProxiesHTTPSProxy,
+      portKey: kCFNetworkProxiesHTTPSPort
+    )
+    let httpProxy = extractProxy(
+      enableKey: kCFNetworkProxiesHTTPEnable,
+      hostKey: kCFNetworkProxiesHTTPProxy,
+      portKey: kCFNetworkProxiesHTTPPort
+    )
+    let exceptions =
+      (raw[kCFNetworkProxiesExceptionsList as String] as? [String]) ?? []
+
+    return [
+      "httpsProxy": httpsProxy,
+      "httpProxy": httpProxy,
+      "bypass": exceptions.joined(separator: ","),
+    ]
   }
 }

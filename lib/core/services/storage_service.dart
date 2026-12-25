@@ -12,6 +12,7 @@ import '../models/drive_models.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
 import '../theme/app_theme.dart';
+import 'network_proxy.dart';
 import 'snippet_tree.dart';
 
 class AppPersistedState {
@@ -25,6 +26,7 @@ class AppPersistedState {
     this.subscription,
     this.archive = const ArchiveConfig(),
     this.drive = const GoogleDriveConfig(),
+    this.proxy = const NetworkProxyConfig(),
     this.snippets = const [],
     this.categories = const [],
     this.presets = const [],
@@ -44,6 +46,7 @@ class AppPersistedState {
   final AccountSubscription? subscription;
   final ArchiveConfig archive;
   final GoogleDriveConfig drive;
+  final NetworkProxyConfig proxy;
   final List<Snippet> snippets;
   final List<SnippetCategory> categories;
   final List<Preset> presets;
@@ -149,6 +152,9 @@ class StorageService {
         drive: json['drive'] is Map<String, dynamic>
             ? GoogleDriveConfig.fromJson(json['drive'] as Map<String, dynamic>)
             : const GoogleDriveConfig(),
+        proxy: json['proxy'] is Map<String, dynamic>
+            ? NetworkProxyConfig.fromJson(json['proxy'] as Map<String, dynamic>)
+            : const NetworkProxyConfig(),
         snippets: snippets,
         categories: categories.isEmpty
             ? SnippetTreeHelper.defaultCategories
@@ -182,6 +188,7 @@ class StorageService {
         'subscription': state.subscription!.toJson(),
       'archive': state.archive.toJson(),
       'drive': state.drive.toJson(),
+      'proxy': state.proxy.toJson(),
       'snippets': state.snippets.map((e) => e.toJson()).toList(),
       'categories': state.categories.map((e) => e.toJson()).toList(),
       'presets': state.presets.map((e) => e.toJson()).toList(),

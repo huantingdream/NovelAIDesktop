@@ -18,6 +18,7 @@ import '../core/services/ai_prompt_service.dart';
 import '../core/services/drive_sync.dart';
 import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
+import '../core/services/network_proxy.dart';
 import '../core/services/novelai_api.dart';
 import '../core/services/novelai_auth.dart';
 import '../core/services/png_metadata.dart';
@@ -123,9 +124,10 @@ class AppController extends ChangeNotifier {
   final List<AiConvertResult> _aiHistory = [];
   bool _isConvertingAi = false;
 
-  // Archive, Google Drive, gallery & usage
+  // Archive, Google Drive, proxy, gallery & usage
   ArchiveConfig _archive = const ArchiveConfig();
   GoogleDriveConfig _drive = const GoogleDriveConfig();
+  NetworkProxyConfig _proxy = const NetworkProxyConfig();
   bool _isConnectingDrive = false;
   String? _pendingDriveAuthUrl;
   bool _isSyncingDrive = false;
@@ -208,6 +210,8 @@ class AppController extends ChangeNotifier {
 
   ArchiveConfig get archive => _archive;
   GoogleDriveConfig get drive => _drive;
+  NetworkProxyConfig get proxy => _proxy;
+  SystemProxySnapshot get systemProxy => NetworkProxyManager.systemSnapshot;
   bool get isConnectingDrive => _isConnectingDrive;
   String? get pendingDriveAuthUrl => _pendingDriveAuthUrl;
   bool get isSyncingDrive => _isSyncingDrive;
@@ -244,6 +248,9 @@ class AppController extends ChangeNotifier {
     _subscription = state.subscription;
     _archive = state.archive;
     _drive = state.drive;
+    _proxy = state.proxy;
+    NetworkProxyManager.applyConfig(_proxy);
+    unawaited(refreshSystemProxy());
     _snippets = List<Snippet>.from(state.snippets);
     _categories = List<SnippetCategory>.from(state.categories);
     _presets = List<Preset>.from(state.presets);
@@ -300,6 +307,7 @@ class AppController extends ChangeNotifier {
           subscription: _subscription,
           archive: _archive,
           drive: _drive,
+          proxy: _proxy,
           snippets: _snippets,
           categories: _categories,
           presets: _presets,
@@ -493,6 +501,21 @@ class AppController extends ChangeNotifier {
         : imageUrl.trim();
     notifyListeners();
     unawaited(_persist());
+  }
+
+  void updateProxyConfig(NetworkProxyConfig next) {
+    _proxy = next;
+    NetworkProxyManager.applyConfig(next);
+    if (next.mode == ProxyMode.system) {
+      unawaited(refreshSystemProxy());
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<void> refreshSystemProxy() async {
+    await NetworkProxyManager.refreshSystemProxy();
+    notifyListeners();
   }
 
   void setCustomEstimateCost(int cost) {

@@ -12,6 +12,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/models/ai_models.dart';
 import '../../core/models/drive_models.dart';
 import '../../core/services/image_archive.dart';
+import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_update_dialog.dart';
@@ -36,6 +37,10 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _driveFolderCtrl;
   late final TextEditingController _apiBaseCtrl;
   late final TextEditingController _imageBaseCtrl;
+  late final TextEditingController _proxyUrlCtrl;
+  late final TextEditingController _proxyBypassCtrl;
+  bool _testingProxy = false;
+  String? _proxyTestResult;
 
   @override
   void initState() {
@@ -48,6 +53,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _driveFolderCtrl = TextEditingController(text: c.drive.rootFolderName);
     _apiBaseCtrl = TextEditingController(text: c.apiBaseUrl);
     _imageBaseCtrl = TextEditingController(text: c.imageBaseUrl);
+    _proxyUrlCtrl = TextEditingController(text: c.proxy.customUrl);
+    _proxyBypassCtrl = TextEditingController(text: c.proxy.bypassHosts);
   }
 
   @override
@@ -59,6 +66,8 @@ class _SettingsPageState extends State<SettingsPage> {
     _driveFolderCtrl.dispose();
     _apiBaseCtrl.dispose();
     _imageBaseCtrl.dispose();
+    _proxyUrlCtrl.dispose();
+    _proxyBypassCtrl.dispose();
     super.dispose();
   }
 
@@ -424,8 +433,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 (
                   value: 3,
-                  icon: Icons.import_export_rounded,
-                  label: zh ? '接口与迁移' : 'Endpoints & Backup',
+                  icon: Icons.public_rounded,
+                  label: zh ? '网络与迁移' : 'Network & Backup',
                 ),
               ],
               selected: _section,
@@ -1329,10 +1338,236 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _testProxyConnectivity(AppController c, bool zh) async {
+    if (_testingProxy) return;
+    if (c.proxy.mode == ProxyMode.custom) {
+      try {
+        NetworkProxyManager.parseProxyEndpoint(_proxyUrlCtrl.text);
+        c.updateProxyConfig(
+          c.proxy.copyWith(
+            customUrl: _proxyUrlCtrl.text.trim(),
+            bypassHosts: _proxyBypassCtrl.text.trim().isEmpty
+                ? NetworkProxyConfig.defaultBypassHosts
+                : _proxyBypassCtrl.text.trim(),
+          ),
+        );
+      } on FormatException catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+        return;
+      }
+    }
+    setState(() {
+      _testingProxy = true;
+      _proxyTestResult = null;
+    });
+    final res = await NetworkProxyManager.testConnectivity();
+    if (!mounted) return;
+    setState(() {
+      _testingProxy = false;
+      _proxyTestResult = res.ok
+          ? (zh
+                ? '连通成功（${res.elapsedMs}ms · ${res.detail} · 路由：${res.route}）'
+                : 'Connected (${res.elapsedMs}ms · ${res.detail} · Route: ${res.route})')
+          : (zh
+                ? '连接失败（${res.elapsedMs}ms · 路由：${res.route}）：${res.detail}'
+                : 'Failed (${res.elapsedMs}ms · Route: ${res.route}): ${res.detail}');
+    });
+  }
+
   Widget _buildBackupTab(BuildContext context, AppController c, bool zh) {
+    final palette = StudioPalette.of(context);
+    final proxy = c.proxy;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        SectionCard(
+          title: zh ? '网络代理（全局生效）' : 'Network Proxy (Global)',
+          subtitle: zh
+              ? '自动读取 macOS / Windows 系统代理，或手动指定 HTTP/混合代理端口；对 NovelAI、Google Drive、AI 转换与自动更新全局生效'
+              : 'Follows macOS / Windows system proxy or a custom HTTP/mixed proxy for NovelAI, Google Drive, AI, and updates',
+          trailing: Wrap(
+            spacing: 6,
+            children: [
+              if (proxy.mode == ProxyMode.system)
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await c.refreshSystemProxy();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          NetworkProxyManager.activeRouteSummary(zh: zh),
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.refresh_rounded, size: 15),
+                  label: Text(zh ? '刷新系统代理' : 'Refresh OS Proxy'),
+                ),
+              FilledButton.tonalIcon(
+                onPressed: _testingProxy
+                    ? null
+                    : () => _testProxyConnectivity(c, zh),
+                icon: _testingProxy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.speed_rounded, size: 15),
+                label: Text(
+                  _testingProxy
+                      ? (zh ? '测试中...' : 'Testing...')
+                      : (zh ? '测试代理连通' : 'Test Proxy'),
+                ),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              StudioSegment<ProxyMode>(
+                items: [
+                  (
+                    value: ProxyMode.system,
+                    icon: Icons.laptop_mac_rounded,
+                    label: zh ? '跟随系统代理' : 'System Proxy',
+                  ),
+                  (
+                    value: ProxyMode.custom,
+                    icon: Icons.tune_rounded,
+                    label: zh ? '自定义代理' : 'Custom Proxy',
+                  ),
+                  (
+                    value: ProxyMode.direct,
+                    icon: Icons.bolt_rounded,
+                    label: zh ? '直连（关闭代理）' : 'Direct',
+                  ),
+                ],
+                selected: proxy.mode,
+                onChanged: (mode) {
+                  setState(() => _proxyTestResult = null);
+                  c.updateProxyConfig(proxy.copyWith(mode: mode));
+                },
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 11,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      proxy.mode == ProxyMode.direct
+                          ? Icons.link_off_rounded
+                          : Icons.vpn_lock_rounded,
+                      size: 16,
+                      color: palette.mutedText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${zh ? '当前状态：' : 'Active: '}${NetworkProxyManager.activeRouteSummary(zh: zh)}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (proxy.mode == ProxyMode.custom) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _proxyUrlCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? 'HTTP / 混合代理地址' : 'HTTP / Mixed Proxy URL',
+                    hintText: 'http://127.0.0.1:7890',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in const [
+                      ('Clash 7890', 'http://127.0.0.1:7890'),
+                      ('Clash Verge 7897', 'http://127.0.0.1:7897'),
+                      ('v2rayN 10809', 'http://127.0.0.1:10809'),
+                      ('Surge 6152', 'http://127.0.0.1:6152'),
+                    ])
+                      ActionChip(
+                        label: Text(
+                          preset.$1,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: () {
+                          _proxyUrlCtrl.text = preset.$2;
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _proxyBypassCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? '绕过代理的主机（逗号分隔，本机回环始终直连）' : 'Bypass hosts (comma-separated; loopback always direct)',
+                    hintText: NetworkProxyConfig.defaultBypassHosts,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: () {
+                      try {
+                        NetworkProxyManager.parseProxyEndpoint(
+                          _proxyUrlCtrl.text,
+                        );
+                        c.updateProxyConfig(
+                          proxy.copyWith(
+                            mode: ProxyMode.custom,
+                            customUrl: _proxyUrlCtrl.text.trim(),
+                            bypassHosts: _proxyBypassCtrl.text.trim().isEmpty
+                                ? NetworkProxyConfig.defaultBypassHosts
+                                : _proxyBypassCtrl.text.trim(),
+                          ),
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              zh ? '自定义代理已保存并立即生效' : 'Custom proxy saved',
+                            ),
+                          ),
+                        );
+                      } on FormatException catch (e) {
+                        ScaffoldMessenger.of(context)
+                            .showSnackBar(SnackBar(content: Text(e.message)));
+                      }
+                    },
+                    child: Text(zh ? '保存代理配置' : 'Save Proxy'),
+                  ),
+                ),
+              ],
+              if (_proxyTestResult != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _proxyTestResult!,
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.mutedText),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
         SectionCard(
           title: zh ? '便携备份与 Chrome 助手迁移' : 'Portable Backup & Migration',
           subtitle: zh
