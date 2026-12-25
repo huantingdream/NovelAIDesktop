@@ -44,7 +44,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Use GitHub's other macOS pool when Apple Silicon runners are unavailable.
+          - os: ${{ vars.NOVELAI_USE_INTEL_MACOS == 'true' && 'macos-26-intel' || 'macos-latest' }}
             platform: macos
           - os: windows-latest
             platform: windows
@@ -62,8 +63,22 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Target Apple silicon for the macOS app
+        if: matrix.platform == 'macos'
+        run: flutter config --enable-macos-arm64-only
+
       - name: Build ${{ matrix.platform }} release
         run: flutter build ${{ matrix.platform }} --release
+
+      - name: Verify Apple silicon release binaries
+        if: matrix.platform == 'macos'
+        run: |
+          contents=build/macos/Build/Products/Release/novel_ai_desktop.app/Contents
+          for binary in "$contents/MacOS/novel_ai_desktop" "$contents/Frameworks/App.framework/App"; do
+            archs=$(lipo -archs "$binary")
+            echo "$binary: $archs"
+            test "$archs" = arm64
+          done
 
       - name: Build iOS release (unsigned IPA for sideloading / AltStore / TrollStore)
         if: matrix.platform == 'macos'
@@ -215,7 +230,7 @@ jobs:
           body: |
             ### 多端安装包下载（macOS / Windows / Android / iOS）
 
-            - **macOS**：下载 `NovelAI-Desktop-macOS.dmg`（双击拖入 Applications 即可，或用 `NovelAI-Desktop-macOS.zip` 免安装版）
+            - **macOS (Apple 芯片)**：下载 `NovelAI-Desktop-macOS.dmg`（双击拖入 Applications 即可，或用 `NovelAI-Desktop-macOS.zip` 免安装版）
               应用内更新使用 `NovelAI-Desktop-macOS.pkg`，请按系统安装器提示操作。
             - **Windows (x64)**：下载 `NovelAI-Desktop-Windows-Setup.exe`（图形安装向导，自动创建桌面/开始菜单快捷方式），或下载 `NovelAI-Desktop-Windows-Portable.zip` 解压即用。
             - **Android**：下载 `NovelAI-Studio-Android.apk` 直接安装（支持系统代理、Google Drive 同步、手机三栏创作台与 Markdown 写文）。
