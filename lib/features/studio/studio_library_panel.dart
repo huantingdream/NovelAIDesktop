@@ -99,13 +99,42 @@ class _InlineSnippetsView extends StatefulWidget {
   State<_InlineSnippetsView> createState() => _InlineSnippetsViewState();
 }
 
+({String shortLabel, Color color}) _snippetTargetStyle(
+  SnippetTarget t,
+  bool zh,
+) {
+  return switch (t) {
+    SnippetTarget.positive => (
+      shortLabel: zh ? '正向' : 'Pos',
+      color: const Color(0xFF6B8BFF),
+    ),
+    SnippetTarget.negative => (
+      shortLabel: zh ? '反向' : 'Neg',
+      color: const Color(0xFFFF6B7A),
+    ),
+    SnippetTarget.character => (
+      shortLabel: zh ? '人物' : 'Char',
+      color: const Color(0xFFA78BFA),
+    ),
+    SnippetTarget.characterNegative => (
+      shortLabel: zh ? '人反' : 'C-Neg',
+      color: const Color(0xFFF5B041),
+    ),
+  };
+}
+
 class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _selectedCat = '';
+  String _selectedSubgroup = ''; // '' = all, '__ungrouped__' = ungrouped
+  bool _showAllCats = false;
+  bool _compactView = false;
   bool _composerMode = false;
   bool _replaceMode = false;
   int _targetRoleIdx = 0;
   bool _createNewRole = false;
+
+  static const String _ungroupedSentinel = '__ungrouped__';
 
   final List<String> _composerIds = [];
   final Map<String, double> _tempWeights = {};
@@ -167,6 +196,14 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
 
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final contentCtrl = TextEditingController(text: existing?.content ?? '');
+    final subgroupCtrl = TextEditingController(
+      text:
+          existing?.subgroup ??
+          (_selectedSubgroup.isNotEmpty &&
+                  _selectedSubgroup != _ungroupedSentinel
+              ? _selectedSubgroup
+              : ''),
+    );
     final branchGroupCtrl = TextEditingController(
       text: existing?.branchGroup ?? presetBranchGroup ?? '',
     );
@@ -265,6 +302,46 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  Builder(
+                    builder: (_) {
+                      final existingSubs =
+                          SnippetTreeHelper.subgroupsForCategory(
+                            category,
+                            widget.controller.snippets,
+                            cats,
+                          );
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextField(
+                            controller: subgroupCtrl,
+                            decoration: InputDecoration(
+                              labelText: zh
+                                  ? '二级子分组（可选，如 日系 / 厚涂 / 校服）'
+                                  : 'Subgroup (optional)',
+                            ),
+                          ),
+                          if (existingSubs.isNotEmpty) ...[
+                            const SizedBox(height: 5),
+                            Wrap(
+                              spacing: 5,
+                              runSpacing: 4,
+                              children: existingSubs
+                                  .map(
+                                    (sub) => ActionChip(
+                                      label: Text(sub),
+                                      onPressed: () =>
+                                          setS(() => subgroupCtrl.text = sub),
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -399,10 +476,16 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             target: target,
             content: contentCtrl.text.trim(),
           );
+      final cleanSub = subgroupCtrl.text.trim();
+      if (cleanSub.isNotEmpty) {
+        widget.controller.addSubgroupToCategory(category, cleanSub);
+      }
       widget.controller.upsertSnippet(
         base.copyWith(
           name: nameCtrl.text.trim(),
           category: category,
+          subgroup: cleanSub.isEmpty ? null : cleanSub,
+          clearSubgroup: cleanSub.isEmpty,
           target: target,
           content: contentCtrl.text.trim(),
           parentId: parentId.isEmpty ? null : parentId,
@@ -417,7 +500,199 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
 
     nameCtrl.dispose();
     contentCtrl.dispose();
+    subgroupCtrl.dispose();
     branchGroupCtrl.dispose();
+  }
+
+  Future<void> _openCategoryManager() async {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final catNameCtrl = TextEditingController();
+    final subNameCtrl = TextEditingController();
+    var newTarget = SnippetTarget.positive;
+    var subParent = c.categories.isNotEmpty ? c.categories.first.name : '';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) {
+          final cats = c.categories;
+          if (!cats.any((x) => x.name == subParent) && cats.isNotEmpty) {
+            subParent = cats.first.name;
+          }
+          return AlertDialog(
+            title: Text(zh ? '管理词块分类与子分组' : 'Manage Categories & Subgroups'),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      zh ? '新建一级分类' : 'New Category',
+                      style: Theme.of(ctx).textTheme.labelLarge,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: catNameCtrl,
+                            decoration: InputDecoration(
+                              hintText: zh
+                                  ? '例如：服装 / 画师 / OC'
+                                  : 'Category name',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 118,
+                          child: DropdownButtonFormField<SnippetTarget>(
+                            initialValue: newTarget,
+                            isExpanded: true,
+                            items: SnippetTarget.values
+                                .map(
+                                  (t) => DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t.label(zh),
+                                      style: const TextStyle(fontSize: 11.5),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setS(() => newTarget = v);
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilledButton(
+                          onPressed: () {
+                            final name = catNameCtrl.text.trim();
+                            if (name.isEmpty) return;
+                            c.addCategory(
+                              SnippetCategory(name: name, target: newTarget),
+                            );
+                            catNameCtrl.clear();
+                            setS(() {});
+                          },
+                          child: Text(zh ? '添加' : 'Add'),
+                        ),
+                      ],
+                    ),
+                    if (cats.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Text(
+                        zh ? '为分类添加二级子分组' : 'Add Subgroup',
+                        style: Theme.of(ctx).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          SizedBox(
+                            width: 130,
+                            child: DropdownButtonFormField<String>(
+                              initialValue: subParent,
+                              isExpanded: true,
+                              items: cats
+                                  .map(
+                                    (x) => DropdownMenuItem(
+                                      value: x.name,
+                                      child: Text(
+                                        x.name,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) setS(() => subParent = v);
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: TextField(
+                              controller: subNameCtrl,
+                              decoration: InputDecoration(
+                                hintText: zh ? '子分组名称...' : 'Subgroup name...',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          OutlinedButton(
+                            onPressed: () {
+                              final sub = subNameCtrl.text.trim();
+                              if (sub.isEmpty || subParent.isEmpty) return;
+                              c.addSubgroupToCategory(subParent, sub);
+                              subNameCtrl.clear();
+                              setS(() {});
+                            },
+                            child: Text(zh ? '新增' : 'Add'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        zh
+                            ? '现有分类 (${cats.length})'
+                            : 'Categories (${cats.length})',
+                        style: Theme.of(ctx).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: cats.map((cat) {
+                          final meta = _snippetTargetStyle(cat.target, zh);
+                          return InputChip(
+                            avatar: Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: meta.color,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            label: Text(
+                              cat.subgroups.isEmpty
+                                  ? cat.name
+                                  : '${cat.name} (${cat.subgroups.length})',
+                            ),
+                            onDeleted: () {
+                              c.deleteCategory(cat.name);
+                              if (_selectedCat == cat.name) {
+                                setState(() {
+                                  _selectedCat = '';
+                                  _selectedSubgroup = '';
+                                });
+                              }
+                              setS(() {});
+                            },
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(zh ? '完成' : 'Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    catNameCtrl.dispose();
+    subNameCtrl.dispose();
   }
 
   @override
@@ -430,15 +705,36 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     final cats = c.categories;
     final q = _searchCtrl.text.trim().toLowerCase();
 
+    final catCounts = <String, int>{};
+    for (final root in tree.roots) {
+      catCounts[root.category] = (catCounts[root.category] ?? 0) + 1;
+    }
+
+    final activeSubgroups = _selectedCat.isEmpty
+        ? const <String>[]
+        : SnippetTreeHelper.subgroupsForCategory(
+            _selectedCat,
+            c.snippets,
+            cats,
+          );
+
     final visibleRoots =
         tree.roots.where((root) {
           if (_selectedCat.isNotEmpty && root.category != _selectedCat) {
             return false;
           }
+          if (_selectedCat.isNotEmpty && _selectedSubgroup.isNotEmpty) {
+            if (_selectedSubgroup == _ungroupedSentinel) {
+              if ((root.subgroup ?? '').isNotEmpty) return false;
+            } else if (root.subgroup != _selectedSubgroup) {
+              return false;
+            }
+          }
           if (q.isEmpty) return true;
           if (root.name.toLowerCase().contains(q) ||
               root.content.toLowerCase().contains(q) ||
-              root.category.toLowerCase().contains(q)) {
+              root.category.toLowerCase().contains(q) ||
+              (root.subgroup?.toLowerCase().contains(q) ?? false)) {
             return true;
           }
           final children = tree.childrenByParent[root.id] ?? const [];
@@ -460,10 +756,36 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
         .whereType<Snippet>()
         .toList();
 
+    // Build displayed category chips: multi-row Wrap (never cramped 1-line scroll!)
+    final displayedCats = _showAllCats || cats.length <= 8
+        ? cats
+        : [
+            ...cats.take(7),
+            if (_selectedCat.isNotEmpty &&
+                !cats.take(7).any((x) => x.name == _selectedCat))
+              ...cats.where((x) => x.name == _selectedCat),
+          ];
+    final hiddenCatCount = cats.length - displayedCats.length;
+
+    void pickRandomVisible() {
+      if (visibleRoots.isEmpty) return;
+      final picked = visibleRoots[Random().nextInt(visibleRoots.length)];
+      final groups = tree.groupsByParent[picked.id] ?? const [];
+      final children = tree.childrenByParent[picked.id] ?? const [];
+      final pickedBranches = groups.isNotEmpty
+          ? _pickedBranchesFor(picked, groups)
+          : const <String>[];
+      final byChildId = {for (final ch in children) ch.id: ch};
+      _applyItems([
+        picked,
+        ...pickedBranches.map((id) => byChildId[id]).whereType<Snippet>(),
+      ]);
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Compact search + actions row
+        // Compact search + add row
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
           child: Row(
@@ -473,7 +795,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   controller: _searchCtrl,
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search_rounded, size: 15),
-                    hintText: zh ? '搜索词块 / 角色分支...' : 'Search snippets...',
+                    hintText: zh ? '搜索词块 / 分类 / 分支...' : 'Search snippets...',
                     suffixIcon: _searchCtrl.text.isNotEmpty
                         ? IconButton(
                             visualDensity: VisualDensity.compact,
@@ -498,7 +820,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             ],
           ),
         ),
-        // Compact Mode & Append/Replace strip
+        // Mode & utilities strip
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(
@@ -510,18 +832,18 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 active: _composerMode,
                 onTap: () => setState(() => _composerMode = !_composerMode),
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
               _MiniToggleChip(
                 label: _replaceMode
-                    ? (zh ? '覆盖模式' : 'Replace')
-                    : (zh ? '追加模式' : 'Append'),
+                    ? (zh ? '覆盖' : 'Replace')
+                    : (zh ? '追加' : 'Append'),
                 active: _replaceMode,
                 onTap: () => setState(() => _replaceMode = !_replaceMode),
               ),
               const Spacer(),
-              // Compact target role picker when using character snippets
+              // Target role picker for character snippets
               PopupMenuButton<int>(
-                tooltip: zh ? '角色词默认写入目标' : 'Target character slot',
+                tooltip: zh ? '人物词默认写入目标角色' : 'Target character slot',
                 onSelected: (v) {
                   setState(() {
                     if (v < 0) {
@@ -545,7 +867,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 ],
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
+                    horizontal: 6,
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
@@ -556,12 +878,12 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.person_outline_rounded,
                         size: 12,
-                        color: palette.mutedText,
+                        color: Color(0xFFA78BFA),
                       ),
-                      const SizedBox(width: 3),
+                      const SizedBox(width: 2),
                       Text(
                         _createNewRole
                             ? (zh ? '新角色' : 'New')
@@ -575,28 +897,223 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   ),
                 ),
               ),
+              const SizedBox(width: 3),
+              StudioTopPill(
+                icon: Icons.casino_outlined,
+                tooltip: zh ? '从当前筛选随机抽选' : 'Random Pick',
+                onTap: pickRandomVisible,
+              ),
+              StudioTopPill(
+                icon: _compactView
+                    ? Icons.view_agenda_outlined
+                    : Icons.view_list_rounded,
+                tooltip: _compactView
+                    ? (zh ? '切换卡片视图' : 'Card View')
+                    : (zh ? '切换紧凑列表' : 'Compact View'),
+                active: _compactView,
+                onTap: () => setState(() => _compactView = !_compactView),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 7),
-        // Horizontal category strip
-        SizedBox(
-          height: 26,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+        const SizedBox(height: 6),
+        // Scalable Multi-Row Category + Subgroup Selector (built for 20+ categories!)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _MiniCatChip(
-                label: zh ? '全部' : 'All',
-                selected: _selectedCat.isEmpty,
-                onTap: () => setState(() => _selectedCat = ''),
+              Row(
+                children: [
+                  Expanded(
+                    child: PopupMenuButton<String>(
+                      tooltip: zh ? '按分类快速筛选' : 'Filter by category',
+                      onSelected: (v) {
+                        setState(() {
+                          _selectedCat = v;
+                          _selectedSubgroup = '';
+                        });
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: '',
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(zh ? '全部分类' : 'All Categories'),
+                              ),
+                              Text(
+                                '${tree.roots.length}',
+                                style: StudioFonts.monoStyle(
+                                  size: 11,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        for (final cat in cats)
+                          PopupMenuItem(
+                            value: cat.name,
+                            child: Row(
+                              children: [
+                                Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: _snippetTargetStyle(
+                                      cat.target,
+                                      zh,
+                                    ).color,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    cat.name,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                Text(
+                                  '${catCounts[cat.name] ?? 0}',
+                                  style: StudioFonts.monoStyle(
+                                    size: 11,
+                                    color: palette.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                      child: Container(
+                        height: 26,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: palette.inputBg,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(color: palette.hairline),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.sell_outlined,
+                              size: 12,
+                              color: palette.mutedText,
+                            ),
+                            const SizedBox(width: 5),
+                            Expanded(
+                              child: Text(
+                                _selectedCat.isEmpty
+                                    ? (zh
+                                          ? '全部分类 (${cats.length})'
+                                          : 'All (${cats.length})')
+                                    : '$_selectedCat (${catCounts[_selectedCat] ?? 0})',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 15,
+                              color: palette.mutedText,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  StudioTopPill(
+                    icon: Icons.create_new_folder_outlined,
+                    tooltip: zh ? '管理分类与子分组' : 'Manage Categories',
+                    onTap: _openCategoryManager,
+                  ),
+                ],
               ),
-              for (final cat in cats)
-                _MiniCatChip(
-                  label: cat.name,
-                  selected: _selectedCat == cat.name,
-                  onTap: () => setState(() => _selectedCat = cat.name),
+              const SizedBox(height: 6),
+              // Multi-row Wrap tag cloud — see & pick many categories effortlessly!
+              Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: [
+                  _MiniCatChip(
+                    label: zh ? '全部' : 'All',
+                    count: tree.roots.length,
+                    selected: _selectedCat.isEmpty,
+                    onTap: () => setState(() {
+                      _selectedCat = '';
+                      _selectedSubgroup = '';
+                    }),
+                  ),
+                  for (final cat in displayedCats)
+                    _MiniCatChip(
+                      label: cat.name,
+                      count: catCounts[cat.name] ?? 0,
+                      dotColor: _snippetTargetStyle(cat.target, zh).color,
+                      selected: _selectedCat == cat.name,
+                      onTap: () => setState(() {
+                        _selectedCat = cat.name;
+                        _selectedSubgroup = '';
+                      }),
+                    ),
+                  if (hiddenCatCount > 0)
+                    _MiniCatChip(
+                      label: zh
+                          ? '+$hiddenCatCount 展开'
+                          : '+$hiddenCatCount more',
+                      selected: false,
+                      onTap: () => setState(() => _showAllCats = true),
+                    )
+                  else if (_showAllCats && cats.length > 8)
+                    _MiniCatChip(
+                      label: zh ? '收起' : 'Less',
+                      selected: false,
+                      onTap: () => setState(() => _showAllCats = false),
+                    ),
+                ],
+              ),
+              // Secondary Subgroup Wrap row whenever selected category has subgroups
+              if (_selectedCat.isNotEmpty && activeSubgroups.isNotEmpty) ...[
+                const SizedBox(height: 5),
+                Container(
+                  padding: const EdgeInsets.all(5),
+                  decoration: BoxDecoration(
+                    color: palette.inputBg,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: palette.hairline),
+                  ),
+                  child: Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    children: [
+                      _MiniCatChip(
+                        label: zh ? '全部子组' : 'All Sub',
+                        selected: _selectedSubgroup.isEmpty,
+                        onTap: () => setState(() => _selectedSubgroup = ''),
+                      ),
+                      for (final sub in activeSubgroups)
+                        _MiniCatChip(
+                          label: sub,
+                          selected: _selectedSubgroup == sub,
+                          onTap: () => setState(() => _selectedSubgroup = sub),
+                        ),
+                      _MiniCatChip(
+                        label: zh ? '未分组' : 'Other',
+                        selected: _selectedSubgroup == _ungroupedSentinel,
+                        onTap: () => setState(
+                          () => _selectedSubgroup = _ungroupedSentinel,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+              ],
             ],
           ),
         ),
@@ -649,6 +1166,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       groups: groups,
                       pickedBranchIds: pickedBranches,
                       expanded: expanded,
+                      compact: _compactView,
                       composerMode: _composerMode,
                       pickedInComposer: isPickedInComposer,
                       bundle: DraggedSnippetBundle(
@@ -810,6 +1328,7 @@ class _CompactSnippetItem extends StatefulWidget {
     required this.groups,
     required this.pickedBranchIds,
     required this.expanded,
+    required this.compact,
     required this.composerMode,
     required this.pickedInComposer,
     required this.bundle,
@@ -829,6 +1348,7 @@ class _CompactSnippetItem extends StatefulWidget {
   final List<BranchGroupBucket> groups;
   final List<String> pickedBranchIds;
   final bool expanded;
+  final bool compact;
   final bool composerMode;
   final bool pickedInComposer;
   final DraggedSnippetBundle bundle;
@@ -856,24 +1376,29 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
     final primary = Theme.of(context).colorScheme.primary;
     final root = widget.root;
     final zh = widget.zh;
+    final targetMeta = _snippetTargetStyle(root.target, zh);
 
     final card = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        padding: const EdgeInsets.fromLTRB(9, 7, 8, 8),
+      child: Container(
+        padding: EdgeInsets.fromLTRB(
+          8,
+          widget.compact ? 5.5 : 7,
+          8,
+          widget.compact ? 5.5 : 7.5,
+        ),
         decoration: BoxDecoration(
           color: widget.pickedInComposer
               ? palette.accentSoft
               : (_hovered ? palette.hoverBg : palette.elevatedBg),
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: widget.pickedInComposer
                 ? primary
                 : (_hovered
-                      ? primary.withValues(alpha: 0.38)
+                      ? targetMeta.color.withValues(alpha: 0.45)
                       : palette.hairline),
           ),
         ),
@@ -893,9 +1418,9 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                         size: 13,
                         color: palette.mutedText.withValues(alpha: 0.7),
                       ),
-                      const SizedBox(width: 4),
+                      const SizedBox(width: 3),
                       if (root.pinned) ...[
-                        Icon(Icons.star_rounded, size: 12, color: primary),
+                        Icon(Icons.star_rounded, size: 11.5, color: primary),
                         const SizedBox(width: 3),
                       ],
                       Expanded(
@@ -904,7 +1429,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
@@ -918,7 +1443,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                               root.pinned
                                   ? Icons.star_rounded
                                   : Icons.star_border_rounded,
-                              size: 14,
+                              size: 13.5,
                               color: root.pinned ? primary : palette.mutedText,
                             ),
                           ),
@@ -934,29 +1459,43 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                             ),
                           ),
                         ),
-                      ] else
-                        Text(
-                          root.target == SnippetTarget.positive
-                              ? ''
-                              : root.target.label(zh),
+                        const SizedBox(width: 3),
+                      ],
+                      // Always show crisp color-coded target pill so Positive vs
+                      // Negative vs Character routing is never ambiguous.
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: targetMeta.color.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text(
+                          targetMeta.shortLabel,
                           style: TextStyle(
                             fontSize: 9.5,
-                            color: palette.mutedText,
+                            fontWeight: FontWeight.w600,
+                            color: targetMeta.color,
                           ),
                         ),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    root.content,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: StudioFonts.monoStyle(
-                      size: 10.5,
-                      color: palette.mutedText,
-                      height: 1.35,
+                  if (!widget.compact) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      root.content,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: StudioFonts.monoStyle(
+                        size: 10.5,
+                        color: palette.mutedText,
+                        height: 1.35,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -1119,15 +1658,15 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
       feedback: Material(
         color: Colors.transparent,
         child: Container(
-          width: 210,
+          width: 230,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: palette.panelBg,
             borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: primary, width: 1.4),
+            border: Border.all(color: targetMeta.color, width: 1.4),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
+                color: Colors.black.withValues(alpha: 0.32),
                 blurRadius: 14,
               ),
             ],
@@ -1135,7 +1674,21 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.auto_awesome_rounded, size: 13, color: primary),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: targetMeta.color.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  targetMeta.shortLabel,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: targetMeta.color,
+                  ),
+                ),
+              ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -1890,11 +2443,15 @@ class _MiniToggleChip extends StatelessWidget {
 class _MiniCatChip extends StatelessWidget {
   const _MiniCatChip({
     required this.label,
+    this.count,
+    this.dotColor,
     required this.selected,
     required this.onTap,
   });
 
   final String label;
+  final int? count;
+  final Color? dotColor;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1902,29 +2459,53 @@ class _MiniCatChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
-    return Padding(
-      padding: const EdgeInsets.only(right: 5),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: selected ? palette.accentSoft : palette.inputBg,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: selected ? primary : palette.hairline),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: selected ? primary : palette.mutedText,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: selected ? palette.accentSoft : palette.inputBg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: selected ? primary : palette.hairline),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dotColor != null) ...[
+                Container(
+                  width: 5.5,
+                  height: 5.5,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? primary : palette.mutedText,
+                ),
               ),
-            ),
+              if (count != null && count! > 0) ...[
+                const SizedBox(width: 3.5),
+                Text(
+                  '$count',
+                  style: StudioFonts.monoStyle(
+                    size: 9.5,
+                    color: selected
+                        ? primary
+                        : palette.mutedText.withValues(alpha: 0.72),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),

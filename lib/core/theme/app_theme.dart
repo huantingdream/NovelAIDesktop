@@ -366,6 +366,22 @@ abstract final class AppTheme {
       scaffoldBackgroundColor: palette.canvasBg,
       splashFactory: NoSplash.splashFactory,
       hoverColor: palette.hoverBg.withValues(alpha: 0.55),
+      highlightColor: palette.hoverBg.withValues(alpha: 0.7),
+      focusColor: palette.hoverBg.withValues(alpha: 0.45),
+      iconButtonTheme: IconButtonThemeData(
+        style: ButtonStyle(
+          overlayColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.pressed)) {
+              return palette.hoverBg;
+            }
+            if (states.contains(WidgetState.hovered)) {
+              return palette.hoverBg.withValues(alpha: 0.65);
+            }
+            return palette.hoverBg.withValues(alpha: 0.0);
+          }),
+          animationDuration: Duration.zero,
+        ),
+      ),
       cardTheme: CardThemeData(
         elevation: 0,
         margin: EdgeInsets.zero,

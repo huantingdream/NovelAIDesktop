@@ -1,3 +1,5 @@
+import 'gallery_models.dart';
+
 class GoogleDriveConfig {
   const GoogleDriveConfig({
     this.clientId = '',
@@ -5,6 +7,7 @@ class GoogleDriveConfig {
     this.accessToken = '',
     this.refreshToken = '',
     this.tokenExpiresAtMs = 0,
+    this.grantedScope = '',
     this.accountName = '',
     this.accountEmail = '',
     this.rootFolderId = '',
@@ -22,6 +25,7 @@ class GoogleDriveConfig {
   final String accessToken;
   final String refreshToken;
   final int tokenExpiresAtMs;
+  final String grantedScope;
   final String accountName;
   final String accountEmail;
   final String rootFolderId;
@@ -37,6 +41,13 @@ class GoogleDriveConfig {
       (accessToken.isNotEmpty || refreshToken.isNotEmpty) &&
       rootFolderId.isNotEmpty;
 
+  /// Full `drive` scope allows reading existing Chrome extension folders,
+  /// `nai-sync-v1-*.json` snapshots, and previously uploaded PNG images across
+  /// different OAuth Client IDs.
+  bool get hasFullDriveScope => grantedScope
+      .split(RegExp(r'\s+'))
+      .contains('https://www.googleapis.com/auth/drive');
+
   String get folderWebUrl => rootFolderId.isNotEmpty
       ? 'https://drive.google.com/drive/folders/$rootFolderId'
       : 'https://drive.google.com';
@@ -47,6 +58,7 @@ class GoogleDriveConfig {
     String? accessToken,
     String? refreshToken,
     int? tokenExpiresAtMs,
+    String? grantedScope,
     String? accountName,
     String? accountEmail,
     String? rootFolderId,
@@ -64,6 +76,7 @@ class GoogleDriveConfig {
       accessToken: accessToken ?? this.accessToken,
       refreshToken: refreshToken ?? this.refreshToken,
       tokenExpiresAtMs: tokenExpiresAtMs ?? this.tokenExpiresAtMs,
+      grantedScope: grantedScope ?? this.grantedScope,
       accountName: accountName ?? this.accountName,
       accountEmail: accountEmail ?? this.accountEmail,
       rootFolderId: rootFolderId ?? this.rootFolderId,
@@ -82,6 +95,7 @@ class GoogleDriveConfig {
       accessToken: '',
       refreshToken: '',
       tokenExpiresAtMs: 0,
+      grantedScope: '',
       accountName: '',
       accountEmail: '',
       rootFolderId: '',
@@ -97,6 +111,7 @@ class GoogleDriveConfig {
     'accessToken': accessToken,
     'refreshToken': refreshToken,
     'tokenExpiresAtMs': tokenExpiresAtMs,
+    'grantedScope': grantedScope,
     'accountName': accountName,
     'accountEmail': accountEmail,
     'rootFolderId': rootFolderId,
@@ -116,6 +131,7 @@ class GoogleDriveConfig {
       accessToken: (json['accessToken'] ?? '').toString(),
       refreshToken: (json['refreshToken'] ?? '').toString(),
       tokenExpiresAtMs: (json['tokenExpiresAtMs'] as num?)?.toInt() ?? 0,
+      grantedScope: (json['grantedScope'] ?? '').toString(),
       accountName: (json['accountName'] ?? '').toString(),
       accountEmail: (json['accountEmail'] ?? '').toString(),
       rootFolderId: (json['rootFolderId'] ?? '').toString(),
@@ -144,4 +160,39 @@ class DriveSyncResult {
   final int pulledEvents;
   final bool uploadedSnapshot;
   final int remoteFileCount;
+}
+
+class DriveCloudImage {
+  const DriveCloudImage({
+    required this.id,
+    required this.name,
+    required this.folderPath,
+    required this.size,
+    required this.modifiedAt,
+    this.thumbnailLink,
+    this.webViewLink,
+    this.meta,
+  });
+
+  final String id;
+  final String name;
+  final String folderPath;
+  final int size;
+  final DateTime modifiedAt;
+  final String? thumbnailLink;
+  final String? webViewLink;
+  final ParsedPngMeta? meta;
+
+  DriveCloudImage copyWith({ParsedPngMeta? meta}) {
+    return DriveCloudImage(
+      id: id,
+      name: name,
+      folderPath: folderPath,
+      size: size,
+      modifiedAt: modifiedAt,
+      thumbnailLink: thumbnailLink,
+      webViewLink: webViewLink,
+      meta: meta ?? this.meta,
+    );
+  }
 }

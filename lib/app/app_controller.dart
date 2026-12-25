@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../core/l10n/app_strings.dart';
@@ -17,6 +18,7 @@ import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
 import '../core/services/novelai_api.dart';
 import '../core/services/novelai_auth.dart';
+import '../core/services/png_metadata.dart';
 import '../core/services/prompt_tools.dart';
 import '../core/services/snippet_tree.dart';
 import '../core/services/storage_service.dart';
@@ -122,6 +124,11 @@ class AppController extends ChangeNotifier {
   bool _isSyncingDrive = false;
   int _pendingDriveUploads = 0;
   String? _driveStatusMessage;
+  List<DriveCloudImage> _cloudImages = [];
+  bool _isLoadingCloudImages = false;
+  bool _isSyncingCloudImages = false;
+  final Map<String, Uint8List> _cloudImageCache = {};
+  final Set<String> _loadingCloudImageIds = {};
   String _resolvedSaveRootDir = '';
   List<GalleryItem> _galleryItems = [];
   bool _isScanningGallery = false;
@@ -190,6 +197,12 @@ class AppController extends ChangeNotifier {
   bool get isSyncingDrive => _isSyncingDrive;
   int get pendingDriveUploads => _pendingDriveUploads;
   String? get driveStatusMessage => _driveStatusMessage;
+  List<DriveCloudImage> get cloudImages => List.unmodifiable(_cloudImages);
+  bool get isLoadingCloudImages => _isLoadingCloudImages;
+  bool get isSyncingCloudImages => _isSyncingCloudImages;
+  Uint8List? cachedCloudImageBytes(String fileId) => _cloudImageCache[fileId];
+  bool isLoadingCloudImage(String fileId) =>
+      _loadingCloudImageIds.contains(fileId);
   String get effectiveSaveRootDir => _archive.saveRootDir.trim().isNotEmpty
       ? _archive.saveRootDir.trim()
       : _resolvedSaveRootDir;
@@ -238,6 +251,9 @@ class AppController extends ChangeNotifier {
     }
     if (isLoggedIn) {
       unawaited(refreshSubscription(silent: true));
+    }
+    if (_drive.isConnected) {
+      unawaited(refreshCloudImages(silent: true));
     }
     _restartDriveSyncTimer();
   }
@@ -1258,9 +1274,13 @@ class AppController extends ChangeNotifier {
     try {
       final connected = await _driveService.connectInteractive(_drive);
       _drive = connected;
-      _driveStatusMessage = '已连接 Google Drive（${connected.accountName}）';
+      _driveStatusMessage =
+          '已连接 Google Drive（${connected.accountName}），正在同步历史数据...';
       _restartDriveSyncTimer();
       await _persist();
+      notifyListeners();
+      unawaited(syncGoogleDriveNow(silent: true));
+      unawaited(refreshCloudImages(silent: true));
     } catch (e) {
       _driveStatusMessage = e.toString();
       rethrow;
@@ -1273,9 +1293,157 @@ class AppController extends ChangeNotifier {
   Future<void> disconnectGoogleDrive() async {
     _driveAutoSyncTimer?.cancel();
     _drive = _drive.disconnected();
+    _cloudImages = [];
+    _cloudImageCache.clear();
     _driveStatusMessage = '已断开 Google Drive 连接';
     notifyListeners();
     await _persist();
+  }
+
+  Future<void> refreshCloudImages({bool silent = false}) async {
+    if (!_drive.isConnected || _isLoadingCloudImages) return;
+    _isLoadingCloudImages = true;
+    notifyListeners();
+    try {
+      final res = await _driveService.listCloudImages(config: _drive);
+      _drive = res.updatedConfig;
+      final existingMetaById = {
+        for (final item in _cloudImages)
+          if (item.meta != null) item.id: item.meta!,
+      };
+      _cloudImages = res.images
+          .map(
+            (img) => existingMetaById.containsKey(img.id)
+                ? img.copyWith(meta: existingMetaById[img.id])
+                : img,
+          )
+          .toList();
+      await _persist();
+    } catch (e) {
+      _driveStatusMessage = e.toString();
+      if (!silent) rethrow;
+    } finally {
+      _isLoadingCloudImages = false;
+      notifyListeners();
+    }
+  }
+
+  Future<Uint8List?> loadCloudImageBytes(DriveCloudImage img) async {
+    final cached = _cloudImageCache[img.id];
+    if (cached != null) return cached;
+    if (!_drive.isConnected || _loadingCloudImageIds.contains(img.id)) {
+      return null;
+    }
+    _loadingCloudImageIds.add(img.id);
+    notifyListeners();
+    try {
+      final res = await _driveService.downloadFileBytes(
+        config: _drive,
+        fileId: img.id,
+      );
+      _drive = res.updatedConfig;
+      if (_cloudImageCache.length >= 24) {
+        _cloudImageCache.remove(_cloudImageCache.keys.first);
+      }
+      _cloudImageCache[img.id] = res.bytes;
+      final parsed = PngMetadataParser.tryParse(res.bytes);
+      if (parsed != null) {
+        final idx = _cloudImages.indexWhere((e) => e.id == img.id);
+        if (idx >= 0) {
+          _cloudImages[idx] = _cloudImages[idx].copyWith(meta: parsed);
+        }
+      }
+      return res.bytes;
+    } catch (_) {
+      return null;
+    } finally {
+      _loadingCloudImageIds.remove(img.id);
+      notifyListeners();
+    }
+  }
+
+  Future<String> downloadCloudImageToLocal(DriveCloudImage img) async {
+    final root = effectiveSaveRootDir;
+    if (root.isEmpty) {
+      throw const GoogleDriveException('请先在设置中配置本地存图根目录');
+    }
+    final bytes = await loadCloudImageBytes(img);
+    if (bytes == null) {
+      throw const GoogleDriveException('下载云端图片失败');
+    }
+    final cleanFolderSegments = img.folderPath
+        .split('/')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && s != '根目录')
+        .map(ImageArchiveService.safeSegment)
+        .toList();
+    final safeFile = ImageArchiveService.safeSegment(
+      p.basenameWithoutExtension(img.name),
+    );
+    final ext = p.extension(img.name).isEmpty ? '.png' : p.extension(img.name);
+    final targetDir = Directory(
+      p.joinAll([root, 'Drive', ...cleanFolderSegments]),
+    );
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    final targetFile = File(p.join(targetDir.path, '$safeFile$ext'));
+    await targetFile.writeAsBytes(bytes, flush: true);
+    unawaited(refreshGallery());
+    return targetFile.path;
+  }
+
+  Future<int> syncCloudImagesToLocal({int limit = 40}) async {
+    if (!_drive.isConnected || _isSyncingCloudImages) return 0;
+    final root = effectiveSaveRootDir;
+    if (root.isEmpty) {
+      throw const GoogleDriveException('请先在设置中配置本地存图根目录');
+    }
+    _isSyncingCloudImages = true;
+    notifyListeners();
+    var downloaded = 0;
+    try {
+      if (_cloudImages.isEmpty) {
+        await refreshCloudImages(silent: true);
+      }
+      for (final img in _cloudImages.take(limit)) {
+        final cleanFolderSegments = img.folderPath
+            .split('/')
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty && s != '根目录')
+            .map(ImageArchiveService.safeSegment)
+            .toList();
+        final safeFile = ImageArchiveService.safeSegment(
+          p.basenameWithoutExtension(img.name),
+        );
+        final ext = p.extension(img.name).isEmpty
+            ? '.png'
+            : p.extension(img.name);
+        final targetDir = Directory(
+          p.joinAll([root, 'Drive', ...cleanFolderSegments]),
+        );
+        final targetFile = File(p.join(targetDir.path, '$safeFile$ext'));
+        if (await targetFile.exists()) continue;
+
+        final bytes = await loadCloudImageBytes(img);
+        if (bytes == null) continue;
+        if (!await targetDir.exists()) {
+          await targetDir.create(recursive: true);
+        }
+        await targetFile.writeAsBytes(bytes, flush: true);
+        downloaded++;
+      }
+      if (downloaded > 0) {
+        await refreshGallery();
+      }
+      _driveStatusMessage = downloaded > 0
+          ? '已从 Google Drive 同步下载 $downloaded 张历史图片到本地画廊'
+          : '云端近期图片已全部在本地存在，无需重复下载';
+      return downloaded;
+    } finally {
+      _isSyncingCloudImages = false;
+      notifyListeners();
+    }
   }
 
   Future<void> _uploadPngToDriveInBackground(
@@ -1345,27 +1513,57 @@ class AppController extends ChangeNotifier {
         try {
           final parsed = _storage.parseBackupJson(raw);
           if (_drive.syncConfig) {
-            final presetIds = _presets.map((e) => e.id).toSet();
+            final presetIdxById = {
+              for (var i = 0; i < _presets.length; i++) _presets[i].id: i,
+            };
             for (final p in parsed.presets) {
-              if (!presetIds.contains(p.id)) {
+              final existingIdx = presetIdxById[p.id];
+              if (existingIdx == null) {
                 _presets = [..._presets, p];
-                presetIds.add(p.id);
+                presetIdxById[p.id] = _presets.length - 1;
+                pulledPresets++;
+              } else if ((p.updatedAt ?? 0) >
+                  (_presets[existingIdx].updatedAt ?? 0)) {
+                _presets[existingIdx] = p;
                 pulledPresets++;
               }
             }
-            final snippetIds = _snippets.map((e) => e.id).toSet();
+            final snippetIdxById = {
+              for (var i = 0; i < _snippets.length; i++) _snippets[i].id: i,
+            };
             for (final s in parsed.snippets) {
-              if (!snippetIds.contains(s.id)) {
+              final existingIdx = snippetIdxById[s.id];
+              if (existingIdx == null) {
                 _snippets = [..._snippets, s];
-                snippetIds.add(s.id);
+                snippetIdxById[s.id] = _snippets.length - 1;
+                pulledSnippets++;
+              } else if ((s.updatedAt ?? 0) >
+                  (_snippets[existingIdx].updatedAt ?? 0)) {
+                _snippets[existingIdx] = s;
                 pulledSnippets++;
               }
             }
             if (parsed.categories.isNotEmpty) {
-              _categories = SnippetTreeHelper.allCategories(_snippets, [
-                ..._categories,
-                ...parsed.categories,
-              ]);
+              final mergedCats = <String, SnippetCategory>{
+                for (final c in _categories) c.name: c,
+              };
+              for (final incoming in parsed.categories) {
+                final existing = mergedCats[incoming.name];
+                if (existing == null) {
+                  mergedCats[incoming.name] = incoming;
+                } else {
+                  mergedCats[incoming.name] = existing.copyWith(
+                    subgroups: {
+                      ...existing.subgroups,
+                      ...incoming.subgroups,
+                    }.toList(),
+                  );
+                }
+              }
+              _categories = SnippetTreeHelper.allCategories(
+                _snippets,
+                mergedCats.values.toList(),
+              );
             }
           }
           if (_drive.syncStats) {
@@ -1384,7 +1582,9 @@ class AppController extends ChangeNotifier {
 
       _drive = exchange.updatedConfig;
       _driveStatusMessage =
-          'Drive 同步完成（拉取预设 $pulledPresets / 词块 $pulledSnippets / 统计 $pulledEvents）';
+          exchange.remotePayloads.isEmpty && !_drive.hasFullDriveScope
+          ? '未读取到历史同步文件：请点上方「升级授权」以允许读取 Chrome 插件目录'
+          : 'Drive 同步完成（发现 ${exchange.remotePayloads.length} 份同步快照 · 预设 $pulledPresets / 词块 $pulledSnippets / 统计 $pulledEvents）';
       await _persist();
 
       return DriveSyncResult(

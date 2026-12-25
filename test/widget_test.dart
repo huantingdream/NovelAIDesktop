@@ -27,6 +27,15 @@ void main() {
           content: 'cel shading, volumetric light',
         ),
       );
+      controller.upsertSnippet(
+        const Snippet(
+          id: 's-char',
+          name: '银发女仆',
+          category: '角色词',
+          target: SnippetTarget.character,
+          content: '1girl, silver hair, maid outfit',
+        ),
+      );
 
       await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
 
@@ -36,10 +45,19 @@ void main() {
       expect(find.text('生图参数'), findsOneWidget);
       expect(find.text('赛璐璐光影'), findsOneWidget);
 
-      // Single-click snippet inserts straight into live Studio prompt
+      // Single-click positive snippet routes to Positive Prompt
       await tester.tap(find.text('赛璐璐光影'));
       await tester.pumpAndSettle();
       expect(controller.config.prompt, contains('cel shading'));
+
+      // Single-click character snippet respects SnippetTarget.character -> Characters
+      await tester.tap(find.text('银发女仆'));
+      await tester.pumpAndSettle();
+      expect(controller.config.characters, isNotEmpty);
+      expect(
+        controller.config.characters.first.prompt,
+        contains('maid outfit'),
+      );
 
       // Switch Left Library tabs inside Studio: AI -> Presets -> Snippets
       await tester.tap(find.text('AI 转换'));

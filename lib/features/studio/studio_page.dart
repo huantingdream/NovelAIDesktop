@@ -222,60 +222,47 @@ class _StudioPageState extends State<StudioPage> {
     groupCtrl.dispose();
   }
 
-  void _acceptDropToTarget(
-    DraggedSnippetBundle bundle,
-    SnippetTarget forcedTarget,
-  ) {
+  /// Respects each snippet's own declared target (`positive`, `negative`,
+  /// `character`, `characterNegative`) instead of blindly overwriting it with
+  /// whichever panel happened to be open when dropped.
+  void _acceptSmartDrop(DraggedSnippetBundle bundle) {
     final c = widget.controller;
     final zh = c.strings.zh;
-    if (forcedTarget == SnippetTarget.character) {
-      if (c.config.characters.isEmpty) {
-        c.addCharacter();
-      }
-      final mapped = bundle.items
-          .map(
-            (s) => s.copyWith(
-              target:
-                  (s.target == SnippetTarget.negative ||
-                      s.target == SnippetTarget.characterNegative)
-                  ? SnippetTarget.characterNegative
-                  : SnippetTarget.character,
-            ),
-          )
-          .toList();
-      c.applySnippetsToStudio(
-        items: mapped,
-        replace: false,
-        targetCharacterIndex: 0,
-      );
+    final resolvedRoleIdx = c.applySnippetsToStudio(
+      items: bundle.items,
+      replace: false,
+    );
+
+    final hasPos = bundle.items.any((s) => s.target == SnippetTarget.positive);
+    final hasNeg = bundle.items.any((s) => s.target == SnippetTarget.negative);
+    final hasChar = bundle.items.any(
+      (s) =>
+          s.target == SnippetTarget.character ||
+          s.target == SnippetTarget.characterNegative,
+    );
+
+    // Focus the primary destination tab so the user immediately sees the change.
+    if (hasChar && !hasPos) {
       setState(() => _promptDockTab = 2);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          duration: const Duration(milliseconds: 1600),
-          content: Text(
-            zh
-                ? '已拖入「${bundle.title}」到角色 #1'
-                : 'Dropped ${bundle.title} into Character #1',
-          ),
-        ),
-      );
-      return;
+    } else if (hasNeg && !hasPos && !hasChar) {
+      setState(() => _promptDockTab = 1);
+    } else if (hasPos) {
+      setState(() => _promptDockTab = 0);
     }
 
-    final mapped = bundle.items
-        .map((s) => s.copyWith(target: forcedTarget))
-        .toList();
-    c.applySnippetsToStudio(items: mapped, replace: false);
-    final label = forcedTarget == SnippetTarget.negative
-        ? (zh ? '负面提示词' : 'Negative Prompt')
-        : (zh ? '正向提示词' : 'Positive Prompt');
+    final dests = <String>[
+      if (hasPos) (zh ? '基础正向' : 'Positive'),
+      if (hasNeg) (zh ? '基础反向' : 'Negative'),
+      if (hasChar)
+        (zh ? '角色 #${resolvedRoleIdx + 1}' : 'Role #${resolvedRoleIdx + 1}'),
+    ];
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        duration: const Duration(milliseconds: 1600),
+        duration: const Duration(milliseconds: 1800),
         content: Text(
           zh
-              ? '已拖入「${bundle.title}」到$label'
-              : 'Dropped ${bundle.title} into $label',
+              ? '已按词块归属加入「${bundle.title}」→ ${dests.join(' + ')}'
+              : 'Routed ${bundle.title} → ${dests.join(' + ')}',
         ),
       ),
     );
@@ -547,6 +534,7 @@ class _StudioPageState extends State<StudioPage> {
                           child: Image.memory(
                             selected.bytes,
                             fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
                           ),
                         ),
                       ),
@@ -715,7 +703,12 @@ class _StudioPageState extends State<StudioPage> {
                               ),
                             ),
                             clipBehavior: Clip.antiAlias,
-                            child: Image.memory(item.bytes, fit: BoxFit.cover),
+                            child: Image.memory(
+                              item.bytes,
+                              fit: BoxFit.cover,
+                              cacheWidth: 160,
+                              filterQuality: FilterQuality.medium,
+                            ),
                           ),
                         ),
                       );
@@ -761,10 +754,7 @@ class _StudioPageState extends State<StudioPage> {
                   badge: '${posLint.tags}',
                   selected: _promptDockTab == 0,
                   onTap: () => setState(() => _promptDockTab = 0),
-                  onDropSnippet: (bundle) {
-                    setState(() => _promptDockTab = 0);
-                    _acceptDropToTarget(bundle, SnippetTarget.positive);
-                  },
+                  onDropSnippet: _acceptSmartDrop,
                 ),
                 const SizedBox(width: 4),
                 _DockTabButton(
@@ -772,10 +762,7 @@ class _StudioPageState extends State<StudioPage> {
                   dot: c.config.negativePrompt.trim().isNotEmpty,
                   selected: _promptDockTab == 1,
                   onTap: () => setState(() => _promptDockTab = 1),
-                  onDropSnippet: (bundle) {
-                    setState(() => _promptDockTab = 1);
-                    _acceptDropToTarget(bundle, SnippetTarget.negative);
-                  },
+                  onDropSnippet: _acceptSmartDrop,
                 ),
                 const SizedBox(width: 4),
                 _DockTabButton(
@@ -783,8 +770,7 @@ class _StudioPageState extends State<StudioPage> {
                   badge: roleCount > 0 ? '$roleCount' : null,
                   selected: _promptDockTab == 2,
                   onTap: () => setState(() => _promptDockTab = 2),
-                  onDropSnippet: (bundle) =>
-                      _acceptDropToTarget(bundle, SnippetTarget.character),
+                  onDropSnippet: _acceptSmartDrop,
                 ),
                 const Spacer(),
                 if (_promptDockTab == 0) ...[
@@ -818,14 +804,14 @@ class _StudioPageState extends State<StudioPage> {
           Expanded(
             child: switch (_promptDockTab) {
               0 => DragTarget<DraggedSnippetBundle>(
-                onAcceptWithDetails: (d) =>
-                    _acceptDropToTarget(d.data, SnippetTarget.positive),
+                onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
                 builder: (ctx, candidates, _) {
                   final hovering = candidates.isNotEmpty;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
+                  return Container(
                     decoration: BoxDecoration(
-                      color: hovering ? palette.accentSoft : Colors.transparent,
+                      color: hovering
+                          ? palette.accentSoft
+                          : palette.accentSoft.withValues(alpha: 0.0),
                       border: hovering
                           ? Border.all(color: primary, width: 1.5)
                           : null,
@@ -880,21 +866,16 @@ class _StudioPageState extends State<StudioPage> {
                 },
               ),
               1 => DragTarget<DraggedSnippetBundle>(
-                onAcceptWithDetails: (d) =>
-                    _acceptDropToTarget(d.data, SnippetTarget.negative),
+                onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
                 builder: (ctx, candidates, _) {
                   final hovering = candidates.isNotEmpty;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
+                  return Container(
                     decoration: BoxDecoration(
                       color: hovering
-                          ? Theme.of(context).colorScheme.errorContainer
-                          : Colors.transparent,
+                          ? palette.accentSoft
+                          : palette.accentSoft.withValues(alpha: 0.0),
                       border: hovering
-                          ? Border.all(
-                              color: Theme.of(context).colorScheme.error,
-                              width: 1.5,
-                            )
+                          ? Border.all(color: primary, width: 1.5)
                           : null,
                     ),
                     child: SingleChildScrollView(
@@ -1370,7 +1351,9 @@ class _DockTabButtonState extends State<_DockTabButton> {
             ? palette.accentSoft
             : (widget.selected
                   ? palette.elevatedBg
-                  : (_hovered ? palette.hoverBg : Colors.transparent));
+                  : (_hovered
+                        ? palette.hoverBg
+                        : palette.hoverBg.withValues(alpha: 0.0)));
         final fg = hoveringDrop || widget.selected
             ? onSurface
             : (_hovered ? onSurface : palette.mutedText);
@@ -1380,9 +1363,9 @@ class _DockTabButtonState extends State<_DockTabButton> {
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTap: widget.onTap,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 110),
+            child: Container(
               height: 26,
               padding: const EdgeInsets.symmetric(horizontal: 9),
               decoration: BoxDecoration(
@@ -1393,7 +1376,7 @@ class _DockTabButtonState extends State<_DockTabButton> {
                       ? primary
                       : (widget.selected
                             ? palette.hairline
-                            : Colors.transparent),
+                            : palette.hairline.withValues(alpha: 0.0)),
                 ),
               ),
               child: Row(

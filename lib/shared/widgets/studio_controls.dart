@@ -159,7 +159,9 @@ class StudioSegment<T> extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: isSelected
                       ? (isDark ? palette.hoverBg : palette.panelBg)
-                      : Colors.transparent,
+                      : (isDark ? palette.hoverBg : palette.panelBg).withValues(
+                          alpha: 0.0,
+                        ),
                   borderRadius: BorderRadius.circular(7),
                   boxShadow: isSelected && !isDark
                       ? [
@@ -244,9 +246,9 @@ class _StudioTopPillState extends State<StudioTopPill> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
+        child: Container(
           height: 28,
           padding: EdgeInsets.symmetric(
             horizontal: widget.label == null ? 7 : 9,
@@ -254,12 +256,14 @@ class _StudioTopPillState extends State<StudioTopPill> {
           decoration: BoxDecoration(
             color: widget.active
                 ? palette.accentSoft
-                : (_hovered ? palette.hoverBg : Colors.transparent),
+                : (_hovered
+                      ? palette.hoverBg
+                      : palette.hoverBg.withValues(alpha: 0.0)),
             borderRadius: BorderRadius.circular(7),
             border: Border.all(
               color: widget.active
-                  ? primary.withValues(alpha: 0.45)
-                  : (_hovered ? palette.hairline : Colors.transparent),
+                  ? primary.withValues(alpha: 0.42)
+                  : primary.withValues(alpha: 0.0),
             ),
           ),
           child: Row(
@@ -624,7 +628,8 @@ class _WinBtnState extends State<_WinBtn> {
     final palette = StudioPalette.of(context);
     final bg = _hovered
         ? (widget.isClose ? const Color(0xFFE81123) : palette.hoverBg)
-        : Colors.transparent;
+        : (widget.isClose ? const Color(0xFFE81123) : palette.hoverBg)
+              .withValues(alpha: 0.0);
     final fg = _hovered && widget.isClose
         ? Colors.white
         : Theme.of(context).colorScheme.onSurface;
@@ -633,9 +638,9 @@ class _WinBtnState extends State<_WinBtn> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 100),
+        child: Container(
           width: 40,
           height: 42,
           color: bg,

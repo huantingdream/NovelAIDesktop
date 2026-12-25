@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -800,6 +801,61 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               ] else ...[
+                if (!drive.hasFullDriveScope) ...[
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0x22F59E0B),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: const Color(0x66F59E0B)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.info_outline_rounded,
+                          size: 18,
+                          color: Color(0xFFF59E0B),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            zh
+                                ? '当前连接使用的是旧版受限权限（仅可见本应用新建文件），无法读取 Chrome 插件历史预设、词块与云端旧图。点击右侧重新授权一次即可完整读取！'
+                                : 'Connected with limited drive.file scope. Re-authorize once to read Chrome extension history & cloud images.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: c.isConnectingDrive
+                              ? null
+                              : () async {
+                                  try {
+                                    await c.connectGoogleDrive();
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          zh
+                                              ? '权限已升级，正在同步 Chrome 插件数据与云端图片...'
+                                              : 'Upgraded scope & syncing Drive...',
+                                        ),
+                                      ),
+                                    );
+                                  } catch (e) {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                },
+                          child: Text(zh ? '升级授权' : 'Upgrade'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -825,7 +881,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ?.copyWith(fontWeight: FontWeight.w600),
                             ),
                             Text(
-                              '${zh ? '云端目录：' : 'Folder: '}${drive.rootFolderName}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr',
+                              '${zh ? '云端目录：' : 'Folder: '}${drive.rootFolderName}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr · ${zh ? '云图' : 'Cloud'} ${c.cloudImages.length}',
                               style: Theme.of(context).textTheme.labelSmall
                                   ?.copyWith(color: palette.mutedText),
                             ),
@@ -838,13 +894,14 @@ class _SettingsPageState extends State<SettingsPage> {
                             : () async {
                                 try {
                                   final r = await c.syncGoogleDriveNow();
+                                  unawaited(c.refreshCloudImages(silent: true));
                                   if (!context.mounted) return;
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
                                         zh
-                                            ? '同步完成：新增预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
-                                            : 'Synced: +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
+                                            ? '同步完成（${r.remoteFileCount} 份云端快照）：预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
+                                            : 'Synced (${r.remoteFileCount} snapshots): +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
                                       ),
                                     ),
                                   );

@@ -76,6 +76,35 @@ abstract final class SnippetTreeHelper {
     return g.isEmpty ? defaultBranchGroup : g;
   }
 
+  static List<String> subgroupsForCategory(
+    String categoryName,
+    List<Snippet> snippets,
+    List<SnippetCategory> categories,
+  ) {
+    final seen = <String>{};
+    final ordered = <String>[];
+    void add(String? raw) {
+      final clean = (raw ?? '').trim();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        ordered.add(clean);
+      }
+    }
+
+    for (final c in categories) {
+      if (c.name == categoryName) {
+        for (final sub in c.subgroups) {
+          add(sub);
+        }
+      }
+    }
+    for (final s in snippets) {
+      if (s.category == categoryName && (s.parentId ?? '').isEmpty) {
+        add(s.subgroup);
+      }
+    }
+    return ordered;
+  }
+
   static BranchMode defaultBranchMode(String groupName, [Snippet? parent]) {
     final clean = groupName.trim().isEmpty
         ? defaultBranchGroup

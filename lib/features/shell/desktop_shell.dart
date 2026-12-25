@@ -384,12 +384,14 @@ class _RailTileState extends State<_RailTile> {
     final primary = Theme.of(context).colorScheme.primary;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
+    // Never lerp from `Colors.transparent` (alpha-0 black) -> tinted surface,
+    // which causes a mid-frame grey flash on mouse enter/leave.
     final bg = widget.selected
         ? palette.accentSoft
-        : (_hovered ? palette.hoverBg : Colors.transparent);
+        : (_hovered ? palette.hoverBg : palette.hoverBg.withValues(alpha: 0.0));
     final borderColor = widget.selected
         ? primary.withValues(alpha: 0.28)
-        : (_hovered ? palette.hairline : Colors.transparent);
+        : primary.withValues(alpha: 0.0);
     final iconColor = widget.selected
         ? primary
         : (_hovered ? onSurface : palette.mutedText);
@@ -428,9 +430,7 @@ class _RailTileState extends State<_RailTile> {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: widget.onTap,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 100),
-                  curve: Curves.easeOut,
+                child: Container(
                   width: 56,
                   height: 44,
                   decoration: BoxDecoration(
@@ -502,13 +502,15 @@ class _RailUtilityIconState extends State<_RailUtilityIcon> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: Container(
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: _hovered ? palette.hoverBg : Colors.transparent,
+              color: _hovered
+                  ? palette.hoverBg
+                  : palette.hoverBg.withValues(alpha: 0.0),
               borderRadius: BorderRadius.circular(9),
             ),
             child: Icon(
