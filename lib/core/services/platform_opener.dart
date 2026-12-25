@@ -1,9 +1,28 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 abstract final class PlatformOpener {
+  static const MethodChannel _channel = MethodChannel('novelai_desktop/window');
+
+  static Future<bool?> _invokeNativeBool(String method, String argument) async {
+    if (!Platform.isMacOS && !Platform.isWindows) return null;
+    try {
+      return await _channel.invokeMethod<bool>(method, argument);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> revealFile(String filePath) async {
+    final nativeOk = await _invokeNativeBool('revealFile', filePath);
+    if (nativeOk == true) return;
     if (Platform.isMacOS) {
-      await Process.run('open', ['-R', filePath]);
+      await Process.run('/usr/bin/open', ['-R', filePath]);
     } else if (Platform.isWindows) {
       // Pass `/select,<path>` as a single argument so Windows Explorer reliably
       // highlights files even when paths contain spaces or CJK characters.
@@ -14,31 +33,47 @@ abstract final class PlatformOpener {
     }
   }
 
+  static Future<bool> openPath(String filePath) async {
+    final nativeOk = await _invokeNativeBool('openPath', filePath);
+    if (nativeOk == true) return true;
+    if (Platform.isMacOS) {
+      final res = await Process.run('/usr/bin/open', [filePath]);
+      return res.exitCode == 0;
+    } else if (Platform.isWindows) {
+      final normalized = filePath.replaceAll('/', '\\');
+      final res = await Process.run('explorer', [normalized]);
+      return res.exitCode == 0;
+    } else {
+      final res = await Process.run('xdg-open', [filePath]);
+      return res.exitCode == 0;
+    }
+  }
+
   static Future<void> openDirectory(String dirPath) async {
     final dir = Directory(dirPath);
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
-    if (Platform.isMacOS) {
-      await Process.run('open', [dirPath]);
-    } else if (Platform.isWindows) {
-      final normalized = dirPath.replaceAll('/', '\\');
-      await Process.run('explorer', [normalized]);
-    } else {
-      await Process.run('xdg-open', [dirPath]);
-    }
+    await openPath(dirPath);
   }
 
-  static Future<void> openUrl(String url) async {
+  static Future<bool> openUrl(String url) async {
+    final nativeOk = await _invokeNativeBool('openUrl', url);
+    if (nativeOk == true) return true;
     if (Platform.isMacOS) {
-      await Process.run('open', [url]);
+      final res = await Process.run('/usr/bin/open', [url]);
+      return res.exitCode == 0;
     } else if (Platform.isWindows) {
-      // Avoid `cmd /c start`, which truncates OAuth URLs at `&` characters and
-      // flashes a console window. `rundll32 url.dll,FileProtocolHandler` passes
-      // the full query string directly to the default browser silently.
-      await Process.run('rundll32', ['url.dll,FileProtocolHandler', url]);
+      // Fallback when running without native MethodChannel (e.g. headless):
+      // avoid `cmd /c start`, which truncates OAuth URLs at `&` characters.
+      final res = await Process.run('rundll32', [
+        'url.dll,FileProtocolHandler',
+        url,
+      ]);
+      return res.exitCode == 0;
     } else {
-      await Process.run('xdg-open', [url]);
+      final res = await Process.run('xdg-open', [url]);
+      return res.exitCode == 0;
     }
   }
 }

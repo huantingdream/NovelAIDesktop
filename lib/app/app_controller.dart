@@ -127,6 +127,7 @@ class AppController extends ChangeNotifier {
   ArchiveConfig _archive = const ArchiveConfig();
   GoogleDriveConfig _drive = const GoogleDriveConfig();
   bool _isConnectingDrive = false;
+  String? _pendingDriveAuthUrl;
   bool _isSyncingDrive = false;
   int _pendingDriveUploads = 0;
   String? _driveStatusMessage;
@@ -208,6 +209,7 @@ class AppController extends ChangeNotifier {
   ArchiveConfig get archive => _archive;
   GoogleDriveConfig get drive => _drive;
   bool get isConnectingDrive => _isConnectingDrive;
+  String? get pendingDriveAuthUrl => _pendingDriveAuthUrl;
   bool get isSyncingDrive => _isSyncingDrive;
   int get pendingDriveUploads => _pendingDriveUploads;
   String? get driveStatusMessage => _driveStatusMessage;
@@ -257,6 +259,11 @@ class AppController extends ChangeNotifier {
       _resolvedSaveRootDir = '';
     }
 
+    if (!isLoggedIn && _drive.isConnected) {
+      _drive = _drive.disconnected();
+      unawaited(_persist());
+    }
+
     _initialized = true;
     notifyListeners();
 
@@ -270,8 +277,6 @@ class AppController extends ChangeNotifier {
       unawaited(_bindLegacyDrive());
     } else if (_drive.isConnected && isLoggedIn) {
       unawaited(refreshCloudImages(silent: true));
-    } else if (!isLoggedIn && _drive.isConnected) {
-      _drive = _drive.disconnected();
     }
     _restartDriveSyncTimer();
   }
@@ -1601,12 +1606,47 @@ class AppController extends ChangeNotifier {
       final bound = await _driveService.bindAccountFolder(previous, owner);
       if (_drive != previous || _novelAiToken != token) return;
       updateDriveConfig(bound);
+      unawaited(syncGoogleDriveNow(silent: true));
       await refreshCloudImages(silent: true);
     } catch (e) {
       if (_drive != previous) return;
       _driveStatusMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  Future<bool> retryDriveFolderBind({bool autoSyncAfter = true}) async {
+    if (_isConnectingDrive || !_drive.hasGrant) return false;
+    _isConnectingDrive = true;
+    _driveStatusMessage = null;
+    notifyListeners();
+    try {
+      final token = _novelAiToken;
+      final owner = await _authService.fetchDriveOwner(token);
+      if (token != _novelAiToken) return false;
+      final bound = await _driveService.bindAccountFolder(_drive, owner);
+      if (token != _novelAiToken) return false;
+      _drive = bound;
+      _driveStatusMessage = '已绑定 Google Drive 账号目录（${bound.folderPath}/）';
+      _restartDriveSyncTimer();
+      await _persist();
+      notifyListeners();
+      if (autoSyncAfter) {
+        unawaited(syncGoogleDriveNow(silent: true));
+      }
+      unawaited(refreshCloudImages(silent: true));
+      return true;
+    } catch (e) {
+      _driveStatusMessage = e.toString();
+      rethrow;
+    } finally {
+      _isConnectingDrive = false;
+      notifyListeners();
+    }
+  }
+
+  void cancelDriveConnect() {
+    _driveService.cancelPendingConnect();
   }
 
   void updateDriveConfig(GoogleDriveConfig next) {
@@ -1628,31 +1668,54 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> connectGoogleDrive() async {
-    if (_isConnectingDrive) return;
+  Future<bool> connectGoogleDrive({bool autoSyncAfter = true}) async {
+    if (_isConnectingDrive) return false;
     _isConnectingDrive = true;
+    _pendingDriveAuthUrl = null;
     _driveStatusMessage = null;
     notifyListeners();
     try {
       final token = _novelAiToken;
       final owner = await _authService.fetchDriveOwner(token);
-      if (token != _novelAiToken) return;
+      if (token != _novelAiToken) return false;
       final connected = await _driveService.connectInteractive(
         _drive.copyWith(owner: owner),
+        onAuthUrl: (url, opened) {
+          _pendingDriveAuthUrl = url;
+          _driveStatusMessage = opened
+              ? (strings.zh
+                    ? '已在默认浏览器打开 Google 授权页，请完成授权（若未弹出可点击下方复制链接）。'
+                    : 'Opened Google authorization in your browser. Copy the link below if it did not appear.')
+              : (strings.zh
+                    ? '未能自动弹出浏览器，请点击下方「复制授权链接」手动在浏览器中打开完成授权。'
+                    : 'Could not open browser automatically. Copy the authorization link below and open it manually.');
+          notifyListeners();
+        },
+        onAuthorized: (authorized) {
+          if (token != _novelAiToken) return;
+          // Persist the OAuth grant before binding the folder so transient
+          // folder errors do not force the user through browser OAuth again.
+          _drive = authorized.copyWith(owner: '', rootFolderId: '');
+          unawaited(_persist());
+        },
       );
-      if (token != _novelAiToken) return;
+      if (token != _novelAiToken) return false;
       _drive = connected;
       _driveStatusMessage =
           '已连接 Google Drive（${connected.accountName}），正在同步历史数据...';
       _restartDriveSyncTimer();
       await _persist();
       notifyListeners();
-      unawaited(syncGoogleDriveNow(silent: true));
+      if (autoSyncAfter) {
+        unawaited(syncGoogleDriveNow(silent: true));
+      }
       unawaited(refreshCloudImages(silent: true));
+      return true;
     } catch (e) {
       _driveStatusMessage = e.toString();
       rethrow;
     } finally {
+      _pendingDriveAuthUrl = null;
       _isConnectingDrive = false;
       notifyListeners();
     }

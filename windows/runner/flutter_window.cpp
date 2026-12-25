@@ -3,9 +3,12 @@
 #include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <optional>
+#include <string>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -37,6 +40,35 @@ UINT GetWindowDpiSafe(HWND hwnd) {
   HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   return dpi > 0 ? dpi : 96;
+}
+
+std::wstring Utf16FromUtf8(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int input_len = static_cast<int>(utf8.size());
+  const int needed = ::MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), input_len, nullptr, 0);
+  if (needed <= 0) return std::wstring();
+  std::wstring wide(static_cast<size_t>(needed), L'\0');
+  const int converted = ::MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), input_len, wide.data(), needed);
+  if (converted <= 0) return std::wstring();
+  return wide;
+}
+
+bool ShellOpenWide(HWND hwnd, const std::wstring& target) {
+  if (target.empty()) return false;
+  const auto res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
+      hwnd, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  return res > 32;
+}
+
+bool ShellRevealWide(HWND hwnd, std::wstring path) {
+  if (path.empty()) return false;
+  std::replace(path.begin(), path.end(), L'/', L'\\');
+  const std::wstring arg = L"/select,\"" + path + L"\"";
+  const auto res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
+      hwnd, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL));
+  return res > 32;
 }
 
 }  // namespace
@@ -108,6 +140,16 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "close") {
           ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
           result->Success();
+        } else if (method == "openUrl" || method == "openPath") {
+          const auto* arg = std::get_if<std::string>(call.arguments());
+          const bool ok =
+              arg != nullptr && ShellOpenWide(hwnd_handle, Utf16FromUtf8(*arg));
+          result->Success(flutter::EncodableValue(ok));
+        } else if (method == "revealFile") {
+          const auto* arg = std::get_if<std::string>(call.arguments());
+          const bool ok = arg != nullptr &&
+                          ShellRevealWide(hwnd_handle, Utf16FromUtf8(*arg));
+          result->Success(flutter::EncodableValue(ok));
         } else {
           result->NotImplemented();
         }

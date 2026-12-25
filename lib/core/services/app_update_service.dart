@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import '../constants/app_constants.dart';
+import 'platform_opener.dart';
 
 class AppUpdate {
   const AppUpdate._(this.version, this.name, this.size, this.digest);
@@ -129,8 +130,8 @@ class AppUpdate {
 
   Future<void> launch(File file) async {
     if (Platform.isMacOS) {
-      final result = await Process.run('/usr/bin/open', [file.path]);
-      if (result.exitCode != 0) throw const ProcessException('open', []);
+      final opened = await PlatformOpener.openPath(file.path);
+      if (!opened) throw const ProcessException('open', []);
     } else if (Platform.isWindows) {
       // Portable builds use the regular wizard, never replace an arbitrary folder.
       await Process.start(file.path, [

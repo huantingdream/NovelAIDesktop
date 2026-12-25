@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_destinations.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/ai_models.dart';
@@ -752,6 +754,120 @@ class _SettingsPageState extends State<SettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (!drive.isConnected) ...[
+                if (!c.isLoggedIn) ...[
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0x22F59E0B),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: const Color(0x66F59E0B)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.account_circle_outlined,
+                          size: 18,
+                          color: Color(0xFFF59E0B),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            zh
+                                ? '连接 Google Drive 前请先登录 NovelAI，以便自动隔离并匹配对应账号的云端目录。'
+                                : 'Sign in to NovelAI before connecting Google Drive so your account folder can be matched.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton.tonal(
+                          onPressed: () =>
+                              c.selectDestination(AppDestination.account),
+                          child: Text(zh ? '前往登录' : 'Sign in'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else if (drive.hasGrant) ...[
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0x22F59E0B),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: const Color(0x66F59E0B)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.cloud_sync_outlined,
+                          size: 18,
+                          color: Color(0xFFF59E0B),
+                        ),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            zh
+                                ? '检测到已保存的 Google Drive 授权，但尚未绑定当前 NovelAI 账号目录。点击右侧即可重试绑定（无需重新浏览器授权）。'
+                                : 'Saved Google Drive authorization found, awaiting account folder binding. Retry binding without re-authorizing.',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: c.isConnectingDrive
+                              ? null
+                              : c.disconnectGoogleDrive,
+                          child: Text(zh ? '清除旧授权' : 'Clear'),
+                        ),
+                        const SizedBox(width: 4),
+                        FilledButton(
+                          onPressed: c.isConnectingDrive
+                              ? null
+                              : () async {
+                                  c.updateDriveConfig(
+                                    drive.copyWith(
+                                      rootFolderName:
+                                          _driveFolderCtrl.text.trim().isEmpty
+                                          ? 'NovelAI'
+                                          : _driveFolderCtrl.text.trim(),
+                                    ),
+                                  );
+                                  try {
+                                    final ok = await c.retryDriveFolderBind(
+                                      autoSyncAfter: false,
+                                    );
+                                    if (!ok || !context.mounted) return;
+                                    _driveFolderCtrl.text =
+                                        c.drive.rootFolderName;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          zh
+                                              ? '账号目录绑定成功！'
+                                              : 'Drive folder bound!',
+                                        ),
+                                      ),
+                                    );
+                                    if (c.drive.syncConfig ||
+                                        c.drive.syncStats) {
+                                      await c.syncGoogleDriveNow(
+                                        resolveConflicts: _resolveConflicts,
+                                      );
+                                    }
+                                  } catch (e) {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                },
+                          child: Text(zh ? '重新绑定目录' : 'Retry Bind'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 Container(
                   padding: const EdgeInsets.all(11),
                   decoration: BoxDecoration(
@@ -805,52 +921,96 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: c.isConnectingDrive
-                        ? null
-                        : () async {
-                            c.updateDriveConfig(
-                              drive.copyWith(
-                                clientId: _driveClientIdCtrl.text.trim(),
-                                clientSecret: _driveClientSecretCtrl.text
-                                    .trim(),
-                                rootFolderName:
-                                    _driveFolderCtrl.text.trim().isEmpty
-                                    ? 'NovelAI'
-                                    : _driveFolderCtrl.text.trim(),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (c.isConnectingDrive &&
+                          c.pendingDriveAuthUrl != null) ...[
+                        OutlinedButton.icon(
+                          onPressed: () async {
+                            final url = c.pendingDriveAuthUrl;
+                            if (url == null) return;
+                            await Clipboard.setData(ClipboardData(text: url));
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  zh ? '已复制授权链接，请粘贴到浏览器地址栏打开' : 'Authorization URL copied. Open it in your browser.',
+                                ),
                               ),
                             );
-                            try {
-                              await c.connectGoogleDrive();
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    zh
-                                        ? 'Google Drive 已连接！'
-                                        : 'Google Drive connected!',
-                                  ),
-                                ),
-                              );
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text(e.toString())),
-                              );
-                            }
                           },
-                    icon: c.isConnectingDrive
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.cloud_done_outlined, size: 16),
-                    label: Text(
-                      c.isConnectingDrive
-                          ? (zh ? '等待浏览器授权...' : 'Waiting for browser...')
-                          : (zh ? '连接 Google Drive' : 'Connect Google Drive'),
-                    ),
+                          icon: const Icon(Icons.copy_rounded, size: 15),
+                          label: Text(zh ? '复制授权链接' : 'Copy Auth Link'),
+                        ),
+                        TextButton(
+                          onPressed: c.cancelDriveConnect,
+                          child: Text(zh ? '取消' : 'Cancel'),
+                        ),
+                      ],
+                      FilledButton.icon(
+                        onPressed: c.isConnectingDrive || !c.isLoggedIn
+                            ? null
+                            : () async {
+                                c.updateDriveConfig(
+                                  drive.copyWith(
+                                    clientId: _driveClientIdCtrl.text.trim(),
+                                    clientSecret: _driveClientSecretCtrl.text
+                                        .trim(),
+                                    rootFolderName:
+                                        _driveFolderCtrl.text.trim().isEmpty
+                                        ? 'NovelAI'
+                                        : _driveFolderCtrl.text.trim(),
+                                  ),
+                                );
+                                try {
+                                  final ok = await c.connectGoogleDrive(
+                                    autoSyncAfter: false,
+                                  );
+                                  if (!ok || !context.mounted) return;
+                                  _driveFolderCtrl.text =
+                                      c.drive.rootFolderName;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        zh
+                                            ? 'Google Drive 已连接！'
+                                            : 'Google Drive connected!',
+                                      ),
+                                    ),
+                                  );
+                                  if (c.drive.syncConfig || c.drive.syncStats) {
+                                    await c.syncGoogleDriveNow(
+                                      resolveConflicts: _resolveConflicts,
+                                    );
+                                  }
+                                } catch (e) {
+                                  if (!context.mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(e.toString())),
+                                  );
+                                }
+                              },
+                        icon: c.isConnectingDrive
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.cloud_done_outlined, size: 16),
+                        label: Text(
+                          c.isConnectingDrive
+                              ? (zh ? '等待浏览器授权...' : 'Waiting for browser...')
+                              : (zh
+                                    ? '连接 Google Drive'
+                                    : 'Connect Google Drive'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ] else ...[
@@ -885,8 +1045,10 @@ class _SettingsPageState extends State<SettingsPage> {
                               ? null
                               : () async {
                                   try {
-                                    await c.connectGoogleDrive();
-                                    if (!context.mounted) return;
+                                    final ok = await c.connectGoogleDrive(
+                                      autoSyncAfter: false,
+                                    );
+                                    if (!ok || !context.mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(
                                         content: Text(
@@ -896,6 +1058,12 @@ class _SettingsPageState extends State<SettingsPage> {
                                         ),
                                       ),
                                     );
+                                    if (c.drive.syncConfig ||
+                                        c.drive.syncStats) {
+                                      await c.syncGoogleDriveNow(
+                                        resolveConflicts: _resolveConflicts,
+                                      );
+                                    }
                                   } catch (e) {
                                     if (!context.mounted) return;
                                     ScaffoldMessenger.of(context).showSnackBar(
@@ -908,6 +1076,43 @@ class _SettingsPageState extends State<SettingsPage> {
                       ],
                     ),
                   ),
+                  if (c.isConnectingDrive && c.pendingDriveAuthUrl != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          spacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                final url = c.pendingDriveAuthUrl;
+                                if (url == null) return;
+                                await Clipboard.setData(
+                                  ClipboardData(text: url),
+                                );
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      zh
+                                          ? '已复制授权链接，请粘贴到浏览器地址栏打开'
+                                          : 'Authorization URL copied.',
+                                    ),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.copy_rounded, size: 15),
+                              label: Text(zh ? '复制授权链接' : 'Copy Auth Link'),
+                            ),
+                            TextButton(
+                              onPressed: c.cancelDriveConnect,
+                              child: Text(zh ? '取消' : 'Cancel'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
                 Container(
                   padding: const EdgeInsets.all(12),

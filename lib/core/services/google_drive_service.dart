@@ -32,6 +32,14 @@ class GoogleDriveService {
   static const Uuid _uuid = Uuid();
 
   final http.Client _client;
+  Completer<String>? _pendingAuthCompleter;
+
+  void cancelPendingConnect() {
+    final pending = _pendingAuthCompleter;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(const GoogleDriveException('已取消 Google Drive 授权'));
+    }
+  }
 
   static String _randomUrlSafe(int byteLen) {
     final rng = Random.secure();
@@ -50,22 +58,32 @@ class GoogleDriveService {
   /// Interactive desktop OAuth 2.0 loopback flow (`http://127.0.0.1:<port>/oauth2`)
   /// with PKCE S256 and offline refresh token support.
   Future<GoogleDriveConfig> connectInteractive(
-    GoogleDriveConfig current,
-  ) async {
+    GoogleDriveConfig current, {
+    void Function(String authUrl, bool browserOpened)? onAuthUrl,
+    void Function(GoogleDriveConfig authorized)? onAuthorized,
+  }) async {
     final clientId = current.clientId.trim();
     if (clientId.isEmpty) {
       throw const GoogleDriveException(
         '请先填写 Google OAuth 客户端 ID（*.apps.googleusercontent.com）',
       );
     }
+    // Validate owner & root folder path BEFORE opening the browser.
+    _parseRootFolderParts(current.rootFolderName, current.owner);
 
     final verifier = _randomUrlSafe(48);
     final challenge = _pkceChallenge(verifier);
     final state = _randomUrlSafe(24);
 
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final HttpServer server;
+    try {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    } on SocketException catch (e) {
+      throw GoogleDriveException('无法启动本机 OAuth 回调端口（127.0.0.1）：${e.message}');
+    }
     final redirectUri = 'http://127.0.0.1:${server.port}/oauth2';
     final codeCompleter = Completer<String>();
+    _pendingAuthCompleter = codeCompleter;
 
     final sub = server.listen((HttpRequest req) async {
       if (req.uri.path != '/oauth2') {
@@ -119,7 +137,12 @@ class GoogleDriveService {
         'code_challenge_method': 'S256',
       });
 
-      await PlatformOpener.openUrl(authUri.toString());
+      final authUrl = authUri.toString();
+      final browserOpened = await PlatformOpener.openUrl(authUrl);
+      onAuthUrl?.call(authUrl, browserOpened);
+      if (!browserOpened && onAuthUrl == null) {
+        throw const GoogleDriveException('无法自动打开系统浏览器，请检查默认浏览器设置后重试');
+      }
 
       final code = await codeCompleter.future.timeout(
         const Duration(minutes: 3),
@@ -164,6 +187,7 @@ class GoogleDriveService {
       }
 
       final user = await _fetchAboutUser(accessToken);
+      final enableDefaults = !current.hasGrant;
       final authorized = current.copyWith(
         accessToken: accessToken,
         refreshToken: refreshToken.isNotEmpty
@@ -175,12 +199,16 @@ class GoogleDriveService {
         accountName: user.displayName,
         accountEmail: user.email,
         deviceId: current.deviceId.isEmpty ? _uuid.v4() : current.deviceId,
-        uploadImages: true,
-        syncConfig: true,
-        syncStats: true,
+        uploadImages: enableDefaults ? true : current.uploadImages,
+        syncConfig: enableDefaults ? true : current.syncConfig,
+        syncStats: enableDefaults ? true : current.syncStats,
       );
+      onAuthorized?.call(authorized);
       return await bindAccountFolder(authorized, current.owner);
     } finally {
+      if (identical(_pendingAuthCompleter, codeCompleter)) {
+        _pendingAuthCompleter = null;
+      }
       await sub.cancel();
       await server.close(force: true);
     }
@@ -341,9 +369,16 @@ class GoogleDriveService {
           throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
         }
         final raw = utf8.decode(resp.bodyBytes);
-        final doc = jsonDecode(raw) as Map<String, dynamic>;
-        if (doc['owner'] != config.owner) continue;
-        payloads.add(raw);
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map<String, dynamic>) continue;
+          final docOwner = decoded['owner'];
+          if (docOwner != null && docOwner != config.owner) continue;
+          payloads.add(raw);
+        } catch (_) {
+          // Ignore corrupted/non-JSON files so one bad upload cannot break sync.
+          continue;
+        }
       } else {
         throw GoogleDriveException(
           '无法读取 Drive 同步快照',
@@ -584,17 +619,15 @@ class GoogleDriveService {
         .toList();
   }
 
-  Future<GoogleDriveConfig> bindAccountFolder(
-    GoogleDriveConfig config,
+  static List<String> _parseRootFolderParts(
+    String rootFolderName,
     String owner,
-  ) async {
+  ) {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(owner)) {
       throw const GoogleDriveException('无法识别 NovelAI 账号');
     }
-    final tok = await ensureValidToken(config);
-    final token = tok.accessToken;
     final shortId = owner.substring(0, 12);
-    final parts = config.rootFolderName
+    final parts = rootFolderName
         .replaceAll(r'\', '/')
         .split('/')
         .map((s) => s.trim())
@@ -607,6 +640,34 @@ class GoogleDriveService {
     )) {
       throw const GoogleDriveException('请填写云端根目录，账号子目录会自动添加');
     }
+    return parts;
+  }
+
+  Future<bool> _folderHasAnyChild(String token, String folderId) async {
+    final q = "'${_escapeQuery(folderId)}' in parents and trashed = false";
+    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+      'q': q,
+      'spaces': 'drive',
+      'fields': 'files(id)',
+      'pageSize': '1',
+    });
+    final resp = await _client
+        .get(uri, headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 20));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final files = (data['files'] as List<dynamic>?) ?? const [];
+    return files.isNotEmpty;
+  }
+
+  Future<GoogleDriveConfig> bindAccountFolder(
+    GoogleDriveConfig config,
+    String owner,
+  ) async {
+    final parts = _parseRootFolderParts(config.rootFolderName, owner);
+    final shortId = owner.substring(0, 12);
+    final tok = await ensureValidToken(config);
+    final token = tok.accessToken;
     var parents = ['root'];
     for (final name in [...parts, shortId]) {
       final matches = <String>[];
@@ -622,11 +683,29 @@ class GoogleDriveService {
       }
       parents = matches;
     }
-    if (parents.length > 1 &&
-        !(config.owner == owner && parents.contains(config.rootFolderId))) {
-      throw const GoogleDriveException('云端存在多个同名账号目录，请先在 Drive 中确认并保留一个匹配目录。');
+    String id;
+    if (parents.length == 1) {
+      id = parents.single;
+    } else {
+      // If a legacy `drive.file` run created an empty duplicate account folder
+      // alongside Chrome's populated folder, prefer the sole non-empty folder.
+      final nonEmpty = <String>[];
+      for (final candidate in parents) {
+        if (await _folderHasAnyChild(token, candidate)) {
+          nonEmpty.add(candidate);
+        }
+      }
+      if (nonEmpty.length == 1) {
+        id = nonEmpty.single;
+      } else if (config.owner == owner &&
+          parents.contains(config.rootFolderId)) {
+        id = config.rootFolderId;
+      } else {
+        throw const GoogleDriveException(
+          '云端存在多个同名账号目录，请先在 Drive 中确认并保留一个匹配目录。',
+        );
+      }
     }
-    final id = parents.length == 1 ? parents.single : config.rootFolderId;
     return tok.updatedConfig.copyWith(
       rootFolderName: parts.join('/'),
       rootFolderId: id,

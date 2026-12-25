@@ -51,23 +51,46 @@ class NovelAiAuthService {
   }
 
   Future<String> fetchDriveOwner(String token) async {
-    if (token.isEmpty) {
+    final cleanToken = token.trim();
+    if (cleanToken.isEmpty) {
       throw const NovelAiAuthException('请先登录 NovelAI，再连接 Google Drive');
     }
+    var sawAuthError = false;
+    var sawNetworkError = false;
     for (final base in _candidateBases(apiBaseUrl)) {
       for (final path in ['/user/data', '/user/information']) {
-        final r = await _client
-            .get(
-              Uri.parse('$base$path'),
-              headers: {'Authorization': 'Bearer $token'},
-            )
-            .timeout(const Duration(seconds: 15));
-        if (r.statusCode != 200) continue;
-        final owner = driveOwner(
-          jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>,
-        );
-        if (owner != null) return owner;
+        try {
+          final r = await _client
+              .get(
+                Uri.parse('$base$path'),
+                headers: {
+                  'Authorization': 'Bearer $cleanToken',
+                  'Accept': 'application/json',
+                },
+              )
+              .timeout(const Duration(seconds: 15));
+          if (r.statusCode == 401 || r.statusCode == 403) {
+            sawAuthError = true;
+            continue;
+          }
+          if (r.statusCode != 200) continue;
+          final decoded = jsonDecode(utf8.decode(r.bodyBytes));
+          if (decoded is! Map<String, dynamic>) continue;
+          final owner = driveOwner(decoded);
+          if (owner != null) return owner;
+        } catch (_) {
+          sawNetworkError = true;
+        }
       }
+    }
+    if (sawAuthError) {
+      throw const NovelAiAuthException(
+        'NovelAI 登录已过期或 Token 无效，请先在「用量」页重新登录后再连接 Google Drive。',
+        statusCode: 401,
+      );
+    }
+    if (sawNetworkError) {
+      throw const NovelAiAuthException('无法连接 NovelAI 账号接口，请检查网络或代理设置后重试。');
     }
     throw const NovelAiAuthException('无法识别 NovelAI 账号，已暂停 Drive 同步。请重新登录后重试。');
   }

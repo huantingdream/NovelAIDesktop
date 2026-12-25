@@ -42,6 +42,27 @@ class MainFlutterWindow: NSWindow {
       case "close":
         self.close()
         result(nil)
+      case "openUrl":
+        if let raw = call.arguments as? String, let url = URL(string: raw) {
+          result(NSWorkspace.shared.open(url))
+        } else {
+          result(false)
+        }
+      case "openPath":
+        if let path = call.arguments as? String, !path.isEmpty {
+          result(NSWorkspace.shared.open(URL(fileURLWithPath: path)))
+        } else {
+          result(false)
+        }
+      case "revealFile":
+        if let path = call.arguments as? String, !path.isEmpty {
+          NSWorkspace.shared.activateFileViewerSelecting([
+            URL(fileURLWithPath: path)
+          ])
+          result(true)
+        } else {
+          result(false)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

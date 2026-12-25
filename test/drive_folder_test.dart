@@ -113,4 +113,113 @@ void main() {
     );
     expect(uploads, ['nai-desktop-sync-desktop.json', 'sample.png']);
   });
+
+  test('Upgrading scope prefers the sole populated account folder over an empty duplicate', () async {
+    final service = GoogleDriveService(
+      client: MockClient((r) async {
+        http.Response ok(Object data) => http.Response(jsonEncode(data), 200);
+        final q = r.url.queryParameters['q']!;
+        if (q.contains("'root' in parents")) {
+          return ok({
+            'files': [
+              {'id': 'root-a'},
+              {'id': 'root-b'},
+            ],
+          });
+        }
+        if (q.contains("name = 'a5c683d56286'")) {
+          return ok({
+            'files': [
+              if (q.contains("'root-a' in parents")) {'id': 'empty-dup'},
+              if (q.contains("'root-b' in parents")) {'id': 'chrome-real'},
+            ],
+          });
+        }
+        if (q.contains("'empty-dup' in parents")) {
+          return ok({'files': []});
+        }
+        if (q.contains("'chrome-real' in parents")) {
+          return ok({
+            'files': [
+              {'id': 'snap-1'},
+            ],
+          });
+        }
+        return ok({'files': []});
+      }),
+    );
+    final upgraded = previous.copyWith(owner: owner, rootFolderId: 'empty-dup');
+    final bound = await service.bindAccountFolder(upgraded, owner);
+    expect(bound.rootFolderId, 'chrome-real');
+  });
+
+  test('readSyncSnapshots tolerates corrupt JSON and legacy ownerless snapshots while rejecting other owners', () async {
+    final service = GoogleDriveService(
+      client: MockClient((r) async {
+        http.Response ok(Object data) => http.Response(jsonEncode(data), 200);
+        if (r.url.queryParameters['alt'] == 'media') {
+          if (r.url.path.endsWith('/corrupt')) {
+            return http.Response('{not valid json', 200);
+          }
+          if (r.url.path.endsWith('/legacy')) {
+            return ok({'kind': 'novelai-assistant', 'presets': []});
+          }
+          if (r.url.path.endsWith('/other')) {
+            return ok({
+              'schema': 1,
+              'owner': 'ffffffffffffffffffffffffffffffff',
+            });
+          }
+          return ok({'schema': 1, 'owner': owner});
+        }
+        return ok({
+          'files': [
+            {'id': 'corrupt', 'name': 'nai-sync-v1-bad.json'},
+            {'id': 'legacy', 'name': 'nai-desktop-sync-old.json'},
+            {'id': 'other', 'name': 'nai-sync-v1-other.json'},
+            {'id': 'mine', 'name': 'nai-sync-v1-chrome.json'},
+          ],
+        });
+      }),
+    );
+    final cfg = previous.copyWith(owner: owner, rootFolderId: 'account');
+    final batch = await service.readSyncSnapshots(config: cfg);
+    expect(batch.remotePayloads.length, 2);
+  });
+
+  test('fetchDriveOwner falls back across endpoints on network error and reports 401 clearly', () async {
+    var calls = 0;
+    final fallbackAuth = NovelAiAuthService(
+      apiBaseUrl: 'https://broken.example',
+      client: MockClient((r) async {
+        calls++;
+        if (r.url.host == 'broken.example') {
+          throw Exception('proxy unreachable');
+        }
+        return http.Response(
+          jsonEncode({
+            'information': {'accountCreatedAt': 123456},
+          }),
+          200,
+        );
+      }),
+    );
+    final resolved = await fallbackAuth.fetchDriveOwner('  pst-demo  ');
+    expect(resolved, '100c95342d259f8915c73d52e713a2d6');
+    expect(calls, greaterThan(1));
+
+    final expiredAuth = NovelAiAuthService(
+      client: MockClient((r) async => http.Response('Unauthorized', 401)),
+    );
+    await expectLater(
+      expiredAuth.fetchDriveOwner('pst-expired'),
+      throwsA(
+        isA<NovelAiAuthException>().having(
+          (e) => e.statusCode,
+          'statusCode',
+          401,
+        ),
+      ),
+    );
+  });
 }

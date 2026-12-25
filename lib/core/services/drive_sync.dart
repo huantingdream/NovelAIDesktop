@@ -18,7 +18,19 @@ class DriveSyncPlan {
 
   DriveSyncPlan(StorageService storage, List<String> payloads) {
     for (final raw in payloads) {
-      final data = storage.parseBackupJson(raw);
+      final ({
+        List<Preset> presets,
+        List<Snippet> snippets,
+        List<SnippetCategory> categories,
+        List<UsageEvent> events,
+        BackupImportSummary summary,
+      })
+      data;
+      try {
+        data = storage.parseBackupJson(raw);
+      } catch (_) {
+        continue;
+      }
       for (final p in data.presets) {
         if ((_presets[p.id]?.updatedAt ?? -1) < (p.updatedAt ?? 0)) {
           _presets[p.id] = p;
@@ -130,14 +142,19 @@ class DriveSyncPlan {
           )
         : local.snippets;
     final categories = config.syncConfig
-        ? combine(
-            'category',
-            local.categories,
-            _categories,
-            (c) => c.name,
-            (c) => c.toJson(),
-            _union,
-          )
+        ? combine('category', local.categories, _categories, (c) => c.name, (
+            c,
+          ) {
+            final json = c.toJson();
+            final subs =
+                (json['subgroups'] as List<dynamic>? ?? const [])
+                    .map((e) => e.toString())
+                    .toSet()
+                    .toList()
+                  ..sort();
+            json['subgroups'] = subs;
+            return json;
+          }, _union)
         : local.categories;
     final events = config.syncStats
         ? (combine(

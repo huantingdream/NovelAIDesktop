@@ -524,7 +524,16 @@ class _GalleryPageState extends State<GalleryPage> {
               FilledButton(
                 onPressed: c.isConnectingDrive
                     ? null
-                    : () => unawaited(c.connectGoogleDrive()),
+                    : () async {
+                        try {
+                          await c.connectGoogleDrive();
+                        } catch (e) {
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(e.toString())));
+                        }
+                      },
                 child: Text(zh ? '立即升级授权并扫描云图' : 'Upgrade & Scan Drive'),
               ),
             ],

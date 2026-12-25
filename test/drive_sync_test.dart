@@ -265,4 +265,33 @@ void main() {
       expect(c.drive.conflictPolicy, DriveConflictPolicy.ask);
     },
   );
+  test('DriveSyncPlan ignores malformed payloads and subgroup ordering differences', () {
+    const catLocal = AppPersistedState(
+      drive: config,
+      categories: [
+        SnippetCategory(
+          name: 'Style',
+          target: SnippetTarget.positive,
+          subgroups: ['A', 'B'],
+        ),
+      ],
+    );
+    final reorderedPeer = jsonEncode({
+      'settings': {
+        'snippetCategories': [
+          {
+            'name': 'Style',
+            'target': 'positive',
+            'subgroups': ['B', 'A'],
+          },
+        ],
+      },
+    });
+    final plan = DriveSyncPlan(StorageService(), [
+      '{broken json',
+      reorderedPeer,
+    ]);
+    final resolution = plan.resolve(catLocal, DriveConflictPolicy.ask);
+    expect(resolution.conflicts, 0);
+  });
 }
