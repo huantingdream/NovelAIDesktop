@@ -5,7 +5,9 @@ import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'prompt_blocks_editor.dart';
 
 class CharacterPromptsPanel extends StatefulWidget {
   const CharacterPromptsPanel({super.key, required this.controller});
@@ -39,13 +41,16 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
           for (var i = 0; i < roles.length; i++) ...[
             _CharacterSlotCard(
               key: ValueKey('role-$i-${roles.length}'),
+              controller: c,
               index: i,
               role: roles[i],
               selected: i == _selectedRoleIndex,
               useCoords: config.useCoords,
               zh: zh,
               onSelect: () => setState(() => _selectedRoleIndex = i),
-              onChanged: (updated) => c.updateCharacter(i, updated),
+              onChangedRaw: (updated) =>
+                  c.updateCharacter(i, updated, syncBlocksFromRaw: true),
+              onChangedNegative: (updated) => c.updateCharacter(i, updated),
               onDelete: () => c.removeCharacter(i),
               onDropSnippets: (bundle) {
                 final mapped = bundle.items.map((s) {
@@ -73,7 +78,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                 );
               },
             ),
-            if (i < roles.length - 1) const SizedBox(height: 7),
+            if (i < roles.length - 1) const SizedBox(height: 8),
           ],
         ],
       );
@@ -165,8 +170,8 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
             ),
             child: Text(
               zh
-                  ? '暂无独立角色。点击右上角「添加角色」后，可在 2D 比例画布上直接拖动各角色站位，并支持把左侧词块直接拖到指定角色框内。'
-                  : 'No characters yet. Add characters to drag them on a live 2D stage or drop snippets straight into each role.',
+                  ? '暂无独立角色。直接点击或拖入左侧「人物」词块会自动创建角色积木块，也可点右上角「添加角色」配合 2D 画布自由拖拽站位。'
+                  : 'No characters yet. Click/drag character snippets from the left library to create character prompt blocks automatically, or click Add Role.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
           )
@@ -203,24 +208,28 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
 class _CharacterSlotCard extends StatefulWidget {
   const _CharacterSlotCard({
     super.key,
+    required this.controller,
     required this.index,
     required this.role,
     required this.selected,
     required this.useCoords,
     required this.zh,
     required this.onSelect,
-    required this.onChanged,
+    required this.onChangedRaw,
+    required this.onChangedNegative,
     required this.onDelete,
     required this.onDropSnippets,
   });
 
+  final AppController controller;
   final int index;
   final CharacterPrompt role;
   final bool selected;
   final bool useCoords;
   final bool zh;
   final VoidCallback onSelect;
-  final ValueChanged<CharacterPrompt> onChanged;
+  final ValueChanged<CharacterPrompt> onChangedRaw;
+  final ValueChanged<CharacterPrompt> onChangedNegative;
   final VoidCallback onDelete;
   final ValueChanged<DraggedSnippetBundle> onDropSnippets;
 
@@ -259,10 +268,12 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
 
   @override
   Widget build(BuildContext context) {
+    final c = widget.controller;
     final palette = StudioPalette.of(context);
     final zh = widget.zh;
     final accent = CharacterStage2D
         .tokenColors[widget.index % CharacterStage2D.tokenColors.length];
+    final roleBlocks = c.characterPromptBlocks(widget.index);
 
     return DragTarget<DraggedSnippetBundle>(
       onAcceptWithDetails: (d) => widget.onDropSnippets(d.data),
@@ -271,8 +282,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
 
         return GestureDetector(
           onTap: widget.onSelect,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+          child: Container(
             padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
             decoration: BoxDecoration(
               color: hoveringDrop ? palette.accentSoft : palette.elevatedBg,
@@ -331,7 +341,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                     if (hoveringDrop) ...[
                       const SizedBox(width: 7),
                       Text(
-                        zh ? '松手放入此角色' : 'Drop here',
+                        zh ? '松手放入此角色' : 'Drop into role',
                         style: TextStyle(
                           fontSize: 10.5,
                           color: accent,
@@ -349,25 +359,55 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _posCtrl,
-                  minLines: 2,
-                  maxLines: 3,
-                  style: StudioFonts.monoStyle(
-                    size: 11.5,
-                    color: Theme.of(context).colorScheme.onSurface,
+                const SizedBox(height: 7),
+                if (c.useBlocksMode)
+                  PromptBlocksList(
+                    blocks: roleBlocks,
+                    zh: zh,
+                    compact: true,
+                    emptyHint: zh ? '暂无角色积木块 — 点左侧「人物」词块或拖入此卡片' : 'No character blocks yet — click/drag character snippets here',
+                    onAdd: () => c.addCharacterPromptBlock(
+                      widget.index,
+                      title: zh ? '角色词块' : 'Role Block',
+                    ),
+                    onUpdate: (id, updated) =>
+                        c.updateCharacterPromptBlock(widget.index, id, updated),
+                    onDelete: (id) =>
+                        c.removeCharacterPromptBlock(widget.index, id),
+                    onReorder: (oldIdx, newIdx) =>
+                        c.reorderCharacterPromptBlock(
+                          widget.index,
+                          oldIdx,
+                          newIdx,
+                        ),
+                  )
+                else ...[
+                  TextField(
+                    controller: _posCtrl,
+                    minLines: 2,
+                    maxLines: 4,
+                    style: StudioFonts.monoStyle(
+                      size: 11.5,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: zh ? '角色正向提示词' : 'Character Prompt',
+                      hintText: zh
+                          ? '外貌、服装与动作，或从左侧拖入词块...'
+                          : 'Appearance, outfit, pose, or drop snippet here...',
+                    ),
+                    onChanged: (v) =>
+                        widget.onChangedRaw(widget.role.copyWith(prompt: v)),
                   ),
-                  decoration: InputDecoration(
-                    labelText: zh ? '角色正向提示词' : 'Character Prompt',
-                    hintText: zh
-                        ? '外貌、服装与动作，或从左侧拖入词块...'
-                        : 'Appearance, outfit, pose, or drop snippet here...',
+                  const SizedBox(height: 6),
+                  PromptSyntaxBar(
+                    controller: _posCtrl,
+                    zh: zh,
+                    onChanged: (v) =>
+                        widget.onChangedRaw(widget.role.copyWith(prompt: v)),
                   ),
-                  onChanged: (v) =>
-                      widget.onChanged(widget.role.copyWith(prompt: v)),
-                ),
-                const SizedBox(height: 6),
+                ],
+                const SizedBox(height: 7),
                 TextField(
                   controller: _negCtrl,
                   minLines: 1,
@@ -379,8 +419,9 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                   decoration: InputDecoration(
                     labelText: zh ? '角色专属负面词（可选）' : 'Character Negative',
                   ),
-                  onChanged: (v) =>
-                      widget.onChanged(widget.role.copyWith(negative: v)),
+                  onChanged: (v) => widget.onChangedNegative(
+                    widget.role.copyWith(negative: v),
+                  ),
                 ),
               ],
             ),

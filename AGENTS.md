@@ -65,9 +65,10 @@
 
 ---
 
-## 4. CI 双端发版检查
+## 4. CI 双端自动构建与 GitHub Release 发版
 
-每次推送 `main` 分支后，通过 `gh run list` / `gh run watch` 确认 `.github/workflows/ci.yml` 全部 3 个 Job 均为绿色：
+每次推送 `main` 分支或推送 `v*` 标签后，通过 `gh run list` / `gh run watch` 确认 `.github/workflows/ci.yml` 全部 4 个 Job 均为绿色：
 1. `Format, Analyze & Test`（Ubuntu）
-2. `Build (macos-latest)` → 产物 `NovelAI-Desktop-macOS.zip`
-3. `Build (windows-latest)` → 产物 `NovelAI-Desktop-Windows.zip`
+2. `Build (macos-latest)` → 产物 `NovelAI-Desktop-macOS.dmg` & `NovelAI-Desktop-macOS.zip`
+3. `Build (windows-latest)` → 产物 `NovelAI-Desktop-Windows-Setup.exe`（Inno Setup 6，`windows/packaging/installer.iss`）& `NovelAI-Desktop-Windows-Portable.zip`
+4. `Publish GitHub Release` → 推送 `main` 自动刷新 `latest` 预发布版本，推送 `v*` 标签自动发布正式版本 Release，供 macOS / Windows 其他设备直接下载安装。

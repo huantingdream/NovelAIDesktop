@@ -773,7 +773,7 @@ class _StudioPageState extends State<StudioPage> {
                   onDropSnippet: _acceptSmartDrop,
                 ),
                 const Spacer(),
-                if (_promptDockTab == 0) ...[
+                if (_promptDockTab == 0 || _promptDockTab == 2) ...[
                   StudioSegment<bool>(
                     compact: true,
                     items: [

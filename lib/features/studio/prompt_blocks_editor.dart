@@ -6,10 +6,52 @@ import '../../core/models/prompt_models.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
 
+/// Base Positive Prompt Blocks Editor wired directly to [AppController].
 class PromptBlocksEditor extends StatelessWidget {
   const PromptBlocksEditor({super.key, required this.controller});
 
   final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = controller.strings.zh;
+    return PromptBlocksList(
+      blocks: controller.promptBlocks,
+      zh: zh,
+      emptyHint: zh
+          ? '暂无积木块 — 直接点击或拖入左侧词块，或点右侧新建'
+          : 'No blocks yet — click/drag snippets from the left library',
+      onAdd: () => controller.addPromptBlock(title: zh ? '新词块' : 'New Block'),
+      onUpdate: controller.updatePromptBlock,
+      onDelete: controller.removePromptBlock,
+      onReorder: controller.reorderPromptBlock,
+    );
+  }
+}
+
+/// Reusable colored, drag-reorderable, weighted & muteable Prompt Blocks list
+/// shared by BOTH Base Positive Prompt and every Character Prompt slot.
+class PromptBlocksList extends StatelessWidget {
+  const PromptBlocksList({
+    super.key,
+    required this.blocks,
+    required this.zh,
+    required this.emptyHint,
+    required this.onAdd,
+    required this.onUpdate,
+    required this.onDelete,
+    required this.onReorder,
+    this.compact = false,
+  });
+
+  final List<PromptBlock> blocks;
+  final bool zh;
+  final String emptyHint;
+  final VoidCallback onAdd;
+  final void Function(String id, PromptBlock updated) onUpdate;
+  final void Function(String id) onDelete;
+  final void Function(int oldIndex, int newIndex) onReorder;
+  final bool compact;
 
   static const List<Color> _accentPalette = [
     Color(0xFF7C8CFF),
@@ -22,8 +64,6 @@ class PromptBlocksEditor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final zh = controller.strings.zh;
-    final blocks = controller.promptBlocks;
     final palette = StudioPalette.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     final compiled = PromptTools.compileBlocks(blocks);
@@ -34,32 +74,33 @@ class PromptBlocksEditor extends StatelessWidget {
       children: [
         if (blocks.isEmpty)
           Container(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
+            padding: EdgeInsets.symmetric(
+              vertical: compact ? 10 : 14,
+              horizontal: compact ? 10 : 14,
+            ),
             decoration: BoxDecoration(
               color: palette.inputBg,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(color: palette.hairline),
             ),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
-                    zh ? '暂无积木块 — 直接点击或拖入左侧词块，或点右侧新建' : 'No blocks yet — click/drag snippets from the left library',
+                    emptyHint,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: () => controller.addPromptBlock(
-                    title: zh ? '新词块' : 'New Block',
-                  ),
-                  icon: const Icon(Icons.add_rounded, size: 14),
+                  onPressed: onAdd,
+                  icon: const Icon(Icons.add_rounded, size: 13.5),
                   label: Text(zh ? '新建积木块' : 'Add Block'),
                 ),
               ],
             ),
           )
-        else
+        else ...[
           ReorderableListView.builder(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
@@ -68,81 +109,83 @@ class PromptBlocksEditor extends StatelessWidget {
               return Material(
                 color: Colors.transparent,
                 elevation: 8,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(9),
                 child: child,
               );
             },
             itemCount: blocks.length,
-            onReorderItem: controller.reorderPromptBlock,
+            onReorderItem: onReorder,
             itemBuilder: (context, i) {
               final block = blocks[i];
               return Padding(
                 key: ValueKey(block.id),
-                padding: const EdgeInsets.only(bottom: 7),
+                padding: EdgeInsets.only(bottom: compact ? 5 : 6),
                 child: _PromptBlockCard(
                   index: i,
                   block: block,
                   accent:
                       _accentPalette[block.colorIndex % _accentPalette.length],
                   zh: zh,
-                  onChanged: (updated) =>
-                      controller.updatePromptBlock(block.id, updated),
-                  onDelete: () => controller.removePromptBlock(block.id),
+                  compact: compact,
+                  onChanged: (updated) => onUpdate(block.id, updated),
+                  onDelete: () => onDelete(block.id),
                 ),
               );
             },
           ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            OutlinedButton.icon(
-              onPressed: () => controller.addPromptBlock(
-                title: zh ? '自定义块' : 'Custom Block',
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 7,
+            runSpacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                onPressed: onAdd,
+                icon: const Icon(Icons.add_rounded, size: 14),
+                label: Text(zh ? '添加积木块' : 'Add Block'),
               ),
-              icon: const Icon(Icons.add_rounded, size: 15),
-              label: Text(zh ? '添加积木块' : 'Add Block'),
-            ),
-            TextButton.icon(
-              onPressed: compiled.isEmpty
-                  ? null
-                  : () {
-                      Clipboard.setData(ClipboardData(text: compiled));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            zh ? '已复制拼接后的纯英文提示词' : 'Copied compiled prompt',
+              TextButton.icon(
+                onPressed: compiled.isEmpty
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: compiled));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              zh ? '已复制拼接后的纯英文提示词' : 'Copied compiled prompt',
+                            ),
                           ),
-                        ),
-                      );
-                    },
-              icon: const Icon(Icons.copy_all_rounded, size: 15),
-              label: Text(zh ? '复制全部' : 'Copy All'),
-            ),
-            Text(
-              zh
-                  ? '${lint.tags} 词 · 拖左侧手柄排序 · 标题不发给 AI'
-                  : '${lint.tags} tags · Drag grip to reorder',
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(color: palette.mutedText),
-            ),
-            for (final w in lint.warnings)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  w,
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: colorScheme.onErrorContainer),
-                ),
+                        );
+                      },
+                icon: const Icon(Icons.copy_all_rounded, size: 14),
+                label: Text(zh ? '复制' : 'Copy'),
               ),
-          ],
-        ),
+              Text(
+                zh
+                    ? '${lint.tags} 词 · 拖手柄排序 · 标题不发给 AI'
+                    : '${lint.tags} tags · Drag grip to reorder',
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: palette.mutedText),
+              ),
+              for (final w in lint.warnings)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    w,
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: colorScheme.onErrorContainer),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -154,6 +197,7 @@ class _PromptBlockCard extends StatefulWidget {
     required this.block,
     required this.accent,
     required this.zh,
+    required this.compact,
     required this.onChanged,
     required this.onDelete,
   });
@@ -162,6 +206,7 @@ class _PromptBlockCard extends StatefulWidget {
   final PromptBlock block;
   final Color accent;
   final bool zh;
+  final bool compact;
   final ValueChanged<PromptBlock> onChanged;
   final VoidCallback onDelete;
 
@@ -213,13 +258,12 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 140),
+      child: Opacity(
         opacity: b.muted ? 0.48 : 1.0,
         child: Container(
           decoration: BoxDecoration(
-            color: palette.elevatedBg,
-            borderRadius: BorderRadius.circular(10),
+            color: widget.compact ? palette.inputBg : palette.elevatedBg,
+            borderRadius: BorderRadius.circular(8),
             border: Border.all(
               color: _hovered
                   ? widget.accent.withValues(alpha: 0.55)
@@ -241,7 +285,12 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(6, 5, 6, 2),
+                        padding: EdgeInsets.fromLTRB(
+                          5,
+                          widget.compact ? 3 : 4,
+                          5,
+                          1,
+                        ),
                         child: Row(
                           children: [
                             ReorderableDragStartListener(
@@ -249,10 +298,10 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                               child: MouseRegion(
                                 cursor: SystemMouseCursors.grab,
                                 child: Padding(
-                                  padding: const EdgeInsets.all(4),
+                                  padding: const EdgeInsets.all(3),
                                   child: Icon(
                                     Icons.drag_indicator_rounded,
-                                    size: 15,
+                                    size: 14,
                                     color: palette.mutedText,
                                   ),
                                 ),
@@ -272,6 +321,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 ),
                                 style: Theme.of(context).textTheme.labelMedium
                                     ?.copyWith(
+                                      fontSize: widget.compact ? 11 : 11.5,
                                       fontWeight: FontWeight.w600,
                                       color: widget.accent,
                                     ),
@@ -285,19 +335,19 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 4,
-                                vertical: 2,
+                                vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
                                 color: hasCustomWeight
                                     ? palette.accentSoft
-                                    : palette.inputBg,
-                                borderRadius: BorderRadius.circular(6),
+                                    : palette.panelBg,
+                                borderRadius: BorderRadius.circular(5),
                                 border: Border.all(color: palette.hairline),
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  InkWell(
+                                  GestureDetector(
                                     onTap: () => widget.onChanged(
                                       b.copyWith(
                                         weight: PromptTools.clampWeight(
@@ -309,14 +359,14 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                       padding: EdgeInsets.symmetric(
                                         horizontal: 2,
                                       ),
-                                      child: Icon(Icons.remove, size: 12),
+                                      child: Icon(Icons.remove, size: 11.5),
                                     ),
                                   ),
                                   Text(
                                     '×${PromptTools.formatWeight(b.weight)}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: hasCustomWeight
+                                    style: StudioFonts.monoStyle(
+                                      size: 10.5,
+                                      weight: hasCustomWeight
                                           ? FontWeight.w700
                                           : FontWeight.w500,
                                       color: hasCustomWeight
@@ -324,7 +374,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                           : palette.mutedText,
                                     ),
                                   ),
-                                  InkWell(
+                                  GestureDetector(
                                     onTap: () => widget.onChanged(
                                       b.copyWith(
                                         weight: PromptTools.clampWeight(
@@ -336,22 +386,21 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                       padding: EdgeInsets.symmetric(
                                         horizontal: 2,
                                       ),
-                                      child: Icon(Icons.add, size: 12),
+                                      child: Icon(Icons.add, size: 11.5),
                                     ),
                                   ),
                                 ],
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            AnimatedOpacity(
-                              duration: const Duration(milliseconds: 120),
+                            const SizedBox(width: 3),
+                            Opacity(
                               opacity: _hovered || b.muted ? 1.0 : 0.45,
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    iconSize: 15,
+                                    iconSize: 14,
                                     tooltip: b.muted
                                         ? (zh ? '启用' : 'Unmute')
                                         : (zh ? '静音' : 'Mute'),
@@ -366,7 +415,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    iconSize: 14,
+                                    iconSize: 13.5,
                                     tooltip: zh ? '复制' : 'Copy',
                                     onPressed: () {
                                       Clipboard.setData(
@@ -384,7 +433,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    iconSize: 15,
+                                    iconSize: 14,
                                     tooltip: zh ? '删除' : 'Delete',
                                     onPressed: widget.onDelete,
                                     icon: const Icon(Icons.close_rounded),
@@ -396,11 +445,16 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                         ),
                       ),
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 1, 10, 7),
+                        padding: EdgeInsets.fromLTRB(
+                          9,
+                          1,
+                          9,
+                          widget.compact ? 5.5 : 7,
+                        ),
                         child: TextField(
                           controller: _contentCtrl,
                           minLines: 1,
-                          maxLines: 4,
+                          maxLines: widget.compact ? 3 : 4,
                           decoration: InputDecoration(
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
@@ -413,9 +467,9 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 : 'Enter English tags or prompt...',
                           ),
                           style: StudioFonts.monoStyle(
-                            size: 12,
+                            size: widget.compact ? 11.5 : 12,
                             color: Theme.of(context).colorScheme.onSurface,
-                            height: 1.45,
+                            height: 1.42,
                           ),
                           onChanged: (v) {
                             var updated = b.copyWith(content: v);

@@ -29,11 +29,13 @@ class StudioSnapshot {
   const StudioSnapshot({
     required this.config,
     required this.blocks,
+    this.characterBlocks = const [],
     required this.label,
   });
 
   final GenerationConfig config;
   final List<PromptBlock> blocks;
+  final List<List<PromptBlock>> characterBlocks;
   final String label;
 }
 
@@ -101,6 +103,7 @@ class AppController extends ChangeNotifier {
       colorIndex: 2,
     ),
   ];
+  List<List<PromptBlock>> _characterPromptBlocks = [];
   StudioSnapshot? _undoSnapshot;
   String _activePresetName = '';
   bool _isGenerating = false;
@@ -158,6 +161,13 @@ class AppController extends ChangeNotifier {
   GenerationConfig get config => _config;
   bool get useBlocksMode => _useBlocksMode;
   List<PromptBlock> get promptBlocks => List.unmodifiable(_promptBlocks);
+  List<PromptBlock> characterPromptBlocks(int index) {
+    if (index < 0 || index >= _characterPromptBlocks.length) {
+      return const [];
+    }
+    return List.unmodifiable(_characterPromptBlocks[index]);
+  }
+
   bool get canUndoStudio => _undoSnapshot != null;
   String? get undoLabel => _undoSnapshot?.label;
   String get activePresetName => _activePresetName;
@@ -464,6 +474,9 @@ class AppController extends ChangeNotifier {
     _undoSnapshot = StudioSnapshot(
       config: _config,
       blocks: List<PromptBlock>.from(_promptBlocks),
+      characterBlocks: _characterPromptBlocks
+          .map((list) => List<PromptBlock>.from(list))
+          .toList(),
       label: label,
     );
   }
@@ -473,6 +486,10 @@ class AppController extends ChangeNotifier {
     if (snap == null) return;
     _config = snap.config;
     _promptBlocks = List<PromptBlock>.from(snap.blocks);
+    _characterPromptBlocks = snap.characterBlocks
+        .map((list) => List<PromptBlock>.from(list))
+        .toList();
+    _ensureCharacterBlocksAligned();
     _undoSnapshot = null;
     notifyListeners();
   }
@@ -489,13 +506,159 @@ class AppController extends ChangeNotifier {
     if (_useBlocksMode == useBlocks) return;
     if (useBlocks) {
       _syncRawToSingleBlockIfNeeded(_config.prompt);
+      _ensureCharacterBlocksAligned();
+      for (var i = 0; i < _config.characters.length; i++) {
+        _syncRawToSingleCharacterBlockIfNeeded(i, _config.characters[i].prompt);
+      }
     } else {
       final compiled = PromptTools.compileBlocks(_promptBlocks);
       if (compiled.isNotEmpty) {
         _config = _config.copyWith(prompt: compiled);
       }
+      _ensureCharacterBlocksAligned();
+      final nextRoles = List<CharacterPrompt>.from(_config.characters);
+      for (var i = 0; i < nextRoles.length; i++) {
+        final cCompiled = PromptTools.compileBlocks(_characterPromptBlocks[i]);
+        if (cCompiled.isNotEmpty) {
+          nextRoles[i] = nextRoles[i].copyWith(prompt: cCompiled);
+        }
+      }
+      _config = _config.copyWith(characters: nextRoles);
     }
     _useBlocksMode = useBlocks;
+    notifyListeners();
+  }
+
+  void _ensureCharacterBlocksAligned() {
+    final targetLen = _config.characters.length;
+    while (_characterPromptBlocks.length < targetLen) {
+      final idx = _characterPromptBlocks.length;
+      final raw = PromptTools.normalizePromptLines(
+        _config.characters[idx].prompt,
+      );
+      _characterPromptBlocks.add(
+        raw.isEmpty
+            ? []
+            : [
+                PromptBlock(
+                  id: _uuid.v4(),
+                  title: '角色描述',
+                  content: raw,
+                  colorIndex: idx % 6,
+                ),
+              ],
+      );
+    }
+    if (_characterPromptBlocks.length > targetLen) {
+      _characterPromptBlocks = _characterPromptBlocks.sublist(0, targetLen);
+    }
+  }
+
+  void _rebuildCharacterBlocksFromConfig() {
+    _characterPromptBlocks = _config.characters.asMap().entries.map((e) {
+      final raw = PromptTools.normalizePromptLines(e.value.prompt);
+      if (raw.isEmpty) return <PromptBlock>[];
+      return [
+        PromptBlock(
+          id: _uuid.v4(),
+          title: e.value.name.trim().isNotEmpty ? e.value.name.trim() : '角色描述',
+          content: raw,
+          colorIndex: e.key % 6,
+        ),
+      ];
+    }).toList();
+  }
+
+  void _syncRawToSingleCharacterBlockIfNeeded(int index, String rawPrompt) {
+    _ensureCharacterBlocksAligned();
+    if (index < 0 || index >= _characterPromptBlocks.length) return;
+    final compiled = PromptTools.compileBlocks(_characterPromptBlocks[index]);
+    if (PromptTools.normalizePromptLines(compiled) ==
+        PromptTools.normalizePromptLines(rawPrompt)) {
+      return;
+    }
+    final clean = PromptTools.normalizePromptLines(rawPrompt);
+    _characterPromptBlocks[index] = clean.isEmpty
+        ? []
+        : [
+            PromptBlock(
+              id: _uuid.v4(),
+              title: '自定义',
+              content: clean,
+              colorIndex: index % 6,
+            ),
+          ];
+  }
+
+  void _syncCharacterBlocksToConfig(int index) {
+    _ensureCharacterBlocksAligned();
+    if (index < 0 || index >= _config.characters.length) return;
+    final list = List<CharacterPrompt>.from(_config.characters);
+    list[index] = list[index].copyWith(
+      prompt: PromptTools.compileBlocks(_characterPromptBlocks[index]),
+    );
+    _config = _config.copyWith(characters: list);
+  }
+
+  void addCharacterPromptBlock(
+    int charIndex, {
+    String title = '新词块',
+    String content = '',
+    double weight = 1.0,
+    String? sourceSnippetId,
+  }) {
+    _ensureCharacterBlocksAligned();
+    if (charIndex < 0 || charIndex >= _characterPromptBlocks.length) return;
+    final current = _characterPromptBlocks[charIndex];
+    _characterPromptBlocks[charIndex] = [
+      ...current,
+      PromptBlock(
+        id: _uuid.v4(),
+        title: title,
+        content: content,
+        weight: weight,
+        colorIndex: (charIndex + current.length) % 6,
+        sourceSnippetId: sourceSnippetId,
+      ),
+    ];
+    _syncCharacterBlocksToConfig(charIndex);
+    notifyListeners();
+  }
+
+  void updateCharacterPromptBlock(
+    int charIndex,
+    String blockId,
+    PromptBlock updated,
+  ) {
+    _ensureCharacterBlocksAligned();
+    if (charIndex < 0 || charIndex >= _characterPromptBlocks.length) return;
+    _characterPromptBlocks[charIndex] = _characterPromptBlocks[charIndex]
+        .map((b) => b.id == blockId ? updated : b)
+        .toList();
+    _syncCharacterBlocksToConfig(charIndex);
+    notifyListeners();
+  }
+
+  void removeCharacterPromptBlock(int charIndex, String blockId) {
+    _ensureCharacterBlocksAligned();
+    if (charIndex < 0 || charIndex >= _characterPromptBlocks.length) return;
+    _characterPromptBlocks[charIndex] = _characterPromptBlocks[charIndex]
+        .where((b) => b.id != blockId)
+        .toList();
+    _syncCharacterBlocksToConfig(charIndex);
+    notifyListeners();
+  }
+
+  void reorderCharacterPromptBlock(int charIndex, int oldIndex, int newIndex) {
+    _ensureCharacterBlocksAligned();
+    if (charIndex < 0 || charIndex >= _characterPromptBlocks.length) return;
+    final list = List<PromptBlock>.from(_characterPromptBlocks[charIndex]);
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (newIndex < 0 || newIndex >= list.length) return;
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex, item);
+    _characterPromptBlocks[charIndex] = list;
+    _syncCharacterBlocksToConfig(charIndex);
     notifyListeners();
   }
 
@@ -574,14 +737,22 @@ class AppController extends ChangeNotifier {
         CharacterPrompt(name: '角色 #$idx'),
       ],
     );
+    _characterPromptBlocks = [..._characterPromptBlocks, []];
     notifyListeners();
   }
 
-  void updateCharacter(int index, CharacterPrompt updated) {
+  void updateCharacter(
+    int index,
+    CharacterPrompt updated, {
+    bool syncBlocksFromRaw = false,
+  }) {
     if (index < 0 || index >= _config.characters.length) return;
     final list = List<CharacterPrompt>.from(_config.characters);
     list[index] = updated;
     _config = _config.copyWith(characters: list);
+    if (syncBlocksFromRaw) {
+      _syncRawToSingleCharacterBlockIfNeeded(index, updated.prompt);
+    }
     notifyListeners();
   }
 
@@ -590,6 +761,12 @@ class AppController extends ChangeNotifier {
     final list = List<CharacterPrompt>.from(_config.characters)
       ..removeAt(index);
     _config = _config.copyWith(characters: list);
+    if (index < _characterPromptBlocks.length) {
+      _characterPromptBlocks = List<List<PromptBlock>>.from(
+        _characterPromptBlocks,
+      )..removeAt(index);
+    }
+    _ensureCharacterBlocksAligned();
     notifyListeners();
   }
 
@@ -855,9 +1032,15 @@ class AppController extends ChangeNotifier {
     var resolvedCharIdx = targetCharacterIndex;
     if (charItems.isNotEmpty || charNegItems.isNotEmpty) {
       final roles = List<CharacterPrompt>.from(_config.characters);
+      _ensureCharacterBlocksAligned();
+      final blockLists = _characterPromptBlocks
+          .map((l) => List<PromptBlock>.from(l))
+          .toList();
+
       if (createNewCharacter || roles.isEmpty) {
         if (roles.length < 6) {
           roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
+          blockLists.add([]);
           resolvedCharIdx = roles.length - 1;
         } else {
           resolvedCharIdx = roles.length - 1;
@@ -865,33 +1048,47 @@ class AppController extends ChangeNotifier {
       } else {
         while (roles.length <= resolvedCharIdx && roles.length < 6) {
           roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
+          blockLists.add([]);
         }
         resolvedCharIdx = resolvedCharIdx.clamp(0, roles.length - 1);
       }
 
-      final composed = SnippetTreeHelper.compose(
-        selected: [...charItems, ...charNegItems],
-        weights: weights,
-      );
       var role = roles[resolvedCharIdx];
-      if (composed.character.isNotEmpty) {
+      if (charItems.isNotEmpty) {
+        final existingBlocks = blockLists[resolvedCharIdx];
+        final newCharBlocks = charItems.asMap().entries.map((e) {
+          final s = e.value;
+          return PromptBlock(
+            id: _uuid.v4(),
+            title: s.name,
+            content: s.content,
+            weight: weights[s.id] ?? 1.0,
+            colorIndex: (resolvedCharIdx + existingBlocks.length + e.key) % 6,
+            sourceSnippetId: s.id,
+          );
+        }).toList();
+        blockLists[resolvedCharIdx] = replace
+            ? newCharBlocks
+            : [...existingBlocks, ...newCharBlocks];
         role = role.copyWith(
-          prompt: replace
-              ? composed.character
-              : PromptTools.appendPrompt(role.prompt, composed.character),
+          prompt: PromptTools.compileBlocks(blockLists[resolvedCharIdx]),
         );
       }
-      if (composed.characterNegative.isNotEmpty) {
-        role = role.copyWith(
-          negative: replace
-              ? composed.characterNegative
-              : PromptTools.appendPrompt(
-                  role.negative,
-                  composed.characterNegative,
-                ),
-        );
+      if (charNegItems.isNotEmpty) {
+        final composedNeg = SnippetTreeHelper.compose(
+          selected: charNegItems,
+          weights: weights,
+        ).characterNegative;
+        if (composedNeg.isNotEmpty) {
+          role = role.copyWith(
+            negative: replace
+                ? composedNeg
+                : PromptTools.appendPrompt(role.negative, composedNeg),
+          );
+        }
       }
       roles[resolvedCharIdx] = role;
+      _characterPromptBlocks = blockLists;
       _config = _config.copyWith(characters: roles);
     }
 
@@ -1028,6 +1225,7 @@ class AppController extends ChangeNotifier {
         characters: List<CharacterPrompt>.from(preset.roles),
         useCoords: preset.useCoords,
       );
+      _rebuildCharacterBlocksFromConfig();
     }
     if (applyParams) {
       _config = _config.copyWith(
@@ -1102,6 +1300,7 @@ class AppController extends ChangeNotifier {
           characters: List<CharacterPrompt>.from(meta.characters),
           useCoords: meta.useCoords,
         );
+        _rebuildCharacterBlocksFromConfig();
       }
     }
     if (applyParams) {
@@ -1232,6 +1431,7 @@ class AppController extends ChangeNotifier {
             ? converted
             : [..._config.characters, ...converted].take(6).toList(),
       );
+      _rebuildCharacterBlocksFromConfig();
     }
     notifyListeners();
   }

@@ -51,6 +51,7 @@ void main() {
       expect(controller.config.prompt, contains('cel shading'));
 
       // Single-click character snippet respects SnippetTarget.character -> Characters
+      // and creates a dedicated titled Character PromptBlock!
       await tester.tap(find.text('银发女仆'));
       await tester.pumpAndSettle();
       expect(controller.config.characters, isNotEmpty);
@@ -58,6 +59,8 @@ void main() {
         controller.config.characters.first.prompt,
         contains('maid outfit'),
       );
+      expect(controller.characterPromptBlocks(0), hasLength(1));
+      expect(controller.characterPromptBlocks(0).first.title, '银发女仆');
 
       // Switch Left Library tabs inside Studio: AI -> Presets -> Snippets
       await tester.tap(find.text('AI 转换'));
