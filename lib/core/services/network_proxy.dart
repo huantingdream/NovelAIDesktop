@@ -187,7 +187,10 @@ abstract final class NetworkProxyManager {
     _refreshing = true;
     try {
       SystemProxySnapshot? nativeSnap;
-      if (Platform.isMacOS || Platform.isWindows) {
+      if (Platform.isMacOS ||
+          Platform.isWindows ||
+          Platform.isAndroid ||
+          Platform.isIOS) {
         try {
           final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
             'getSystemProxy',

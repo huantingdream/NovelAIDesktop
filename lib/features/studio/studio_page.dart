@@ -49,6 +49,7 @@ class _StudioPageState extends State<StudioPage> {
   double _paramsWidth = 264;
   double _promptDockHeight = 268;
   int _promptDockTab = 0; // 0: Positive, 1: Negative, 2: Multi-Character
+  int _mobileSubTab = 0; // 0: Studio Canvas & Prompt, 1: Library, 2: Params
   bool _compareMode = false;
 
   @override
@@ -289,18 +290,98 @@ class _StudioPageState extends State<StudioPage> {
           final isDesktopWide = totalW >= 920;
 
           if (!isDesktopWide) {
-            return SingleChildScrollView(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(height: 340, child: _buildCanvasStage(context)),
-                  const SizedBox(height: 12),
-                  SizedBox(height: 300, child: _buildPromptDock(context)),
-                  const SizedBox(height: 12),
-                  SizedBox(height: 520, child: _buildParamsInspector(context)),
-                ],
-              ),
+            final zh = c.strings.zh;
+            final palette = StudioPalette.of(context);
+            final cfg = c.config;
+            final isOpus =
+                c.subscription?.tier == SubscriptionTier.opus &&
+                (c.subscription?.active ?? false);
+            final billing = NovelAiImageService.estimateBilling(
+              cfg,
+              isOpus: isOpus,
+            );
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                  decoration: BoxDecoration(
+                    color: palette.panelBg,
+                    border: Border(bottom: BorderSide(color: palette.hairline)),
+                  ),
+                  child: StudioSegment<int>(
+                    compact: true,
+                    items: [
+                      (
+                        value: 0,
+                        icon: Icons.brush_outlined,
+                        label: zh ? '创作台' : 'Studio',
+                      ),
+                      (
+                        value: 1,
+                        icon: Icons.widgets_outlined,
+                        label: zh ? '词库 · 预设' : 'Library',
+                      ),
+                      (
+                        value: 2,
+                        icon: Icons.tune_rounded,
+                        label: zh ? '参数设置' : 'Params',
+                      ),
+                    ],
+                    selected: _mobileSubTab,
+                    onChanged: (v) => setState(() => _mobileSubTab = v),
+                  ),
+                ),
+                Expanded(
+                  child: switch (_mobileSubTab) {
+                    1 => StudioLibraryPanel(controller: c),
+                    2 => _buildParamsInspector(context),
+                    _ => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: ListView(
+                            padding: const EdgeInsets.all(10),
+                            children: [
+                              SizedBox(
+                                height: (totalH * 0.40).clamp(240.0, 380.0),
+                                child: _buildCanvasStage(context),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                height: 320,
+                                child: _buildPromptDock(context),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+                          decoration: BoxDecoration(
+                            color: palette.sidebarBg,
+                            border: Border(
+                              top: BorderSide(color: palette.hairline),
+                            ),
+                          ),
+                          child: StudioGenerateButton(
+                            label: c.isClientQueueBatchRunning
+                                ? (zh
+                                      ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
+                                      : 'Queue ${c.batchProgressCurrent}/${c.batchProgressTotal}...')
+                                : (c.isGenerating
+                                      ? (zh ? '正在生成...' : 'Generating...')
+                                      : (zh ? '立即生图' : 'Generate')),
+                            costBadge: billing.badge(zh),
+                            loading: c.isGenerating,
+                            onTap: _onGenerate,
+                          ),
+                        ),
+                      ],
+                    ),
+                  },
+                ),
+              ],
             );
           }
 
@@ -552,70 +633,78 @@ class _StudioPageState extends State<StudioPage> {
             child: Row(
               children: [
                 // Active model + resolution + auto-save pill
-                Container(
-                  height: 28,
-                  padding: const EdgeInsets.symmetric(horizontal: 9),
-                  decoration: BoxDecoration(
-                    color: palette.panelBg.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: palette.hairline),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        c.config.model.label.replaceFirst(
-                          'NovelAI Diffusion ',
-                          '',
-                        ),
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                        ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Container(
+                      height: 28,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      decoration: BoxDecoration(
+                        color: palette.panelBg.withValues(alpha: 0.92),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: palette.hairline),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Container(
-                          width: 1,
-                          height: 11,
-                          color: palette.hairline,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            c.config.model.label.replaceFirst(
+                              'NovelAI Diffusion ',
+                              '',
+                            ),
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Container(
+                              width: 1,
+                              height: 11,
+                              color: palette.hairline,
+                            ),
+                          ),
+                          Text(
+                            '${c.config.width}×${c.config.height}',
+                            style: StudioFonts.monoStyle(
+                              size: 10.5,
+                              color: palette.mutedText,
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Container(
+                              width: 1,
+                              height: 11,
+                              color: palette.hairline,
+                            ),
+                          ),
+                          Icon(
+                            c.archive.autoSave ||
+                                    (c.drive.isConnected &&
+                                        c.drive.uploadImages)
+                                ? Icons.cloud_done_outlined
+                                : Icons.pause_circle_outline_rounded,
+                            size: 12,
+                            color: c.archive.autoSave
+                                ? primary
+                                : palette.mutedText,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            saveBadgeText,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: palette.mutedText,
+                            ),
+                          ),
+                        ],
                       ),
-                      Text(
-                        '${c.config.width}×${c.config.height}',
-                        style: StudioFonts.monoStyle(
-                          size: 10.5,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        child: Container(
-                          width: 1,
-                          height: 11,
-                          color: palette.hairline,
-                        ),
-                      ),
-                      Icon(
-                        c.archive.autoSave ||
-                                (c.drive.isConnected && c.drive.uploadImages)
-                            ? Icons.cloud_done_outlined
-                            : Icons.pause_circle_outline_rounded,
-                        size: 12,
-                        color: c.archive.autoSave ? primary : palette.mutedText,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        saveBadgeText,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 6),
                 if (selected != null)
                   Container(
                     height: 28,
@@ -741,7 +830,7 @@ class _StudioPageState extends State<StudioPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Compact 36px Dock Header Bar
+          // Compact 36px Dock Header Bar (horizontally scrollable on narrow phones)
           Container(
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -749,110 +838,125 @@ class _StudioPageState extends State<StudioPage> {
               color: palette.sidebarBg,
               border: Border(bottom: BorderSide(color: palette.hairline)),
             ),
-            child: Row(
-              children: [
-                _DockTabButton(
-                  label: zh ? '正向提示词' : 'Positive',
-                  badge: '${posLint.tags}',
-                  selected: _promptDockTab == 0,
-                  onTap: () => setState(() => _promptDockTab = 0),
-                  onDropSnippet: _acceptSmartDrop,
-                ),
-                const SizedBox(width: 4),
-                _DockTabButton(
-                  label: zh ? '负面词' : 'Negative',
-                  dot: c.config.negativePrompt.trim().isNotEmpty,
-                  selected: _promptDockTab == 1,
-                  onTap: () => setState(() => _promptDockTab = 1),
-                  onDropSnippet: _acceptSmartDrop,
-                ),
-                const SizedBox(width: 4),
-                _DockTabButton(
-                  label: zh ? '多角色' : 'Characters',
-                  badge: roleCount > 0 ? '$roleCount' : null,
-                  selected: _promptDockTab == 2,
-                  onTap: () => setState(() => _promptDockTab = 2),
-                  onDropSnippet: _acceptSmartDrop,
-                ),
-                if (roleCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Builder(
-                    builder: (ctx) {
-                      final activeIdx = c.activeCharacterIndex;
-                      final activeRole = c.config.characters[activeIdx];
-                      final color =
-                          CharacterStage2D.tokenColors[activeIdx %
-                              CharacterStage2D.tokenColors.length];
-                      final label = activeRole.name.trim().isEmpty
-                          ? '#${activeIdx + 1}'
-                          : activeRole.name.trim();
-                      return MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () => setState(() => _promptDockTab = 2),
-                          child: Container(
-                            height: 22,
-                            padding: const EdgeInsets.symmetric(horizontal: 7),
-                            decoration: BoxDecoration(
-                              color: color.withValues(alpha: 0.16),
-                              borderRadius: BorderRadius.circular(11),
-                              border: Border.all(
-                                color: color.withValues(alpha: 0.55),
+            child: LayoutBuilder(
+              builder: (context, dockConstraints) {
+                final children = <Widget>[
+                  _DockTabButton(
+                    label: zh ? '正向提示词' : 'Positive',
+                    badge: '${posLint.tags}',
+                    selected: _promptDockTab == 0,
+                    onTap: () => setState(() => _promptDockTab = 0),
+                    onDropSnippet: _acceptSmartDrop,
+                  ),
+                  const SizedBox(width: 4),
+                  _DockTabButton(
+                    label: zh ? '负面词' : 'Negative',
+                    dot: c.config.negativePrompt.trim().isNotEmpty,
+                    selected: _promptDockTab == 1,
+                    onTap: () => setState(() => _promptDockTab = 1),
+                    onDropSnippet: _acceptSmartDrop,
+                  ),
+                  const SizedBox(width: 4),
+                  _DockTabButton(
+                    label: zh ? '多角色' : 'Characters',
+                    badge: roleCount > 0 ? '$roleCount' : null,
+                    selected: _promptDockTab == 2,
+                    onTap: () => setState(() => _promptDockTab = 2),
+                    onDropSnippet: _acceptSmartDrop,
+                  ),
+                  if (roleCount > 0) ...[
+                    const SizedBox(width: 6),
+                    Builder(
+                      builder: (ctx) {
+                        final activeIdx = c.activeCharacterIndex;
+                        final activeRole = c.config.characters[activeIdx];
+                        final color =
+                            CharacterStage2D.tokenColors[activeIdx %
+                                CharacterStage2D.tokenColors.length];
+                        final label = activeRole.name.trim().isEmpty
+                            ? '#${activeIdx + 1}'
+                            : activeRole.name.trim();
+                        return MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => setState(() => _promptDockTab = 2),
+                            child: Container(
+                              height: 22,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color: color.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(
+                                  color: color.withValues(alpha: 0.55),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    zh ? '目标: $label' : 'Target: $label',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: color,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    color: color,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  zh ? '目标: $label' : 'Target: $label',
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: color,
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
+                  ],
+                  if (dockConstraints.maxWidth >= 560)
+                    const Spacer()
+                  else
+                    const SizedBox(width: 8),
+                  if (_promptDockTab == 0 || _promptDockTab == 2) ...[
+                    StudioSegment<bool>(
+                      compact: true,
+                      items: [
+                        (value: true, label: zh ? '积木' : 'Blocks', icon: null),
+                        (value: false, label: zh ? '文本' : 'Raw', icon: null),
+                      ],
+                      selected: c.useBlocksMode,
+                      onChanged: c.setUseBlocksMode,
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  StudioTopPill(
+                    icon: Icons.image_search_outlined,
+                    label: zh ? '读图导参' : 'Import PNG',
+                    onTap: _importFromPng,
                   ),
-                ],
-                const Spacer(),
-                if (_promptDockTab == 0 || _promptDockTab == 2) ...[
-                  StudioSegment<bool>(
-                    compact: true,
-                    items: [
-                      (value: true, label: zh ? '积木' : 'Blocks', icon: null),
-                      (value: false, label: zh ? '文本' : 'Raw', icon: null),
-                    ],
-                    selected: c.useBlocksMode,
-                    onChanged: c.setUseBlocksMode,
+                  const SizedBox(width: 4),
+                  StudioTopPill(
+                    icon: Icons.bookmark_add_outlined,
+                    label: zh ? '存为预设' : 'Save Preset',
+                    onTap: _saveAsPresetDialog,
                   ),
-                  const SizedBox(width: 6),
-                ],
-                StudioTopPill(
-                  icon: Icons.image_search_outlined,
-                  label: zh ? '读图导参' : 'Import PNG',
-                  onTap: _importFromPng,
-                ),
-                const SizedBox(width: 4),
-                StudioTopPill(
-                  icon: Icons.bookmark_add_outlined,
-                  label: zh ? '存为预设' : 'Save Preset',
-                  onTap: _saveAsPresetDialog,
-                ),
-              ],
+                ];
+
+                if (dockConstraints.maxWidth >= 560) {
+                  return Row(children: children);
+                }
+                return SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: children),
+                );
+              },
             ),
           ),
 

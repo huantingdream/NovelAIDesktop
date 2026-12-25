@@ -81,14 +81,23 @@ class LibraryManagerPage extends StatelessWidget {
                 onChanged: controller.setManagerTabIndex,
               ),
               const SizedBox(width: 12),
-              Text(
-                zh ? '创作页左侧保留速插与拖拽，此页专注批量整理与深度编辑' : 'Full-screen authoring for categories, branches, batch actions & presets',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-              const Spacer(),
+              if (MediaQuery.sizeOf(context).width >= 820)
+                Expanded(
+                  child: Text(
+                    zh ? '创作页左侧保留速插与拖拽，此页专注批量整理与深度编辑' : 'Full-screen authoring for categories, branches, batch actions & presets',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                )
+              else
+                const Spacer(),
               StudioTopPill(
                 icon: Icons.arrow_back_rounded,
-                label: zh ? '返回创作台' : 'Back to Studio',
+                label: MediaQuery.sizeOf(context).width >= 600
+                    ? (zh ? '返回创作台' : 'Back to Studio')
+                    : null,
+                tooltip: zh ? '返回创作台' : 'Back to Studio',
                 onTap: () =>
                     controller.selectDestination(AppDestination.studio),
               ),
@@ -130,6 +139,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   _SnippetSortMode _sortMode = _SnippetSortMode.custom;
   bool _batchMode = false;
   bool _reorderCatsMode = false;
+  int _mobilePane = 1; // 0: Categories, 1: List, 2: Editor
   final Set<String> _batchSelectedIds = {};
   final Set<String> _expandedCats = {};
 
@@ -432,972 +442,971 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
               ? c.snippets.where((s) => s.id == _editingSnippetId).firstOrNull
               : (visibleRoots.isNotEmpty ? visibleRoots.first : null));
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // 1. Left Category & Subgroup Tree
-        SizedBox(
-          width: 224,
-          child: Material(
-            color: palette.sidebarBg,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    final categoriesPane = Material(
+      color: palette.sidebarBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 10, 8, 8),
+            child: Row(
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 10, 8, 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        zh ? '分类与子分组' : 'CATEGORIES',
-                        style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      const Spacer(),
-                      StudioTopPill(
-                        icon: Icons.swap_vert_rounded,
-                        tooltip: _reorderCatsMode
-                            ? (zh ? '完成分类排序' : 'Finish Sorting')
-                            : (zh ? '自定义分类排序' : 'Sort Categories'),
-                        active: _reorderCatsMode,
-                        onTap: () => setState(
-                          () => _reorderCatsMode = !_reorderCatsMode,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      StudioTopPill(
-                        icon: Icons.create_new_folder_outlined,
-                        tooltip: zh ? '新建分类' : 'New Category',
-                        accent: true,
-                        onTap: _showCreateCategoryDialog,
-                      ),
-                    ],
-                  ),
+                Text(
+                  zh ? '分类与子分组' : 'CATEGORIES',
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  child: Column(
-                    children: [
-                      _TreeNavTile(
-                        label: zh ? '全部主词块' : 'All Snippets',
-                        count: tree.roots.length,
-                        icon: Icons.layers_outlined,
-                        selected: _selectedCat.isEmpty && !_pinnedOnly,
-                        onTap: () => setState(() {
-                          _selectedCat = '';
-                          _selectedSub = '';
-                          _pinnedOnly = false;
-                        }),
-                      ),
-                      _TreeNavTile(
-                        label: zh ? '星标收藏' : 'Starred',
-                        count: tree.roots.where((r) => r.pinned).length,
-                        icon: Icons.star_outline_rounded,
-                        selected: _pinnedOnly,
-                        onTap: () => setState(() {
-                          _pinnedOnly = !_pinnedOnly;
-                        }),
-                      ),
-                    ],
-                  ),
+                const Spacer(),
+                StudioTopPill(
+                  icon: Icons.swap_vert_rounded,
+                  tooltip: _reorderCatsMode
+                      ? (zh ? '完成分类排序' : 'Finish Sorting')
+                      : (zh ? '自定义分类排序' : 'Sort Categories'),
+                  active: _reorderCatsMode,
+                  onTap: () =>
+                      setState(() => _reorderCatsMode = !_reorderCatsMode),
                 ),
-                const SizedBox(height: 6),
-                Container(height: 1, color: palette.hairline),
-                Expanded(
-                  child: _reorderCatsMode
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              color: palette.accentSoft,
-                              child: Text(
-                                zh
-                                    ? '拖拽手柄或点 ↑↓ 调整分类顺序'
-                                    : 'Drag or tap ↑↓ to sort categories',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: primary,
-                                ),
-                              ),
-                            ),
-                            Expanded(
-                              child: ReorderableListView.builder(
-                                padding: const EdgeInsets.all(8),
-                                buildDefaultDragHandles: false,
-                                itemCount: cats.length,
-                                proxyDecorator: (child, index, animation) =>
-                                    Material(
-                                      color: Colors.transparent,
-                                      elevation: 6,
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: child,
-                                    ),
-                                onReorderItem: c.reorderCategories,
-                                itemBuilder: (_, idx) {
-                                  final cat = cats[idx];
-                                  final meta = _targetVisual(cat.target, zh);
-                                  return Container(
-                                    key: ValueKey('tree-cat-sort-${cat.name}'),
-                                    margin: const EdgeInsets.only(bottom: 5),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                      vertical: 6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: palette.panelBg,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: palette.hairline,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        ReorderableDragStartListener(
-                                          index: idx,
-                                          child: MouseRegion(
-                                            cursor: SystemMouseCursors.grab,
-                                            child: Padding(
-                                              padding: const EdgeInsets.only(
-                                                right: 5,
-                                              ),
-                                              child: Icon(
-                                                Icons.drag_indicator_rounded,
-                                                size: 15,
-                                                color: palette.mutedText,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        Container(
-                                          width: 7,
-                                          height: 7,
-                                          decoration: BoxDecoration(
-                                            color: meta.color,
-                                            shape: BoxShape.circle,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            cat.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.arrow_upward_rounded,
-                                            size: 13,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                            minWidth: 22,
-                                            minHeight: 22,
-                                          ),
-                                          onPressed: idx == 0
-                                              ? null
-                                              : () => c.reorderCategories(
-                                                  idx,
-                                                  idx - 1,
-                                                ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.arrow_downward_rounded,
-                                            size: 13,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                          constraints: const BoxConstraints(
-                                            minWidth: 22,
-                                            minHeight: 22,
-                                          ),
-                                          onPressed: idx == cats.length - 1
-                                              ? null
-                                              : () => c.reorderCategories(
-                                                  idx,
-                                                  idx + 1,
-                                                ),
-                                        ),
-                                      ],
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ],
-                        )
-                      : ListView(
-                          padding: const EdgeInsets.all(8),
-                          children: [
-                            for (final cat in cats) ...[
-                              Builder(
-                                builder: (_) {
-                                  final subs =
-                                      SnippetTreeHelper.subgroupsForCategory(
-                                        cat.name,
-                                        c.snippets,
-                                        cats,
-                                      );
-                                  final expanded =
-                                      _expandedCats.contains(cat.name) ||
-                                      _selectedCat == cat.name;
-                                  final meta = _targetVisual(cat.target, zh);
-                                  return Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      _TreeNavTile(
-                                        label: cat.name,
-                                        count: catCounts[cat.name] ?? 0,
-                                        dotColor: meta.color,
-                                        selected:
-                                            _selectedCat == cat.name &&
-                                            _selectedSub.isEmpty,
-                                        trailing: PopupMenuButton<String>(
-                                          padding: EdgeInsets.zero,
-                                          iconSize: 14,
-                                          icon: Icon(
-                                            Icons.more_horiz_rounded,
-                                            size: 14,
-                                            color: palette.mutedText,
-                                          ),
-                                          onSelected: (v) {
-                                            if (v == 'sub') {
-                                              _showAddSubgroupDialog(cat.name);
-                                            } else if (v == 'rename') {
-                                              _showRenameCategoryDialog(
-                                                cat.name,
-                                              );
-                                            } else if (v == 'delete') {
-                                              c.deleteCategory(cat.name);
-                                              if (_selectedCat == cat.name) {
-                                                setState(() {
-                                                  _selectedCat = '';
-                                                  _selectedSub = '';
-                                                });
-                                              }
-                                            }
-                                          },
-                                          itemBuilder: (_) => [
-                                            PopupMenuItem(
-                                              value: 'sub',
-                                              child: Text(
-                                                zh ? '新增子分组' : 'Add Subgroup',
-                                              ),
-                                            ),
-                                            PopupMenuItem(
-                                              value: 'rename',
-                                              child: Text(
-                                                zh ? '重命名分类' : 'Rename',
-                                              ),
-                                            ),
-                                            const PopupMenuDivider(),
-                                            PopupMenuItem(
-                                              value: 'delete',
-                                              child: Text(
-                                                zh ? '删除分类' : 'Delete',
-                                                style: TextStyle(
-                                                  color: Theme.of(context)
-                                                      .colorScheme
-                                                      .error,
-                                                ),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        onTap: () => setState(() {
-                                          _selectedCat = cat.name;
-                                          _selectedSub = '';
-                                          _expandedCats.add(cat.name);
-                                        }),
-                                      ),
-                                      if (expanded && subs.isNotEmpty)
-                                        Padding(
-                                          padding: const EdgeInsets.only(
-                                            left: 16,
-                                            top: 2,
-                                            bottom: 4,
-                                          ),
-                                          child: Column(
-                                            children: [
-                                              for (final sub in subs)
-                                                _TreeNavTile(
-                                                  label: sub,
-                                                  count: tree.roots
-                                                      .where(
-                                                        (r) =>
-                                                            r.category ==
-                                                                cat.name &&
-                                                            r.subgroup == sub,
-                                                      )
-                                                      .length,
-                                                  icon: Icons
-                                                      .subdirectory_arrow_right,
-                                                  selected:
-                                                      _selectedCat ==
-                                                          cat.name &&
-                                                      _selectedSub == sub,
-                                                  trailing: GestureDetector(
-                                                    onTap: () {
-                                                      c.removeSubgroupFromCategory(
-                                                        cat.name,
-                                                        sub,
-                                                      );
-                                                      if (_selectedSub == sub) {
-                                                        setState(
-                                                          () =>
-                                                              _selectedSub = '',
-                                                        );
-                                                      }
-                                                    },
-                                                    child: Icon(
-                                                      Icons.close_rounded,
-                                                      size: 12,
-                                                      color: palette.mutedText,
-                                                    ),
-                                                  ),
-                                                  onTap: () => setState(() {
-                                                    _selectedCat = cat.name;
-                                                    _selectedSub = sub;
-                                                  }),
-                                                ),
-                                              _TreeNavTile(
-                                                label: zh ? '未分组' : 'Ungrouped',
-                                                count: tree.roots
-                                                    .where(
-                                                      (r) =>
-                                                          r.category ==
-                                                              cat.name &&
-                                                          (r.subgroup ?? '')
-                                                              .isEmpty,
-                                                    )
-                                                    .length,
-                                                icon: Icons.label_off_outlined,
-                                                selected:
-                                                    _selectedCat == cat.name &&
-                                                    _selectedSub ==
-                                                        '__ungrouped__',
-                                                onTap: () => setState(() {
-                                                  _selectedCat = cat.name;
-                                                  _selectedSub =
-                                                      '__ungrouped__';
-                                                }),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                    ],
-                                  );
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
+                const SizedBox(width: 4),
+                StudioTopPill(
+                  icon: Icons.create_new_folder_outlined,
+                  tooltip: zh ? '新建分类' : 'New Category',
+                  accent: true,
+                  onTap: _showCreateCategoryDialog,
                 ),
               ],
             ),
           ),
-        ),
-        Container(width: 1, color: palette.hairline),
-
-        // 2. Center Snippets List with Search, Target Filters & Batch Toolbar
-        Expanded(
-          child: Material(
-            color: palette.canvasBg,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 9),
-                  color: palette.panelBg,
-                  child: Column(
+                _TreeNavTile(
+                  label: zh ? '全部主词块' : 'All Snippets',
+                  count: tree.roots.length,
+                  icon: Icons.layers_outlined,
+                  selected: _selectedCat.isEmpty && !_pinnedOnly,
+                  onTap: () => setState(() {
+                    _selectedCat = '';
+                    _selectedSub = '';
+                    _pinnedOnly = false;
+                  }),
+                ),
+                _TreeNavTile(
+                  label: zh ? '星标收藏' : 'Starred',
+                  count: tree.roots.where((r) => r.pinned).length,
+                  icon: Icons.star_outline_rounded,
+                  selected: _pinnedOnly,
+                  onTap: () => setState(() {
+                    _pinnedOnly = !_pinnedOnly;
+                  }),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Container(height: 1, color: palette.hairline),
+          Expanded(
+            child: _reorderCatsMode
+                ? Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _searchCtrl,
-                              decoration: InputDecoration(
-                                prefixIcon: const Icon(
-                                  Icons.search_rounded,
-                                  size: 15,
-                                ),
-                                hintText: zh ? '搜索标题、提示词内容、分类、子分组或分支...' : 'Search snippets, prompts, categories, branches...',
-                              ),
-                              onChanged: (_) => setState(() {}),
-                            ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        color: palette.accentSoft,
+                        child: Text(
+                          zh
+                              ? '拖拽手柄或点 ↑↓ 调整分类顺序'
+                              : 'Drag or tap ↑↓ to sort categories',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: primary,
                           ),
-                          const SizedBox(width: 8),
-                          StudioTopPill(
-                            icon: switch (_sortMode) {
-                              _SnippetSortMode.custom =>
-                                Icons.swap_vert_rounded,
-                              _SnippetSortMode.recent => Icons.schedule_rounded,
-                              _SnippetSortMode.name =>
-                                Icons.sort_by_alpha_rounded,
-                            },
-                            label: switch (_sortMode) {
-                              _SnippetSortMode.custom =>
-                                zh ? '自定义排序' : 'Custom',
-                              _SnippetSortMode.recent => zh ? '按修改' : 'Recent',
-                              _SnippetSortMode.name => zh ? '按名称' : 'Name',
-                            },
-                            active: _sortMode == _SnippetSortMode.custom,
-                            tooltip: zh ? '点击切换排序方式（自定义排序支持直接拖拽手柄）' : 'Cycle sort mode (Custom supports drag reorder)',
-                            onTap: () => setState(() {
-                              final vals = _SnippetSortMode.values;
-                              _sortMode =
-                                  vals[(_sortMode.index + 1) % vals.length];
-                            }),
-                          ),
-                          const SizedBox(width: 4),
-                          StudioTopPill(
-                            icon: Icons.checklist_rounded,
-                            label: zh ? '批量整理' : 'Batch',
-                            active: _batchMode,
-                            onTap: () => setState(() {
-                              _batchMode = !_batchMode;
-                              _batchSelectedIds.clear();
-                            }),
-                          ),
-                          const SizedBox(width: 6),
-                          FilledButton.icon(
-                            onPressed: () => setState(() {
-                              _creatingDraft = true;
-                              _editingSnippetId = null;
-                              _draftParentId = null;
-                              _draftBranchGroup = null;
-                            }),
-                            icon: const Icon(Icons.add_rounded, size: 15),
-                            label: Text(zh ? '新建词块' : 'New Snippet'),
-                          ),
-                        ],
+                        ),
                       ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 5,
-                        runSpacing: 5,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          _TargetFilterChip(
-                            label: zh ? '全部归属' : 'All Slots',
-                            selected: _targetFilter == null,
-                            onTap: () => setState(() => _targetFilter = null),
-                          ),
-                          for (final t in SnippetTarget.values)
-                            _TargetFilterChip(
-                              label: _targetVisual(t, zh).shortLabel,
-                              dotColor: _targetVisual(t, zh).color,
-                              selected: _targetFilter == t,
-                              onTap: () => setState(() => _targetFilter = t),
-                            ),
-                        ],
-                      ),
-                      if (_batchMode) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.accentSoft,
+                      Expanded(
+                        child: ReorderableListView.builder(
+                          padding: const EdgeInsets.all(8),
+                          buildDefaultDragHandles: false,
+                          itemCount: cats.length,
+                          proxyDecorator: (child, index, animation) => Material(
+                            color: Colors.transparent,
+                            elevation: 6,
                             borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: primary.withValues(alpha: 0.35),
-                            ),
+                            child: child,
                           ),
-                          child: Row(
-                            children: [
-                              Text(
-                                zh
-                                    ? '已选 ${_batchSelectedIds.length} 项'
-                                    : '${_batchSelectedIds.length} selected',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: primary,
-                                ),
+                          onReorderItem: c.reorderCategories,
+                          itemBuilder: (_, idx) {
+                            final cat = cats[idx];
+                            final meta = _targetVisual(cat.target, zh);
+                            return Container(
+                              key: ValueKey('tree-cat-sort-${cat.name}'),
+                              margin: const EdgeInsets.only(bottom: 5),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 6,
                               ),
-                              const SizedBox(width: 10),
-                              TextButton(
-                                onPressed: () => setState(() {
-                                  if (_batchSelectedIds.length ==
-                                      visibleRoots.length) {
-                                    _batchSelectedIds.clear();
-                                  } else {
-                                    _batchSelectedIds
-                                      ..clear()
-                                      ..addAll(visibleRoots.map((e) => e.id));
-                                  }
-                                }),
-                                child: Text(
-                                  _batchSelectedIds.length ==
-                                          visibleRoots.length
-                                      ? (zh ? '取消全选' : 'Clear')
-                                      : (zh ? '全选当前' : 'Select All'),
-                                ),
+                              decoration: BoxDecoration(
+                                color: palette.panelBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: palette.hairline),
                               ),
-                              const Spacer(),
-                              OutlinedButton.icon(
-                                onPressed: _batchSelectedIds.isEmpty
-                                    ? null
-                                    : _showBatchMoveDialog,
-                                icon: const Icon(
-                                  Icons.drive_file_move_outlined,
-                                  size: 14,
-                                ),
-                                label: Text(zh ? '批量移分类' : 'Move'),
-                              ),
-                              const SizedBox(width: 6),
-                              TextButton.icon(
-                                onPressed: _batchSelectedIds.isEmpty
-                                    ? null
-                                    : () {
-                                        final n = c.deleteSnippetsBatch(
-                                          _batchSelectedIds,
-                                        );
-                                        setState(() {
-                                          _batchSelectedIds.clear();
-                                          _batchMode = false;
-                                        });
-                                        ScaffoldMessenger.of(context)
-                                            .showSnackBar(
-                                              SnackBar(
-                                                content: Text(
-                                                  zh
-                                                      ? '已批量删除 $n 条词块'
-                                                      : 'Deleted $n snippets',
-                                                ),
-                                              ),
-                                            );
-                                      },
-                                icon: Icon(
-                                  Icons.delete_outline,
-                                  size: 14,
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                                label: Text(
-                                  zh ? '批量删除' : 'Delete',
-                                  style: TextStyle(
-                                    color: Theme.of(context).colorScheme.error,
+                              child: Row(
+                                children: [
+                                  ReorderableDragStartListener(
+                                    index: idx,
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.grab,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 5,
+                                        ),
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 15,
+                                          color: palette.mutedText,
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                ),
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: meta.color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      cat.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.arrow_upward_rounded,
+                                      size: 13,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 22,
+                                      minHeight: 22,
+                                    ),
+                                    onPressed: idx == 0
+                                        ? null
+                                        : () =>
+                                              c.reorderCategories(idx, idx - 1),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.arrow_downward_rounded,
+                                      size: 13,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 22,
+                                      minHeight: 22,
+                                    ),
+                                    onPressed: idx == cats.length - 1
+                                        ? null
+                                        : () =>
+                                              c.reorderCategories(idx, idx + 1),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  )
+                : ListView(
+                    padding: const EdgeInsets.all(8),
+                    children: [
+                      for (final cat in cats) ...[
+                        Builder(
+                          builder: (_) {
+                            final subs = SnippetTreeHelper.subgroupsForCategory(
+                              cat.name,
+                              c.snippets,
+                              cats,
+                            );
+                            final expanded =
+                                _expandedCats.contains(cat.name) ||
+                                _selectedCat == cat.name;
+                            final meta = _targetVisual(cat.target, zh);
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _TreeNavTile(
+                                  label: cat.name,
+                                  count: catCounts[cat.name] ?? 0,
+                                  dotColor: meta.color,
+                                  selected:
+                                      _selectedCat == cat.name &&
+                                      _selectedSub.isEmpty,
+                                  trailing: PopupMenuButton<String>(
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 14,
+                                    icon: Icon(
+                                      Icons.more_horiz_rounded,
+                                      size: 14,
+                                      color: palette.mutedText,
+                                    ),
+                                    onSelected: (v) {
+                                      if (v == 'sub') {
+                                        _showAddSubgroupDialog(cat.name);
+                                      } else if (v == 'rename') {
+                                        _showRenameCategoryDialog(cat.name);
+                                      } else if (v == 'delete') {
+                                        c.deleteCategory(cat.name);
+                                        if (_selectedCat == cat.name) {
+                                          setState(() {
+                                            _selectedCat = '';
+                                            _selectedSub = '';
+                                          });
+                                        }
+                                      }
+                                    },
+                                    itemBuilder: (_) => [
+                                      PopupMenuItem(
+                                        value: 'sub',
+                                        child: Text(
+                                          zh ? '新增子分组' : 'Add Subgroup',
+                                        ),
+                                      ),
+                                      PopupMenuItem(
+                                        value: 'rename',
+                                        child: Text(zh ? '重命名分类' : 'Rename'),
+                                      ),
+                                      const PopupMenuDivider(),
+                                      PopupMenuItem(
+                                        value: 'delete',
+                                        child: Text(
+                                          zh ? '删除分类' : 'Delete',
+                                          style: TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .error,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  onTap: () => setState(() {
+                                    _selectedCat = cat.name;
+                                    _selectedSub = '';
+                                    _expandedCats.add(cat.name);
+                                  }),
+                                ),
+                                if (expanded && subs.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(
+                                      left: 16,
+                                      top: 2,
+                                      bottom: 4,
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        for (final sub in subs)
+                                          _TreeNavTile(
+                                            label: sub,
+                                            count: tree.roots
+                                                .where(
+                                                  (r) =>
+                                                      r.category == cat.name &&
+                                                      r.subgroup == sub,
+                                                )
+                                                .length,
+                                            icon:
+                                                Icons.subdirectory_arrow_right,
+                                            selected:
+                                                _selectedCat == cat.name &&
+                                                _selectedSub == sub,
+                                            trailing: GestureDetector(
+                                              onTap: () {
+                                                c.removeSubgroupFromCategory(
+                                                  cat.name,
+                                                  sub,
+                                                );
+                                                if (_selectedSub == sub) {
+                                                  setState(
+                                                    () => _selectedSub = '',
+                                                  );
+                                                }
+                                              },
+                                              child: Icon(
+                                                Icons.close_rounded,
+                                                size: 12,
+                                                color: palette.mutedText,
+                                              ),
+                                            ),
+                                            onTap: () => setState(() {
+                                              _selectedCat = cat.name;
+                                              _selectedSub = sub;
+                                            }),
+                                          ),
+                                        _TreeNavTile(
+                                          label: zh ? '未分组' : 'Ungrouped',
+                                          count: tree.roots
+                                              .where(
+                                                (r) =>
+                                                    r.category == cat.name &&
+                                                    (r.subgroup ?? '').isEmpty,
+                                              )
+                                              .length,
+                                          icon: Icons.label_off_outlined,
+                                          selected:
+                                              _selectedCat == cat.name &&
+                                              _selectedSub == '__ungrouped__',
+                                          onTap: () => setState(() {
+                                            _selectedCat = cat.name;
+                                            _selectedSub = '__ungrouped__';
+                                          }),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                     ],
                   ),
-                ),
-                Container(height: 1, color: palette.hairline),
-                Expanded(
-                  child: visibleRoots.isEmpty
-                      ? Center(
-                          child: Text(
-                            zh
-                                ? '当前筛选下暂无词块，点击右上角「新建词块」创建'
-                                : 'No snippets found',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        )
-                      : (_sortMode == _SnippetSortMode.custom && !_batchMode)
-                      ? ReorderableListView.builder(
-                          padding: const EdgeInsets.all(12),
-                          buildDefaultDragHandles: false,
-                          itemCount: visibleRoots.length,
-                          proxyDecorator: (child, index, animation) => Material(
-                            color: Colors.transparent,
-                            elevation: 6,
-                            borderRadius: BorderRadius.circular(9),
-                            child: child,
-                          ),
-                          onReorderItem: (oldIndex, newIndex) {
-                            c.reorderSnippets(
-                              visibleRoots.map((e) => e.id).toList(),
-                              oldIndex,
-                              newIndex,
-                            );
-                          },
-                          itemBuilder: (ctx, idx) {
-                            final root = visibleRoots[idx];
-                            final children =
-                                tree.childrenByParent[root.id] ?? const [];
-                            final active =
-                                !_creatingDraft &&
-                                (selectedSnippet?.id == root.id ||
-                                    selectedSnippet?.parentId == root.id);
-                            final meta = _targetVisual(root.target, zh);
-                            return Padding(
-                              key: ValueKey('mgr-${root.id}'),
-                              padding: const EdgeInsets.only(bottom: 7),
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => setState(() {
-                                  _creatingDraft = false;
-                                  _editingSnippetId = root.id;
-                                }),
-                                child: Container(
-                                  padding: const EdgeInsets.all(10),
-                                  decoration: BoxDecoration(
-                                    color: active
-                                        ? palette.accentSoft
-                                        : palette.panelBg,
-                                    borderRadius: BorderRadius.circular(9),
-                                    border: Border.all(
-                                      color: active
-                                          ? primary
-                                          : palette.hairline,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          ReorderableDragStartListener(
-                                            index: idx,
-                                            child: MouseRegion(
-                                              cursor: SystemMouseCursors.grab,
-                                              child: Padding(
-                                                padding: const EdgeInsets.only(
-                                                  right: 6,
-                                                ),
-                                                child: Icon(
-                                                  Icons.drag_indicator_rounded,
-                                                  size: 16,
-                                                  color: palette.mutedText,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          GestureDetector(
-                                            onTap: () =>
-                                                c.toggleSnippetPin(root.id),
-                                            child: Icon(
-                                              root.pinned
-                                                  ? Icons.star_rounded
-                                                  : Icons.star_border_rounded,
-                                              size: 15,
-                                              color: root.pinned
-                                                  ? primary
-                                                  : palette.mutedText,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Expanded(
-                                            child: Text(
-                                              root.name,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: const TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                          ),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: meta.color.withValues(
-                                                alpha: 0.14,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(5),
-                                            ),
-                                            child: Text(
-                                              meta.shortLabel,
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w600,
-                                                color: meta.color,
-                                              ),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            root.subgroup != null &&
-                                                    root.subgroup!.isNotEmpty
-                                                ? '${root.category} / ${root.subgroup}'
-                                                : root.category,
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              color: palette.mutedText,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 5),
-                                      Text(
-                                        root.content,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: StudioFonts.monoStyle(
-                                          size: 11,
-                                          color: palette.mutedText,
-                                        ),
-                                      ),
-                                      if (children.isNotEmpty) ...[
-                                        const SizedBox(height: 6),
-                                        Row(
-                                          children: [
-                                            Icon(
-                                              Icons.account_tree_outlined,
-                                              size: 12,
-                                              color: primary,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              zh
-                                                  ? '含 ${children.length} 个换装/配饰分支'
-                                                  : '${children.length} branch(es)',
-                                              style: TextStyle(
-                                                fontSize: 10.5,
-                                                color: primary,
-                                                fontWeight: FontWeight.w500,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(12),
-                          itemCount: visibleRoots.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 7),
-                          itemBuilder: (ctx, idx) {
-                            final root = visibleRoots[idx];
-                            final children =
-                                tree.childrenByParent[root.id] ?? const [];
-                            final active =
-                                !_creatingDraft &&
-                                (selectedSnippet?.id == root.id ||
-                                    selectedSnippet?.parentId == root.id);
-                            final meta = _targetVisual(root.target, zh);
-                            final checked = _batchSelectedIds.contains(root.id);
+          ),
+        ],
+      ),
+    );
 
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () {
-                                if (_batchMode) {
-                                  setState(() {
-                                    if (checked) {
-                                      _batchSelectedIds.remove(root.id);
-                                    } else {
-                                      _batchSelectedIds.add(root.id);
-                                    }
-                                  });
-                                } else {
-                                  setState(() {
-                                    _creatingDraft = false;
-                                    _editingSnippetId = root.id;
-                                  });
-                                }
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: active
-                                      ? palette.accentSoft
-                                      : palette.panelBg,
-                                  borderRadius: BorderRadius.circular(9),
-                                  border: Border.all(
-                                    color: active ? primary : palette.hairline,
-                                  ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        if (_batchMode) ...[
-                                          Checkbox(
-                                            value: checked,
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            onChanged: (_) => setState(() {
-                                              if (checked) {
-                                                _batchSelectedIds.remove(
-                                                  root.id,
-                                                );
-                                              } else {
-                                                _batchSelectedIds.add(root.id);
-                                              }
-                                            }),
-                                          ),
-                                          const SizedBox(width: 4),
-                                        ],
-                                        GestureDetector(
-                                          onTap: () =>
-                                              c.toggleSnippetPin(root.id),
-                                          child: Icon(
-                                            root.pinned
-                                                ? Icons.star_rounded
-                                                : Icons.star_border_rounded,
-                                            size: 15,
-                                            color: root.pinned
-                                                ? primary
-                                                : palette.mutedText,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            root.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 12.5,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 6,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: meta.color.withValues(
-                                              alpha: 0.14,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            meta.shortLabel,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.w600,
-                                              color: meta.color,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          root.subgroup != null &&
-                                                  root.subgroup!.isNotEmpty
-                                              ? '${root.category} / ${root.subgroup}'
-                                              : root.category,
-                                          style: TextStyle(
-                                            fontSize: 10.5,
-                                            color: palette.mutedText,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Text(
-                                      root.content,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: StudioFonts.monoStyle(
-                                        size: 11,
-                                        color: palette.mutedText,
-                                      ),
-                                    ),
-                                    if (children.isNotEmpty) ...[
-                                      const SizedBox(height: 6),
-                                      Row(
-                                        children: [
-                                          Icon(
-                                            Icons.account_tree_outlined,
-                                            size: 12,
-                                            color: primary,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            zh
-                                                ? '含 ${children.length} 个换装/配饰分支'
-                                                : '${children.length} branch(es)',
-                                            style: TextStyle(
-                                              fontSize: 10.5,
-                                              color: primary,
-                                              fontWeight: FontWeight.w500,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
+    // 2. Center Snippets List with Search, Target Filters & Batch Toolbar
+    final listPane = Material(
+      color: palette.canvasBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 9),
+            color: palette.panelBg,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 160,
+                        maxWidth: 320,
+                      ),
+                      child: TextField(
+                        controller: _searchCtrl,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 15,
+                          ),
+                          hintText: zh
+                              ? '搜索标题、提示词、分类或分支...'
+                              : 'Search snippets...',
                         ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    StudioTopPill(
+                      icon: switch (_sortMode) {
+                        _SnippetSortMode.custom => Icons.swap_vert_rounded,
+                        _SnippetSortMode.recent => Icons.schedule_rounded,
+                        _SnippetSortMode.name => Icons.sort_by_alpha_rounded,
+                      },
+                      label: switch (_sortMode) {
+                        _SnippetSortMode.custom => zh ? '自定义排序' : 'Custom',
+                        _SnippetSortMode.recent => zh ? '按修改' : 'Recent',
+                        _SnippetSortMode.name => zh ? '按名称' : 'Name',
+                      },
+                      active: _sortMode == _SnippetSortMode.custom,
+                      tooltip: zh
+                          ? '点击切换排序方式（自定义排序支持直接拖拽手柄）'
+                          : 'Cycle sort mode (Custom supports drag reorder)',
+                      onTap: () => setState(() {
+                        final vals = _SnippetSortMode.values;
+                        _sortMode = vals[(_sortMode.index + 1) % vals.length];
+                      }),
+                    ),
+                    StudioTopPill(
+                      icon: Icons.checklist_rounded,
+                      label: zh ? '批量整理' : 'Batch',
+                      active: _batchMode,
+                      onTap: () => setState(() {
+                        _batchMode = !_batchMode;
+                        _batchSelectedIds.clear();
+                      }),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () => setState(() {
+                        _creatingDraft = true;
+                        _editingSnippetId = null;
+                        _draftParentId = null;
+                        _draftBranchGroup = null;
+                        _mobilePane = 2;
+                      }),
+                      icon: const Icon(Icons.add_rounded, size: 15),
+                      label: Text(zh ? '新建词块' : 'New Snippet'),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 5,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    _TargetFilterChip(
+                      label: zh ? '全部归属' : 'All Slots',
+                      selected: _targetFilter == null,
+                      onTap: () => setState(() => _targetFilter = null),
+                    ),
+                    for (final t in SnippetTarget.values)
+                      _TargetFilterChip(
+                        label: _targetVisual(t, zh).shortLabel,
+                        dotColor: _targetVisual(t, zh).color,
+                        selected: _targetFilter == t,
+                        onTap: () => setState(() => _targetFilter = t),
+                      ),
+                  ],
+                ),
+                if (_batchMode) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: primary.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Text(
+                          zh
+                              ? '已选 ${_batchSelectedIds.length} 项'
+                              : '${_batchSelectedIds.length} selected',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: primary,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        TextButton(
+                          onPressed: () => setState(() {
+                            if (_batchSelectedIds.length ==
+                                visibleRoots.length) {
+                              _batchSelectedIds.clear();
+                            } else {
+                              _batchSelectedIds
+                                ..clear()
+                                ..addAll(visibleRoots.map((e) => e.id));
+                            }
+                          }),
+                          child: Text(
+                            _batchSelectedIds.length == visibleRoots.length
+                                ? (zh ? '取消全选' : 'Clear')
+                                : (zh ? '全选当前' : 'Select All'),
+                          ),
+                        ),
+                        const Spacer(),
+                        OutlinedButton.icon(
+                          onPressed: _batchSelectedIds.isEmpty
+                              ? null
+                              : _showBatchMoveDialog,
+                          icon: const Icon(
+                            Icons.drive_file_move_outlined,
+                            size: 14,
+                          ),
+                          label: Text(zh ? '批量移分类' : 'Move'),
+                        ),
+                        const SizedBox(width: 6),
+                        TextButton.icon(
+                          onPressed: _batchSelectedIds.isEmpty
+                              ? null
+                              : () {
+                                  final n = c.deleteSnippetsBatch(
+                                    _batchSelectedIds,
+                                  );
+                                  setState(() {
+                                    _batchSelectedIds.clear();
+                                    _batchMode = false;
+                                  });
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        zh
+                                            ? '已批量删除 $n 条词块'
+                                            : 'Deleted $n snippets',
+                                      ),
+                                    ),
+                                  );
+                                },
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                          label: Text(
+                            zh ? '批量删除' : 'Delete',
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
-        ),
-        Container(width: 1, color: palette.hairline),
+          Container(height: 1, color: palette.hairline),
+          Expanded(
+            child: visibleRoots.isEmpty
+                ? Center(
+                    child: Text(
+                      zh ? '当前筛选下暂无词块，点击右上角「新建词块」创建' : 'No snippets found',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  )
+                : (_sortMode == _SnippetSortMode.custom && !_batchMode)
+                ? ReorderableListView.builder(
+                    padding: const EdgeInsets.all(12),
+                    buildDefaultDragHandles: false,
+                    itemCount: visibleRoots.length,
+                    proxyDecorator: (child, index, animation) => Material(
+                      color: Colors.transparent,
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(9),
+                      child: child,
+                    ),
+                    onReorderItem: (oldIndex, newIndex) {
+                      c.reorderSnippets(
+                        visibleRoots.map((e) => e.id).toList(),
+                        oldIndex,
+                        newIndex,
+                      );
+                    },
+                    itemBuilder: (ctx, idx) {
+                      final root = visibleRoots[idx];
+                      final children =
+                          tree.childrenByParent[root.id] ?? const [];
+                      final active =
+                          !_creatingDraft &&
+                          (selectedSnippet?.id == root.id ||
+                              selectedSnippet?.parentId == root.id);
+                      final meta = _targetVisual(root.target, zh);
+                      return Padding(
+                        key: ValueKey('mgr-${root.id}'),
+                        padding: const EdgeInsets.only(bottom: 7),
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () => setState(() {
+                            _creatingDraft = false;
+                            _editingSnippetId = root.id;
+                          }),
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? palette.accentSoft
+                                  : palette.panelBg,
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: active ? primary : palette.hairline,
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    ReorderableDragStartListener(
+                                      index: idx,
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.grab,
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(
+                                            right: 6,
+                                          ),
+                                          child: Icon(
+                                            Icons.drag_indicator_rounded,
+                                            size: 16,
+                                            color: palette.mutedText,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    GestureDetector(
+                                      onTap: () => c.toggleSnippetPin(root.id),
+                                      child: Icon(
+                                        root.pinned
+                                            ? Icons.star_rounded
+                                            : Icons.star_border_rounded,
+                                        size: 15,
+                                        color: root.pinned
+                                            ? primary
+                                            : palette.mutedText,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        root.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: meta.color.withValues(
+                                          alpha: 0.14,
+                                        ),
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        meta.shortLabel,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: meta.color,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      root.subgroup != null &&
+                                              root.subgroup!.isNotEmpty
+                                          ? '${root.category} / ${root.subgroup}'
+                                          : root.category,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: palette.mutedText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  root.content,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: StudioFonts.monoStyle(
+                                    size: 11,
+                                    color: palette.mutedText,
+                                  ),
+                                ),
+                                if (children.isNotEmpty) ...[
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    children: [
+                                      Icon(
+                                        Icons.account_tree_outlined,
+                                        size: 12,
+                                        color: primary,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        zh
+                                            ? '含 ${children.length} 个换装/配饰分支'
+                                            : '${children.length} branch(es)',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: primary,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(12),
+                    itemCount: visibleRoots.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 7),
+                    itemBuilder: (ctx, idx) {
+                      final root = visibleRoots[idx];
+                      final children =
+                          tree.childrenByParent[root.id] ?? const [];
+                      final active =
+                          !_creatingDraft &&
+                          (selectedSnippet?.id == root.id ||
+                              selectedSnippet?.parentId == root.id);
+                      final meta = _targetVisual(root.target, zh);
+                      final checked = _batchSelectedIds.contains(root.id);
 
-        // 3. Right Dedicated Full-Height Snippet & Branch Inspector
-        SizedBox(
-          width: 416,
-          child: Material(
-            color: palette.panelBg,
-            child: _SnippetFullEditorPane(
-              key: ValueKey(
-                _creatingDraft
-                    ? 'draft-${_draftParentId ?? 'root'}-${_draftBranchGroup ?? ''}'
-                    : (selectedSnippet?.id ?? 'none'),
-              ),
-              controller: c,
-              snippet: selectedSnippet,
-              isNewDraft: _creatingDraft,
-              defaultCategory: _selectedCat.isNotEmpty
-                  ? _selectedCat
-                  : (cats.isNotEmpty ? cats.first.name : '画风'),
-              defaultSubgroup:
-                  _selectedSub.isNotEmpty && _selectedSub != '__ungrouped__'
-                  ? _selectedSub
-                  : '',
-              draftParentId: _draftParentId,
-              draftBranchGroup: _draftBranchGroup,
-              onSelectSnippet: (id) => setState(() {
-                _creatingDraft = false;
-                _editingSnippetId = id;
-              }),
-              onStartNewBranch: (parent, group) => setState(() {
-                _creatingDraft = true;
-                _editingSnippetId = null;
-                _draftParentId = parent.id;
-                _draftBranchGroup = group;
-              }),
-              onSaved: (savedId) => setState(() {
-                _creatingDraft = false;
-                _editingSnippetId = savedId;
-              }),
-              onDeleted: () => setState(() {
-                _creatingDraft = false;
-                _editingSnippetId = null;
-              }),
-            ),
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (_batchMode) {
+                            setState(() {
+                              if (checked) {
+                                _batchSelectedIds.remove(root.id);
+                              } else {
+                                _batchSelectedIds.add(root.id);
+                              }
+                            });
+                          } else {
+                            setState(() {
+                              _creatingDraft = false;
+                              _editingSnippetId = root.id;
+                            });
+                          }
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? palette.accentSoft
+                                : palette.panelBg,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(
+                              color: active ? primary : palette.hairline,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  if (_batchMode) ...[
+                                    Checkbox(
+                                      value: checked,
+                                      visualDensity: VisualDensity.compact,
+                                      onChanged: (_) => setState(() {
+                                        if (checked) {
+                                          _batchSelectedIds.remove(root.id);
+                                        } else {
+                                          _batchSelectedIds.add(root.id);
+                                        }
+                                      }),
+                                    ),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  GestureDetector(
+                                    onTap: () => c.toggleSnippetPin(root.id),
+                                    child: Icon(
+                                      root.pinned
+                                          ? Icons.star_rounded
+                                          : Icons.star_border_rounded,
+                                      size: 15,
+                                      color: root.pinned
+                                          ? primary
+                                          : palette.mutedText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      root.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: meta.color.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      meta.shortLabel,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: meta.color,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    root.subgroup != null &&
+                                            root.subgroup!.isNotEmpty
+                                        ? '${root.category} / ${root.subgroup}'
+                                        : root.category,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      color: palette.mutedText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                root.content,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: StudioFonts.monoStyle(
+                                  size: 11,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                              if (children.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Row(
+                                  children: [
+                                    Icon(
+                                      Icons.account_tree_outlined,
+                                      size: 12,
+                                      color: primary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      zh
+                                          ? '含 ${children.length} 个换装/配饰分支'
+                                          : '${children.length} branch(es)',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: primary,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
+        ],
+      ),
+    );
+
+    // 3. Right Dedicated Full-Height Snippet & Branch Inspector
+    final editorPane = Material(
+      color: palette.panelBg,
+      child: _SnippetFullEditorPane(
+        key: ValueKey(
+          _creatingDraft
+              ? 'draft-${_draftParentId ?? 'root'}-${_draftBranchGroup ?? ''}'
+              : (selectedSnippet?.id ?? 'none'),
         ),
-      ],
+        controller: c,
+        snippet: selectedSnippet,
+        isNewDraft: _creatingDraft,
+        defaultCategory: _selectedCat.isNotEmpty
+            ? _selectedCat
+            : (cats.isNotEmpty ? cats.first.name : '画风'),
+        defaultSubgroup:
+            _selectedSub.isNotEmpty && _selectedSub != '__ungrouped__'
+            ? _selectedSub
+            : '',
+        draftParentId: _draftParentId,
+        draftBranchGroup: _draftBranchGroup,
+        onSelectSnippet: (id) => setState(() {
+          _creatingDraft = false;
+          _editingSnippetId = id;
+          _mobilePane = 2;
+        }),
+        onStartNewBranch: (parent, group) => setState(() {
+          _creatingDraft = true;
+          _editingSnippetId = null;
+          _draftParentId = parent.id;
+          _draftBranchGroup = group;
+          _mobilePane = 2;
+        }),
+        onSaved: (savedId) => setState(() {
+          _creatingDraft = false;
+          _editingSnippetId = savedId;
+        }),
+        onDeleted: () => setState(() {
+          _creatingDraft = false;
+          _editingSnippetId = null;
+        }),
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 920) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                decoration: BoxDecoration(
+                  color: palette.sidebarBg,
+                  border: Border(bottom: BorderSide(color: palette.hairline)),
+                ),
+                child: StudioSegment<int>(
+                  compact: true,
+                  items: [
+                    (value: 0, icon: null, label: zh ? '分类' : 'Cats'),
+                    (value: 1, icon: null, label: zh ? '词块列表' : 'List'),
+                    (value: 2, icon: null, label: zh ? '编辑详情' : 'Editor'),
+                  ],
+                  selected: _mobilePane,
+                  onChanged: (v) => setState(() => _mobilePane = v),
+                ),
+              ),
+              Expanded(
+                child: switch (_mobilePane) {
+                  0 => categoriesPane,
+                  2 => editorPane,
+                  _ => listPane,
+                },
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(width: 224, child: categoriesPane),
+            Container(width: 1, color: palette.hairline),
+            Expanded(child: listPane),
+            Container(width: 1, color: palette.hairline),
+            SizedBox(width: 416, child: editorPane),
+          ],
+        );
+      },
     );
   }
 }
@@ -2071,6 +2080,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   bool _pinnedOnly = false;
   String? _editingPresetId;
   bool _creatingDraft = false;
+  int _mobilePane = 0; // 0: List, 1: Editor
 
   @override
   void dispose() {
@@ -2166,265 +2176,282 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
               ? c.presets.where((p) => p.id == _editingPresetId).firstOrNull
               : (visible.isNotEmpty ? visible.first : null));
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Left Preset List
-        Expanded(
-          child: Material(
-            color: palette.canvasBg,
+    final presetListPane = Material(
+      color: palette.canvasBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
+            color: palette.panelBg,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
-                  color: palette.panelBg,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          SizedBox(
-                            width: 260,
-                            child: TextField(
-                              controller: _searchCtrl,
-                              decoration: InputDecoration(
-                                prefixIcon: const Icon(
-                                  Icons.search_rounded,
-                                  size: 15,
-                                ),
-                                hintText: zh
-                                    ? '搜索预设名称、分组或提示词...'
-                                    : 'Search presets...',
-                              ),
-                              onChanged: (_) => setState(() {}),
-                            ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 260,
+                      child: TextField(
+                        controller: _searchCtrl,
+                        decoration: InputDecoration(
+                          prefixIcon: const Icon(
+                            Icons.search_rounded,
+                            size: 15,
                           ),
-                          StudioTopPill(
-                            icon: _pinnedOnly
-                                ? Icons.star_rounded
-                                : Icons.star_border_rounded,
-                            label: zh ? '仅看星标' : 'Starred',
-                            active: _pinnedOnly,
-                            onTap: () =>
-                                setState(() => _pinnedOnly = !_pinnedOnly),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: _importFromPng,
-                            icon: const Icon(
-                              Icons.image_search_outlined,
-                              size: 14,
-                            ),
-                            label: Text(zh ? '从 PNG 建预设' : 'From PNG'),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              final created = c.createPresetFromStudio(
-                                name: zh
-                                    ? '当前工坊预设 ${c.presets.length + 1}'
-                                    : 'Studio Preset ${c.presets.length + 1}',
-                              );
-                              setState(() {
-                                _creatingDraft = false;
-                                _editingPresetId = created.id;
-                              });
-                            },
-                            icon: const Icon(
-                              Icons.bookmark_add_outlined,
-                              size: 14,
-                            ),
-                            label: Text(zh ? '抓取当前创作台' : 'Save Studio'),
-                          ),
-                          FilledButton.icon(
-                            onPressed: () => setState(() {
-                              _creatingDraft = true;
-                              _editingPresetId = null;
-                            }),
-                            icon: const Icon(Icons.add_rounded, size: 15),
-                            label: Text(zh ? '新建空白预设' : 'New Preset'),
-                          ),
-                        ],
-                      ),
-                      if (groups.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 5,
-                          runSpacing: 5,
-                          children: [
-                            _TargetFilterChip(
-                              label: zh ? '全部分组' : 'All Groups',
-                              selected: _selectedGroup.isEmpty,
-                              onTap: () => setState(() => _selectedGroup = ''),
-                            ),
-                            for (final g in groups)
-                              _TargetFilterChip(
-                                label: g,
-                                selected: _selectedGroup == g,
-                                onTap: () => setState(() => _selectedGroup = g),
-                              ),
-                          ],
+                          hintText: zh
+                              ? '搜索预设名称、分组或提示词...'
+                              : 'Search presets...',
                         ),
-                      ],
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    StudioTopPill(
+                      icon: _pinnedOnly
+                          ? Icons.star_rounded
+                          : Icons.star_border_rounded,
+                      label: zh ? '仅看星标' : 'Starred',
+                      active: _pinnedOnly,
+                      onTap: () => setState(() => _pinnedOnly = !_pinnedOnly),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _importFromPng,
+                      icon: const Icon(Icons.image_search_outlined, size: 14),
+                      label: Text(zh ? '从 PNG 建预设' : 'From PNG'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final created = c.createPresetFromStudio(
+                          name: zh
+                              ? '当前工坊预设 ${c.presets.length + 1}'
+                              : 'Studio Preset ${c.presets.length + 1}',
+                        );
+                        setState(() {
+                          _creatingDraft = false;
+                          _editingPresetId = created.id;
+                        });
+                      },
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 14),
+                      label: Text(zh ? '抓取当前创作台' : 'Save Studio'),
+                    ),
+                    FilledButton.icon(
+                      onPressed: () => setState(() {
+                        _creatingDraft = true;
+                        _editingPresetId = null;
+                      }),
+                      icon: const Icon(Icons.add_rounded, size: 15),
+                      label: Text(zh ? '新建空白预设' : 'New Preset'),
+                    ),
+                  ],
+                ),
+                if (groups.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      _TargetFilterChip(
+                        label: zh ? '全部分组' : 'All Groups',
+                        selected: _selectedGroup.isEmpty,
+                        onTap: () => setState(() => _selectedGroup = ''),
+                      ),
+                      for (final g in groups)
+                        _TargetFilterChip(
+                          label: g,
+                          selected: _selectedGroup == g,
+                          onTap: () => setState(() => _selectedGroup = g),
+                        ),
                     ],
                   ),
-                ),
-                Container(height: 1, color: palette.hairline),
-                Expanded(
-                  child: visible.isEmpty
-                      ? Center(
-                          child: Text(
-                            zh ? '暂无预设' : 'No presets yet',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(14),
-                          itemCount: visible.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 8),
-                          itemBuilder: (ctx, idx) {
-                            final p = visible[idx];
-                            final active =
-                                !_creatingDraft && selected?.id == p.id;
-                            return GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => setState(() {
-                                _creatingDraft = false;
-                                _editingPresetId = p.id;
-                              }),
-                              child: Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: active
-                                      ? palette.accentSoft
-                                      : palette.panelBg,
-                                  borderRadius: BorderRadius.circular(10),
-                                  border: Border.all(
-                                    color: active ? primary : palette.hairline,
-                                  ),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        GestureDetector(
-                                          onTap: () => c.togglePresetPin(p.id),
-                                          child: Icon(
-                                            p.pinned
-                                                ? Icons.star_rounded
-                                                : Icons.star_border_rounded,
-                                            size: 16,
-                                            color: p.pinned
-                                                ? primary
-                                                : palette.mutedText,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            p.name,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                        ),
-                                        if ((p.group ?? '').isNotEmpty)
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: palette.inputBg,
-                                              borderRadius:
-                                                  BorderRadius.circular(5),
-                                              border: Border.all(
-                                                color: palette.hairline,
-                                              ),
-                                            ),
-                                            child: Text(
-                                              p.group!,
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                color: palette.mutedText,
-                                              ),
-                                            ),
-                                          ),
-                                        const SizedBox(width: 8),
-                                        OutlinedButton(
-                                          onPressed: () {
-                                            c.applyPresetToStudio(p);
-                                            c.selectDestination(
-                                              AppDestination.studio,
-                                            );
-                                          },
-                                          child: Text(zh ? '整套应用' : 'Apply'),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Text(
-                                      '${p.model.isEmpty ? 'V4.5 Full' : NaiModel.fromIdOrLabel(p.model).shortLabel} · ${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'} · CFG ${p.guidance ?? 5.0}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
-                                      style: StudioFonts.monoStyle(
-                                        size: 10.5,
-                                        color: palette.mutedText,
-                                      ),
-                                    ),
-                                    if (p.combinedPositive.isNotEmpty) ...[
-                                      const SizedBox(height: 5),
-                                      Text(
-                                        p.combinedPositive,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: StudioFonts.monoStyle(
-                                          size: 11,
-                                          color: palette.mutedText,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
+                ],
               ],
             ),
           ),
-        ),
-        Container(width: 1, color: palette.hairline),
-
-        // Right Full-Height Preset Editor
-        SizedBox(
-          width: 460,
-          child: Material(
-            color: palette.panelBg,
-            child: _PresetFullEditorPane(
-              key: ValueKey(
-                _creatingDraft ? 'draft-preset' : (selected?.id ?? 'none'),
-              ),
-              controller: c,
-              preset: selected,
-              isNewDraft: _creatingDraft,
-              onSaved: (id) => setState(() {
-                _creatingDraft = false;
-                _editingPresetId = id;
-              }),
-              onDeleted: () => setState(() {
-                _creatingDraft = false;
-                _editingPresetId = null;
-              }),
-            ),
+          Container(height: 1, color: palette.hairline),
+          Expanded(
+            child: visible.isEmpty
+                ? Center(
+                    child: Text(
+                      zh ? '暂无预设' : 'No presets yet',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.all(14),
+                    itemCount: visible.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (ctx, idx) {
+                      final p = visible[idx];
+                      final active = !_creatingDraft && selected?.id == p.id;
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() {
+                          _creatingDraft = false;
+                          _editingPresetId = p.id;
+                        }),
+                        child: Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? palette.accentSoft
+                                : palette.panelBg,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: active ? primary : palette.hairline,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  GestureDetector(
+                                    onTap: () => c.togglePresetPin(p.id),
+                                    child: Icon(
+                                      p.pinned
+                                          ? Icons.star_rounded
+                                          : Icons.star_border_rounded,
+                                      size: 16,
+                                      color: p.pinned
+                                          ? primary
+                                          : palette.mutedText,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      p.name,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  if ((p.group ?? '').isNotEmpty)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: palette.inputBg,
+                                        borderRadius: BorderRadius.circular(5),
+                                        border: Border.all(
+                                          color: palette.hairline,
+                                        ),
+                                      ),
+                                      child: Text(
+                                        p.group!,
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: palette.mutedText,
+                                        ),
+                                      ),
+                                    ),
+                                  const SizedBox(width: 8),
+                                  OutlinedButton(
+                                    onPressed: () {
+                                      c.applyPresetToStudio(p);
+                                      c.selectDestination(
+                                        AppDestination.studio,
+                                      );
+                                    },
+                                    child: Text(zh ? '整套应用' : 'Apply'),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                '${p.model.isEmpty ? 'V4.5 Full' : NaiModel.fromIdOrLabel(p.model).shortLabel} · ${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'} · CFG ${p.guidance ?? 5.0}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
+                                style: StudioFonts.monoStyle(
+                                  size: 10.5,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                              if (p.combinedPositive.isNotEmpty) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  p.combinedPositive,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: StudioFonts.monoStyle(
+                                    size: 11,
+                                    color: palette.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
+        ],
+      ),
+    );
+
+    final presetEditorPane = Material(
+      color: palette.panelBg,
+      child: _PresetFullEditorPane(
+        key: ValueKey(
+          _creatingDraft ? 'draft-preset' : (selected?.id ?? 'none'),
         ),
-      ],
+        controller: c,
+        preset: selected,
+        isNewDraft: _creatingDraft,
+        onSaved: (id) => setState(() {
+          _creatingDraft = false;
+          _editingPresetId = id;
+        }),
+        onDeleted: () => setState(() {
+          _creatingDraft = false;
+          _editingPresetId = null;
+        }),
+      ),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 860) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                decoration: BoxDecoration(
+                  color: palette.sidebarBg,
+                  border: Border(bottom: BorderSide(color: palette.hairline)),
+                ),
+                child: StudioSegment<int>(
+                  compact: true,
+                  items: [
+                    (value: 0, icon: null, label: zh ? '预设列表' : 'Presets'),
+                    (value: 1, icon: null, label: zh ? '编辑预设' : 'Editor'),
+                  ],
+                  selected: _mobilePane,
+                  onChanged: (v) => setState(() => _mobilePane = v),
+                ),
+              ),
+              Expanded(
+                child: _mobilePane == 1 ? presetEditorPane : presetListPane,
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(child: presetListPane),
+            Container(width: 1, color: palette.hairline),
+            SizedBox(width: 460, child: presetEditorPane),
+          ],
+        );
+      },
     );
   }
 }

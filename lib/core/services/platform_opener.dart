@@ -6,7 +6,12 @@ abstract final class PlatformOpener {
   static const MethodChannel _channel = MethodChannel('novelai_desktop/window');
 
   static Future<bool?> _invokeNativeBool(String method, String argument) async {
-    if (!Platform.isMacOS && !Platform.isWindows) return null;
+    if (!Platform.isMacOS &&
+        !Platform.isWindows &&
+        !Platform.isAndroid &&
+        !Platform.isIOS) {
+      return null;
+    }
     try {
       return await _channel.invokeMethod<bool>(method, argument);
     } on MissingPluginException {
@@ -21,6 +26,9 @@ abstract final class PlatformOpener {
   static Future<void> revealFile(String filePath) async {
     final nativeOk = await _invokeNativeBool('revealFile', filePath);
     if (nativeOk == true) return;
+    if (Platform.isAndroid || Platform.isIOS) {
+      return;
+    }
     if (Platform.isMacOS) {
       await Process.run('/usr/bin/open', ['-R', filePath]);
     } else if (Platform.isWindows) {
@@ -36,6 +44,9 @@ abstract final class PlatformOpener {
   static Future<bool> openPath(String filePath) async {
     final nativeOk = await _invokeNativeBool('openPath', filePath);
     if (nativeOk == true) return true;
+    if (Platform.isAndroid || Platform.isIOS) {
+      return false;
+    }
     if (Platform.isMacOS) {
       final res = await Process.run('/usr/bin/open', [filePath]);
       return res.exitCode == 0;
@@ -60,6 +71,9 @@ abstract final class PlatformOpener {
   static Future<bool> openUrl(String url) async {
     final nativeOk = await _invokeNativeBool('openUrl', url);
     if (nativeOk == true) return true;
+    if (Platform.isAndroid || Platform.isIOS) {
+      return false;
+    }
     if (Platform.isMacOS) {
       final res = await Process.run('/usr/bin/open', [url]);
       return res.exitCode == 0;

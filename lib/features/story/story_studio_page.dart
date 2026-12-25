@@ -730,33 +730,118 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           unawaited(_triggerContinue());
         },
       },
-      child: Row(
-        children: [
-          if (c.showStoryShelfPane) ...[
-            SizedBox(
-              width: 256,
-              child: _buildShelfColumn(context, c, zh, palette),
-            ),
-            Container(width: 1, color: palette.hairline),
-          ],
-          Expanded(
-            child: _buildEditorColumn(context, c, doc, assembled, zh, palette),
-          ),
-          if (c.showStoryInspectorPane) ...[
-            Container(width: 1, color: palette.hairline),
-            SizedBox(
-              width: 324,
-              child: _buildInspectorColumn(
-                context,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isCompact = constraints.maxWidth < 820;
+          if (isCompact) {
+            return _buildEditorColumn(
+              context,
+              c,
+              doc,
+              assembled,
+              zh,
+              palette,
+              compact: true,
+            );
+          }
+          return Row(
+            children: [
+              if (c.showStoryShelfPane) ...[
+                SizedBox(
+                  width: 256,
+                  child: _buildShelfColumn(context, c, zh, palette),
+                ),
+                Container(width: 1, color: palette.hairline),
+              ],
+              Expanded(
+                child: _buildEditorColumn(
+                  context,
+                  c,
+                  doc,
+                  assembled,
+                  zh,
+                  palette,
+                  compact: false,
+                ),
+              ),
+              if (c.showStoryInspectorPane) ...[
+                Container(width: 1, color: palette.hairline),
+                SizedBox(
+                  width: 324,
+                  child: _buildInspectorColumn(
+                    context,
+                    c,
+                    doc,
+                    assembled,
+                    zh,
+                    palette,
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _openMobileShelfSheet(BuildContext context) {
+    _flushPendingEdits();
+    final c = widget.controller;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: StudioPalette.of(context).panelBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.sizeOf(ctx).height * 0.82,
+        child: ListenableBuilder(
+          listenable: c,
+          builder: (ctx, _) =>
+              _buildShelfColumn(ctx, c, c.strings.zh, StudioPalette.of(ctx)),
+        ),
+      ),
+    );
+  }
+
+  void _openMobileInspectorSheet(BuildContext context) {
+    _flushPendingEdits();
+    final c = widget.controller;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: StudioPalette.of(context).panelBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (ctx) => SizedBox(
+        height: MediaQuery.sizeOf(ctx).height * 0.84,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => ListenableBuilder(
+            listenable: c,
+            builder: (ctx, _) {
+              final doc = c.activeStory;
+              final assembled = _resolveAssembled(c, doc);
+              return _buildInspectorColumn(
+                ctx,
                 c,
                 doc,
                 assembled,
-                zh,
-                palette,
-              ),
-            ),
-          ],
-        ],
+                c.strings.zh,
+                StudioPalette.of(ctx),
+                onTabChangeOverride: (v) {
+                  _flushPendingEdits();
+                  setState(() => _inspectorTab = v);
+                  setSheetState(() {});
+                },
+              );
+            },
+          ),
+        ),
       ),
     );
   }
@@ -921,12 +1006,16 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     StoryDocument doc,
     AssembledStoryContext assembled,
     bool zh,
-    StudioPalette palette,
-  ) {
+    StudioPalette palette, {
+    bool compact = false,
+  }) {
     final primary = Theme.of(context).colorScheme.primary;
     final fg = Theme.of(context).colorScheme.onSurface;
     final mod = DesktopPlatform.primaryModifierLabel;
     final cfg = c.storyConfig;
+    final effectiveViewMode = compact && cfg.viewMode == StoryViewMode.split
+        ? StoryViewMode.preview
+        : cfg.viewMode;
     final metrics = StoryTextMetrics.analyze(doc.content);
 
     return Container(
@@ -936,20 +1025,33 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         children: [
           // Top editorial header
           Container(
-            padding: const EdgeInsets.fromLTRB(18, 9, 12, 9),
+            padding: EdgeInsets.fromLTRB(
+              compact ? 10 : 18,
+              8,
+              compact ? 8 : 12,
+              8,
+            ),
             decoration: BoxDecoration(
               color: palette.panelBg,
               border: Border(bottom: BorderSide(color: palette.hairline)),
             ),
             child: Row(
               children: [
+                if (compact) ...[
+                  IconButton(
+                    icon: const Icon(Icons.menu_book_outlined, size: 19),
+                    tooltip: zh ? '故事书架' : 'Stories',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _openMobileShelfSheet(context),
+                  ),
+                ],
                 Expanded(
                   child: TextField(
                     controller: _titleCtrl,
                     onChanged: (_) => _scheduleStoryCommit(_titleCtrl),
                     style: StudioFonts.storyStyle(
                       preset: cfg.fontPreset,
-                      size: 16,
+                      size: compact ? 15 : 16,
                       height: 1.3,
                       weight: FontWeight.w700,
                       color: fg,
@@ -965,156 +1067,227 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                // Write / Split / Read Markdown mode switcher
+                const SizedBox(width: 6),
+                // Write / (Split on desktop) / Read Markdown mode switcher
                 SizedBox(
-                  width: 174,
+                  width: compact ? 106 : 174,
                   child: StudioSegment<StoryViewMode>(
-                    items: StoryViewMode.values
-                        .map((m) => (value: m, icon: null, label: m.label(zh)))
-                        .toList(),
-                    selected: cfg.viewMode,
+                    compact: compact,
+                    items:
+                        (compact
+                                ? const [
+                                    StoryViewMode.edit,
+                                    StoryViewMode.preview,
+                                  ]
+                                : StoryViewMode.values)
+                            .map(
+                              (m) => (value: m, icon: null, label: m.label(zh)),
+                            )
+                            .toList(),
+                    selected: effectiveViewMode,
                     onChanged: (mode) {
                       _flushPendingEdits();
                       c.updateStoryConfig(cfg.copyWith(viewMode: mode));
                     },
                   ),
                 ),
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: zh ? '字体、字号与行距排版设置' : 'Typography Settings',
-                  child: OutlinedButton(
-                    onPressed: () => _showTypographyDialog(context, c, zh),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
+                const SizedBox(width: 6),
+                if (compact) ...[
+                  IconButton(
+                    icon: const Icon(Icons.tune_rounded, size: 19),
+                    tooltip: zh ? '记忆、设定集与模型' : 'Context & Model',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _openMobileInspectorSheet(context),
+                  ),
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.more_vert_rounded, size: 19),
+                    padding: EdgeInsets.zero,
+                    onSelected: (v) {
+                      switch (v) {
+                        case 'aa':
+                          _showTypographyDialog(context, c, zh);
+                        case 'copy':
+                          unawaited(_copyStoryText());
+                        case 'ctx':
+                          _showContextPreviewDialog(context, zh);
+                        case 'export':
+                          unawaited(_exportStory());
+                        case 'guide':
+                          setState(
+                            () => _showBeginnerGuide = !_showBeginnerGuide,
+                          );
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(
+                        value: 'aa',
+                        child: Text(zh ? 'Aa 字体与排版' : 'Typography'),
                       ),
-                      minimumSize: const Size(0, 28),
-                    ),
-                    child: Text(
-                      'Aa',
-                      style: StudioFonts.storyStyle(
-                        preset: cfg.fontPreset,
-                        size: 12.5,
-                        height: 1.1,
-                        weight: FontWeight.w700,
-                        color: fg,
+                      PopupMenuItem(
+                        value: 'copy',
+                        child: Text(zh ? '复制全文 Markdown' : 'Copy Story'),
+                      ),
+                      PopupMenuItem(
+                        value: 'ctx',
+                        child: Text(zh ? '查看上下文预览' : 'Preview Context'),
+                      ),
+                      PopupMenuItem(
+                        value: 'export',
+                        child: Text(zh ? '导出 Markdown' : 'Export'),
+                      ),
+                      PopupMenuItem(
+                        value: 'guide',
+                        child: Text(zh ? '切换新手提示' : 'Toggle Tips'),
+                      ),
+                    ],
+                  ),
+                ] else ...[
+                  Tooltip(
+                    message: zh ? '字体、字号与行距排版设置' : 'Typography Settings',
+                    child: OutlinedButton(
+                      onPressed: () => _showTypographyDialog(context, c, zh),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        minimumSize: const Size(0, 28),
+                      ),
+                      child: Text(
+                        'Aa',
+                        style: StudioFonts.storyStyle(
+                          preset: cfg.fontPreset,
+                          size: 12.5,
+                          height: 1.1,
+                          weight: FontWeight.w700,
+                          color: fg,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                Tooltip(
-                  message: zh ? '复制全文 Markdown' : 'Copy Story',
-                  child: IconButton(
-                    icon: const Icon(Icons.copy_all_outlined, size: 17),
-                    onPressed: _copyStoryText,
-                  ),
-                ),
-                Tooltip(
-                  message: zh ? '查看发给 AI 的完整上下文' : 'Preview Context',
-                  child: IconButton(
-                    icon: const Icon(Icons.visibility_outlined, size: 17),
-                    onPressed: () => _showContextPreviewDialog(context, zh),
-                  ),
-                ),
-                Tooltip(
-                  message: zh ? '导出为 Markdown / TXT' : 'Export Story',
-                  child: IconButton(
-                    icon: const Icon(Icons.download_outlined, size: 17),
-                    onPressed: _exportStory,
-                  ),
-                ),
-                Tooltip(
-                  message: zh ? '显示/隐藏新手上手提示' : 'Toggle Beginner Tips',
-                  child: IconButton(
-                    icon: Icon(
-                      _showBeginnerGuide
-                          ? Icons.lightbulb_rounded
-                          : Icons.lightbulb_outline_rounded,
-                      size: 17,
-                      color: _showBeginnerGuide ? primary : null,
-                    ),
-                    onPressed: () => setState(
-                      () => _showBeginnerGuide = !_showBeginnerGuide,
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: zh ? '复制全文 Markdown' : 'Copy Story',
+                    child: IconButton(
+                      icon: const Icon(Icons.copy_all_outlined, size: 17),
+                      onPressed: _copyStoryText,
                     ),
                   ),
-                ),
+                  Tooltip(
+                    message: zh ? '查看发给 AI 的完整上下文' : 'Preview Context',
+                    child: IconButton(
+                      icon: const Icon(Icons.visibility_outlined, size: 17),
+                      onPressed: () => _showContextPreviewDialog(context, zh),
+                    ),
+                  ),
+                  Tooltip(
+                    message: zh ? '导出为 Markdown / TXT' : 'Export Story',
+                    child: IconButton(
+                      icon: const Icon(Icons.download_outlined, size: 17),
+                      onPressed: _exportStory,
+                    ),
+                  ),
+                  Tooltip(
+                    message: zh ? '显示/隐藏新手上手提示' : 'Toggle Beginner Tips',
+                    child: IconButton(
+                      icon: Icon(
+                        _showBeginnerGuide
+                            ? Icons.lightbulb_rounded
+                            : Icons.lightbulb_outline_rounded,
+                        size: 17,
+                        color: _showBeginnerGuide ? primary : null,
+                      ),
+                      onPressed: () => setState(
+                        () => _showBeginnerGuide = !_showBeginnerGuide,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
 
           // Compact Markdown formatting bar & live metrics strip
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 5),
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 10 : 18,
+              vertical: 5,
+            ),
             decoration: BoxDecoration(
               color: palette.sidebarBg,
               border: Border(bottom: BorderSide(color: palette.hairline)),
             ),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (cfg.viewMode != StoryViewMode.preview) ...[
-                  _MdToolbarButton(
-                    label: 'H2',
-                    tooltip: zh ? '插入章节标题 (## 标题)' : 'Chapter Heading',
-                    onTap: () => _applyMarkdownFormat(
-                      prefix: '## ',
-                      lineStart: true,
-                      placeholder: zh ? '章节标题' : 'Chapter Title',
-                    ),
-                  ),
-                  _MdToolbarButton(
-                    label: 'B',
-                    bold: true,
-                    tooltip: zh ? '加粗 (**文本**)' : 'Bold',
-                    onTap: () => _applyMarkdownFormat(
-                      prefix: '**',
-                      suffix: '**',
-                      placeholder: zh ? '强调文本' : 'bold',
-                    ),
-                  ),
-                  _MdToolbarButton(
-                    label: 'I',
-                    italic: true,
-                    tooltip: zh ? '斜体 / 内心独白 (*文本*)' : 'Italic',
-                    onTap: () => _applyMarkdownFormat(
-                      prefix: '*',
-                      suffix: '*',
-                      placeholder: zh ? '心理描写' : 'italic',
-                    ),
-                  ),
-                  _MdToolbarButton(
-                    label: '❝',
-                    tooltip: zh ? '引用 / 行动 (> 文本)' : 'Blockquote',
-                    onTap: () => _applyMarkdownFormat(
-                      prefix: '> ',
-                      lineStart: true,
-                      placeholder: zh ? '引用或行动' : 'quote',
-                    ),
-                  ),
-                  _MdToolbarButton(
-                    label: '—',
-                    tooltip: zh ? '插入场景分隔线 (---)' : 'Scene Divider',
-                    onTap: () => _applyMarkdownFormat(
-                      prefix: '\n---\n\n',
-                      lineStart: true,
-                    ),
-                  ),
-                ] else
+                if (effectiveViewMode != StoryViewMode.preview)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _MdToolbarButton(
+                        label: 'H2',
+                        tooltip: zh ? '插入章节标题 (## 标题)' : 'Chapter Heading',
+                        onTap: () => _applyMarkdownFormat(
+                          prefix: '## ',
+                          lineStart: true,
+                          placeholder: zh ? '章节标题' : 'Chapter Title',
+                        ),
+                      ),
+                      _MdToolbarButton(
+                        label: 'B',
+                        bold: true,
+                        tooltip: zh ? '加粗 (**文本**)' : 'Bold',
+                        onTap: () => _applyMarkdownFormat(
+                          prefix: '**',
+                          suffix: '**',
+                          placeholder: zh ? '强调文本' : 'bold',
+                        ),
+                      ),
+                      _MdToolbarButton(
+                        label: 'I',
+                        italic: true,
+                        tooltip: zh ? '斜体 / 内心独白 (*文本*)' : 'Italic',
+                        onTap: () => _applyMarkdownFormat(
+                          prefix: '*',
+                          suffix: '*',
+                          placeholder: zh ? '心理描写' : 'italic',
+                        ),
+                      ),
+                      _MdToolbarButton(
+                        label: '❝',
+                        tooltip: zh ? '引用 / 行动 (> 文本)' : 'Blockquote',
+                        onTap: () => _applyMarkdownFormat(
+                          prefix: '> ',
+                          lineStart: true,
+                          placeholder: zh ? '引用或行动' : 'quote',
+                        ),
+                      ),
+                      _MdToolbarButton(
+                        label: '—',
+                        tooltip: zh ? '插入场景分隔线 (---)' : 'Scene Divider',
+                        onTap: () => _applyMarkdownFormat(
+                          prefix: '\n---\n\n',
+                          lineStart: true,
+                        ),
+                      ),
+                    ],
+                  )
+                else
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(Icons.menu_book_rounded, size: 13.5, color: primary),
                       const SizedBox(width: 6),
                       Text(
-                        zh ? 'Markdown 沉浸阅读模式 · 划选段落可直接配图' : 'Markdown Reader · Select any paragraph to illustrate',
+                        zh ? 'Markdown 沉浸阅读' : 'Markdown Reader',
                         style: Theme.of(context).textTheme.labelSmall
                             ?.copyWith(color: palette.mutedText),
                       ),
                     ],
                   ),
-                const Spacer(),
                 Text(
                   zh
                       ? '${metrics.effectiveChars} 字 · ${metrics.paragraphs} 段 · 约 ${assembled.estimatedTokens} tok · 触发 ${assembled.triggeredLorebook.length} 设定'
@@ -1232,14 +1405,31 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           // Main Story Canvas (Write / Split / Read)
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
-              child: _buildStoryCanvas(context, c, doc, cfg, zh, palette),
+              padding: EdgeInsets.fromLTRB(
+                compact ? 10 : 18,
+                compact ? 8 : 12,
+                compact ? 10 : 18,
+                8,
+              ),
+              child: _buildStoryCanvas(
+                context,
+                c,
+                doc,
+                cfg.copyWith(viewMode: effectiveViewMode),
+                zh,
+                palette,
+              ),
             ),
           ),
 
           // Bottom Action & Guidance Dock
           Container(
-            padding: const EdgeInsets.fromLTRB(18, 10, 18, 13),
+            padding: EdgeInsets.fromLTRB(
+              compact ? 10 : 18,
+              9,
+              compact ? 10 : 18,
+              11,
+            ),
             decoration: BoxDecoration(
               color: palette.panelBg,
               border: Border(top: BorderSide(color: palette.hairline)),
@@ -1275,35 +1465,43 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   ),
                 ),
                 const SizedBox(height: 9),
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    OutlinedButton.icon(
-                      onPressed: c.isGeneratingStory || !c.canUndoStory
-                          ? null
-                          : c.undoLastStoryContinuation,
-                      icon: const Icon(Icons.undo_rounded, size: 15),
-                      label: Text(zh ? '撤回' : 'Undo'),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: c.isGeneratingStory || !c.canUndoStory
+                              ? null
+                              : c.undoLastStoryContinuation,
+                          icon: const Icon(Icons.undo_rounded, size: 15),
+                          label: Text(zh ? '撤回' : 'Undo'),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          onPressed: c.isGeneratingStory || !c.canUndoStory
+                              ? null
+                              : () {
+                                  _flushPendingEdits();
+                                  unawaited(c.retryLastStoryContinuation());
+                                },
+                          icon: const Icon(Icons.refresh_rounded, size: 15),
+                          label: Text(zh ? '重写上段' : 'Retry'),
+                        ),
+                        const SizedBox(width: 6),
+                        OutlinedButton.icon(
+                          onPressed: c.isGeneratingStory
+                              ? null
+                              : _illustrateCurrentScene,
+                          icon: const Icon(Icons.palette_outlined, size: 15),
+                          label: Text(zh ? '为本段配图' : 'Illustrate'),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    OutlinedButton.icon(
-                      onPressed: c.isGeneratingStory || !c.canUndoStory
-                          ? null
-                          : () {
-                              _flushPendingEdits();
-                              unawaited(c.retryLastStoryContinuation());
-                            },
-                      icon: const Icon(Icons.refresh_rounded, size: 15),
-                      label: Text(zh ? '重写上段' : 'Retry'),
-                    ),
-                    const SizedBox(width: 6),
-                    OutlinedButton.icon(
-                      onPressed: c.isGeneratingStory
-                          ? null
-                          : _illustrateCurrentScene,
-                      icon: const Icon(Icons.palette_outlined, size: 15),
-                      label: Text(zh ? '为本段配图' : 'Illustrate'),
-                    ),
-                    const Spacer(),
                     if (c.isGeneratingStory)
                       FilledButton.icon(
                         onPressed: c.stopStoryGeneration,
@@ -1325,9 +1523,15 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         onPressed: () => unawaited(_triggerContinue()),
                         icon: const Icon(Icons.auto_awesome_rounded, size: 16),
                         label: Text(
-                          doc.adventureMode
-                              ? (zh ? '执行行动 ($mod+↵)' : 'Act ($mod+↵)')
-                              : (zh ? '续写故事 ($mod+↵)' : 'Continue ($mod+↵)'),
+                          compact
+                              ? (doc.adventureMode
+                                    ? (zh ? '执行行动' : 'Act')
+                                    : (zh ? '续写故事' : 'Continue'))
+                              : (doc.adventureMode
+                                    ? (zh ? '执行行动 ($mod+↵)' : 'Act ($mod+↵)')
+                                    : (zh
+                                          ? '续写故事 ($mod+↵)'
+                                          : 'Continue ($mod+↵)')),
                         ),
                       ),
                   ],
@@ -1455,8 +1659,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     StoryDocument doc,
     AssembledStoryContext assembled,
     bool zh,
-    StudioPalette palette,
-  ) {
+    StudioPalette palette, {
+    ValueChanged<int>? onTabChangeOverride,
+  }) {
     final triggeredIds = assembled.triggeredLorebook.map((e) => e.id).toSet();
 
     return Container(
@@ -1479,10 +1684,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 (value: 2, icon: null, label: zh ? '模型参数' : 'Model'),
               ],
               selected: _inspectorTab,
-              onChanged: (v) {
-                _flushPendingEdits();
-                setState(() => _inspectorTab = v);
-              },
+              onChanged:
+                  onTabChangeOverride ??
+                  (v) {
+                    _flushPendingEdits();
+                    setState(() => _inspectorTab = v);
+                  },
             ),
           ),
           Divider(height: 1, color: palette.hairline),

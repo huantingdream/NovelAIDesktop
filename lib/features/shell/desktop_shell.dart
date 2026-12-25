@@ -210,115 +210,136 @@ class _DesktopShellState extends State<DesktopShell>
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
     final zh = c.strings.zh;
+    final isMobileLayout =
+        MediaQuery.sizeOf(context).width < 760 || DesktopPlatform.isMobile;
 
-    return DropTarget(
-      onDragEntered: (_) => setState(() => _draggingOsFile = true),
-      onDragExited: (_) => setState(() => _draggingOsFile = false),
-      onDragDone: _handleOsDrop,
-      child: Stack(
-        children: [
-          CallbackShortcuts(
-            bindings: shortcuts,
-            child: Focus(
-              autofocus: true,
-              child: Scaffold(
-                backgroundColor: palette.canvasBg,
-                body: Row(
-                  children: [
-                    _SleekIconRail(controller: c, onOpenGuide: _openGuide),
-                    Container(width: 1, color: palette.hairline),
-                    Expanded(
-                      child: Column(
-                        children: [
-                          _FramelessTopBar(
-                            controller: c,
-                            onOpenGuide: _openGuide,
-                          ),
-                          Container(height: 1, color: palette.hairline),
-                          Expanded(
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                for (
-                                  var i = 0;
-                                  i < AppDestination.values.length;
-                                  i++
-                                )
-                                  if (_mountedPages.contains(i))
-                                    _LazyAnimatedPage(
-                                      active: currentIdx == i,
-                                      child: _buildPageByIndex(i),
-                                    ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+    final pageStack = Stack(
+      fit: StackFit.expand,
+      children: [
+        for (var i = 0; i < AppDestination.values.length; i++)
+          if (_mountedPages.contains(i))
+            _LazyAnimatedPage(
+              active: currentIdx == i,
+              child: _buildPageByIndex(i),
+            ),
+      ],
+    );
+
+    if (isMobileLayout) {
+      return Scaffold(
+        backgroundColor: palette.canvasBg,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _MobileTopBar(controller: c, onOpenGuide: _openGuide),
+              Container(height: 1, color: palette.hairline),
+              Expanded(child: pageStack),
+            ],
+          ),
+        ),
+        bottomNavigationBar: _MobileBottomNavBar(controller: c),
+      );
+    }
+
+    final desktopBody = Stack(
+      children: [
+        CallbackShortcuts(
+          bindings: shortcuts,
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              backgroundColor: palette.canvasBg,
+              body: Row(
+                children: [
+                  _SleekIconRail(controller: c, onOpenGuide: _openGuide),
+                  Container(width: 1, color: palette.hairline),
+                  Expanded(
+                    child: Column(
+                      children: [
+                        _FramelessTopBar(
+                          controller: c,
+                          onOpenGuide: _openGuide,
+                        ),
+                        Container(height: 1, color: palette.hairline),
+                        Expanded(child: pageStack),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
-          // Frosted OS File Dropzone Overlay
-          IgnorePointer(
-            ignoring: !_draggingOsFile,
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 160),
-              opacity: _draggingOsFile ? 1.0 : 0.0,
-              child: Container(
-                color: palette.canvasBg.withValues(alpha: 0.86),
-                child: Center(
-                  child: AnimatedScale(
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutBack,
-                    scale: _draggingOsFile ? 1.0 : 0.94,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 36,
-                        vertical: 28,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.panelBg,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: primary, width: 1.6),
-                        boxShadow: [
-                          BoxShadow(
-                            color: primary.withValues(alpha: 0.22),
-                            blurRadius: 32,
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.file_download_outlined,
-                            size: 40,
-                            color: primary,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            zh
-                                ? '松手导入 NovelAI 原图参数'
-                                : 'Drop NovelAI PNG to Import Metadata',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            zh ? '自动解析正向/负面提示词、多角色站位、模型、采样器与 Seed' : 'Parses prompts, characters, coords, model, sampler & seed',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
-                      ),
+        ),
+        // Frosted OS File Dropzone Overlay
+        IgnorePointer(
+          ignoring: !_draggingOsFile,
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 160),
+            opacity: _draggingOsFile ? 1.0 : 0.0,
+            child: Container(
+              color: palette.canvasBg.withValues(alpha: 0.86),
+              child: Center(
+                child: AnimatedScale(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutBack,
+                  scale: _draggingOsFile ? 1.0 : 0.94,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 36,
+                      vertical: 28,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.panelBg,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: primary, width: 1.6),
+                      boxShadow: [
+                        BoxShadow(
+                          color: primary.withValues(alpha: 0.22),
+                          blurRadius: 32,
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.file_download_outlined,
+                          size: 40,
+                          color: primary,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          zh
+                              ? '松手导入 NovelAI 原图参数'
+                              : 'Drop NovelAI PNG to Import Metadata',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          zh ? '自动解析正向/负面提示词、多角色站位、模型、采样器与 Seed' : 'Parses prompts, characters, coords, model, sampler & seed',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+
+    if (DesktopPlatform.isMobile) {
+      return desktopBody;
+    }
+
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _draggingOsFile = true),
+      onDragExited: (_) => setState(() => _draggingOsFile = false),
+      onDragDone: _handleOsDrop,
+      child: desktopBody,
     );
   }
 }
@@ -796,6 +817,136 @@ class _FramelessTopBar extends StatelessWidget {
           const SizedBox(width: 8),
           const WindowsCaptionControls(),
         ],
+      ),
+    );
+  }
+}
+
+/// Compact top bar for Android / iOS / narrow screens.
+class _MobileTopBar extends StatelessWidget {
+  const _MobileTopBar({required this.controller, required this.onOpenGuide});
+
+  final AppController controller;
+  final VoidCallback onOpenGuide;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final zh = controller.strings.zh;
+    final dest = controller.destination;
+
+    return Container(
+      height: 46,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      color: palette.sidebarBg,
+      child: Row(
+        children: [
+          if (dest == AppDestination.studio) ...[
+            StudioTopPill(
+              icon: Icons.palette_outlined,
+              label: zh ? '生图' : 'Image',
+              active: controller.studioMode == StudioWorkspaceMode.image,
+              accent: controller.studioMode == StudioWorkspaceMode.image,
+              onTap: () => controller.setStudioMode(StudioWorkspaceMode.image),
+            ),
+            const SizedBox(width: 4),
+            StudioTopPill(
+              icon: Icons.auto_stories_outlined,
+              label: zh ? '写文' : 'Story',
+              active: controller.studioMode == StudioWorkspaceMode.story,
+              accent: controller.studioMode == StudioWorkspaceMode.story,
+              onTap: () => controller.setStudioMode(StudioWorkspaceMode.story),
+            ),
+          ] else ...[
+            Text(
+              dest.label(zh),
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+          ],
+          const Spacer(),
+          Flexible(
+            child: TopBarAccountCapsule(
+              isLoggedIn: controller.isLoggedIn,
+              subscription: controller.subscription,
+              zh: zh,
+              onTap: () => controller.selectDestination(AppDestination.account),
+            ),
+          ),
+          const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+            icon: Icon(
+              Icons.help_outline_rounded,
+              size: 18,
+              color: palette.mutedText,
+            ),
+            onPressed: onOpenGuide,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Touch-friendly 5-destination bottom navigation bar for Android & iOS.
+class _MobileBottomNavBar extends StatelessWidget {
+  const _MobileBottomNavBar({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final dest = controller.destination;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.sidebarBg,
+        border: Border(top: BorderSide(color: palette.hairline)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 58,
+          child: Row(
+            children: [
+              for (final item in AppDestination.values)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => controller.selectDestination(item),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          dest == item ? item.selectedIcon : item.icon,
+                          size: 21,
+                          color: dest == item ? primary : palette.mutedText,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          item.label(controller.strings.zh),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: dest == item
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: dest == item ? primary : palette.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

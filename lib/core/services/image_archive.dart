@@ -65,7 +65,16 @@ class ImageArchiveService {
   }
 
   Future<String> resolveDefaultRootDir() async {
+    if (Platform.isAndroid) {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) {
+        return p.join(ext.path, 'NovelAI', 'Output');
+      }
+    }
     final docs = await getApplicationDocumentsDirectory();
+    if (Platform.isIOS) {
+      return p.join(docs.path, 'NovelAI', 'Output');
+    }
     return p.join(docs.path, 'NovelAIDesktop', 'Output');
   }
 

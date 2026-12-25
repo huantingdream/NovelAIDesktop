@@ -141,65 +141,67 @@ class StudioSegment<T> extends StatelessWidget {
         borderRadius: BorderRadius.circular(9),
         border: Border.all(color: palette.hairline),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: items.map((item) {
-          final isSelected = item.value == selected;
-          return MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              onTap: () => onChanged(item.value),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                curve: Curves.easeOutCubic,
-                padding: EdgeInsets.symmetric(
-                  horizontal: compact ? 9 : 12,
-                  vertical: compact ? 4 : 5,
-                ),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? (isDark ? palette.hoverBg : palette.panelBg)
-                      : (isDark ? palette.hoverBg : palette.panelBg).withValues(
-                          alpha: 0.0,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: items.map((item) {
+            final isSelected = item.value == selected;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onChanged(item.value),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  curve: Curves.easeOutCubic,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 9 : 12,
+                    vertical: compact ? 4 : 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isSelected
+                        ? (isDark ? palette.hoverBg : palette.panelBg)
+                        : (isDark ? palette.hoverBg : palette.panelBg)
+                              .withValues(alpha: 0.0),
+                    borderRadius: BorderRadius.circular(7),
+                    boxShadow: isSelected && !isDark
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.06),
+                              blurRadius: 4,
+                              offset: const Offset(0, 1),
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (item.icon != null) ...[
+                        Icon(
+                          item.icon,
+                          size: 13.5,
+                          color: isSelected ? primary : palette.mutedText,
                         ),
-                  borderRadius: BorderRadius.circular(7),
-                  boxShadow: isSelected && !isDark
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.06),
-                            blurRadius: 4,
-                            offset: const Offset(0, 1),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (item.icon != null) ...[
-                      Icon(
-                        item.icon,
-                        size: 13.5,
-                        color: isSelected ? primary : palette.mutedText,
+                        const SizedBox(width: 5),
+                      ],
+                      Text(
+                        item.label,
+                        style: TextStyle(
+                          fontSize: compact ? 11.5 : 12,
+                          fontWeight: isSelected
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: isSelected ? onSurface : palette.mutedText,
+                        ),
                       ),
-                      const SizedBox(width: 5),
                     ],
-                    Text(
-                      item.label,
-                      style: TextStyle(
-                        fontSize: compact ? 11.5 : 12,
-                        fontWeight: isSelected
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: isSelected ? onSurface : palette.mutedText,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
-            ),
-          );
-        }).toList(),
+            );
+          }).toList(),
+        ),
       ),
     );
   }
