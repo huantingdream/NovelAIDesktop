@@ -1,0 +1,630 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../../core/platform/desktop_platform.dart';
+import '../../core/theme/app_theme.dart';
+
+/// Sleek 34×19 macOS-inspired toggle switch replacing bulky Material switches.
+class StudioSwitch extends StatelessWidget {
+  const StudioSwitch({super.key, required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => onChanged(!value),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          width: 34,
+          height: 19,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            color: value ? primary : palette.hairline,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: AnimatedAlign(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 15,
+              height: 15,
+              decoration: BoxDecoration(
+                color: value
+                    ? Theme.of(context).colorScheme.onPrimary
+                    : Colors.white.withValues(alpha: 0.9),
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.2),
+                    blurRadius: 3,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact toggle row with label + StudioSwitch.
+class StudioSwitchRow extends StatelessWidget {
+  const StudioSwitchRow({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+  });
+
+  final String label;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return InkWell(
+      onTap: () => onChanged(!value),
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w500),
+                  ),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: palette.mutedText, fontSize: 10.5),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            StudioSwitch(value: value, onChanged: onChanged),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Refined sliding-pill segmented control without clunky checkmarks.
+class StudioSegment<T> extends StatelessWidget {
+  const StudioSegment({
+    super.key,
+    required this.items,
+    required this.selected,
+    required this.onChanged,
+    this.compact = false,
+  });
+
+  final List<({T value, String label, IconData? icon})> items;
+  final T selected;
+  final ValueChanged<T> onChanged;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final primary = Theme.of(context).colorScheme.primary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Container(
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: palette.inputBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: palette.hairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: items.map((item) {
+          final isSelected = item.value == selected;
+          return MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => onChanged(item.value),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.symmetric(
+                  horizontal: compact ? 9 : 12,
+                  vertical: compact ? 4 : 5,
+                ),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? (isDark ? palette.hoverBg : palette.panelBg)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(7),
+                  boxShadow: isSelected && !isDark
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.06),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (item.icon != null) ...[
+                      Icon(
+                        item.icon,
+                        size: 13.5,
+                        color: isSelected ? primary : palette.mutedText,
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    Text(
+                      item.label,
+                      style: TextStyle(
+                        fontSize: compact ? 11.5 : 12,
+                        fontWeight: isSelected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: isSelected ? onSurface : palette.mutedText,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+/// Hover-reactive translucent pill button for the unified frameless titlebar.
+class StudioTopPill extends StatefulWidget {
+  const StudioTopPill({
+    super.key,
+    required this.icon,
+    this.label,
+    this.active = false,
+    this.accent = false,
+    this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String? label;
+  final bool active;
+  final bool accent;
+  final String? tooltip;
+  final VoidCallback onTap;
+
+  @override
+  State<StudioTopPill> createState() => _StudioTopPillState();
+}
+
+class _StudioTopPillState extends State<StudioTopPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    final fg = widget.active || widget.accent
+        ? primary
+        : (_hovered ? onSurface : palette.mutedText);
+
+    final pill = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 28,
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.label == null ? 7 : 9,
+          ),
+          decoration: BoxDecoration(
+            color: widget.active
+                ? palette.accentSoft
+                : (_hovered ? palette.hoverBg : Colors.transparent),
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(
+              color: widget.active
+                  ? primary.withValues(alpha: 0.45)
+                  : (_hovered ? palette.hairline : Colors.transparent),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, size: 14.5, color: fg),
+              if (widget.label != null) ...[
+                const SizedBox(width: 5),
+                Text(
+                  widget.label!,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: widget.active
+                        ? FontWeight.w600
+                        : FontWeight.w500,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
+      return Tooltip(message: widget.tooltip!, child: pill);
+    }
+    return pill;
+  }
+}
+
+/// Visual aspect-ratio preset card showing a miniature proportional frame.
+class AspectRatioTile extends StatefulWidget {
+  const AspectRatioTile({
+    super.key,
+    required this.label,
+    required this.width,
+    required this.height,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final int width;
+  final int height;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<AspectRatioTile> createState() => _AspectRatioTileState();
+}
+
+class _AspectRatioTileState extends State<AspectRatioTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final ratio = widget.width / widget.height;
+    final iconW = ratio >= 1 ? 15.0 : (15.0 * ratio).clamp(8.0, 15.0);
+    final iconH = ratio >= 1 ? (15.0 / ratio).clamp(8.0, 15.0) : 15.0;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: widget.selected
+                ? palette.accentSoft
+                : (_hovered ? palette.hoverBg : palette.inputBg),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: widget.selected
+                  ? primary.withValues(alpha: 0.75)
+                  : palette.hairline,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 16,
+                height: 16,
+                child: Center(
+                  child: Container(
+                    width: iconW,
+                    height: iconH,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(2.5),
+                      border: Border.all(
+                        color: widget.selected ? primary : palette.mutedText,
+                        width: 1.4,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    widget.label,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: widget.selected
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      color: widget.selected
+                          ? primary
+                          : Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                  Text(
+                    '${widget.width}×${widget.height}',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      color: palette.mutedText,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Signature luminous gradient Generate CTA with keycap shortcut badge.
+class StudioGenerateButton extends StatefulWidget {
+  const StudioGenerateButton({
+    super.key,
+    required this.label,
+    required this.costBadge,
+    required this.loading,
+    required this.onTap,
+  });
+
+  final String label;
+  final String costBadge;
+  final bool loading;
+  final VoidCallback onTap;
+
+  @override
+  State<StudioGenerateButton> createState() => _StudioGenerateButtonState();
+}
+
+class _StudioGenerateButtonState extends State<StudioGenerateButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final mod = DesktopPlatform.primaryModifierLabel;
+
+    return MouseRegion(
+      cursor: widget.loading
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.loading ? null : widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: widget.loading
+                  ? [
+                      cs.primary.withValues(alpha: 0.55),
+                      cs.secondary.withValues(alpha: 0.55),
+                    ]
+                  : [cs.primary, Color.lerp(cs.primary, cs.secondary, 0.42)!],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(11),
+            boxShadow: [
+              BoxShadow(
+                color: cs.primary.withValues(alpha: _hovered ? 0.36 : 0.2),
+                blurRadius: _hovered ? 18 : 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (widget.loading)
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: cs.onPrimary,
+                  ),
+                )
+              else
+                Icon(Icons.auto_awesome_rounded, size: 17, color: cs.onPrimary),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  widget.label,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: cs.onPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.1,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: cs.onPrimary.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  widget.costBadge,
+                  style: TextStyle(
+                    color: cs.onPrimary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                decoration: BoxDecoration(
+                  color: cs.onPrimary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  '$mod↵',
+                  style: TextStyle(
+                    color: cs.onPrimary.withValues(alpha: 0.9),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Custom minimalist window caption controls rendered on Windows only
+/// (macOS uses native traffic lights embedded seamlessly in our sidebar).
+class WindowsCaptionControls extends StatefulWidget {
+  const WindowsCaptionControls({super.key});
+
+  @override
+  State<WindowsCaptionControls> createState() => _WindowsCaptionControlsState();
+}
+
+class _WindowsCaptionControlsState extends State<WindowsCaptionControls> {
+  bool _isMaximized = false;
+
+  void _minimize() {
+    try {
+      WindowManager.instance.getCurrent()?.minimize();
+    } catch (_) {}
+  }
+
+  void _toggleMaximize() {
+    try {
+      final win = WindowManager.instance.getCurrent();
+      if (win == null) return;
+      if (win.isMaximized) {
+        win.unmaximize();
+        setState(() => _isMaximized = false);
+      } else {
+        win.maximize();
+        setState(() => _isMaximized = true);
+      }
+    } catch (_) {}
+  }
+
+  void _close() {
+    try {
+      WindowManager.instance.getCurrent()?.close();
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!DesktopPlatform.isWindows) return const SizedBox.shrink();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _WinBtn(icon: Icons.remove_rounded, onTap: _minimize),
+        _WinBtn(
+          icon: _isMaximized
+              ? Icons.filter_none_rounded
+              : Icons.crop_square_rounded,
+          size: 13,
+          onTap: _toggleMaximize,
+        ),
+        _WinBtn(icon: Icons.close_rounded, isClose: true, onTap: _close),
+      ],
+    );
+  }
+}
+
+class _WinBtn extends StatefulWidget {
+  const _WinBtn({
+    required this.icon,
+    required this.onTap,
+    this.isClose = false,
+    this.size = 15,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool isClose;
+  final double size;
+
+  @override
+  State<_WinBtn> createState() => _WinBtnState();
+}
+
+class _WinBtnState extends State<_WinBtn> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final bg = _hovered
+        ? (widget.isClose ? const Color(0xFFE81123) : palette.hoverBg)
+        : Colors.transparent;
+    final fg = _hovered && widget.isClose
+        ? Colors.white
+        : Theme.of(context).colorScheme.onSurface;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          width: 40,
+          height: 44,
+          color: bg,
+          alignment: Alignment.center,
+          child: Icon(widget.icon, size: widget.size, color: fg),
+        ),
+      ),
+    );
+  }
+}

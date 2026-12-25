@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
@@ -11,6 +12,8 @@ import '../../core/models/prompt_models.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
+import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/studio_controls.dart';
 
 class GalleryPage extends StatefulWidget {
   const GalleryPage({super.key, required this.controller});
@@ -23,14 +26,38 @@ class GalleryPage extends StatefulWidget {
 
 class _GalleryPageState extends State<GalleryPage> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
   String _selectedFolder = '';
   bool _favoritesOnly = false;
   String? _selectedPath;
+  int _visibleCount = 48;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScroll);
+  }
+
+  void _onScroll() {
+    if (_scrollCtrl.position.pixels >=
+        _scrollCtrl.position.maxScrollExtent - 360) {
+      if (_visibleCount < widget.controller.galleryItems.length) {
+        setState(() => _visibleCount += 48);
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _scrollCtrl.removeListener(_onScroll);
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _selectItem(GalleryItem item) {
+    setState(() => _selectedPath = item.path);
+    unawaited(widget.controller.ensureGalleryMetaLoaded(item.path));
   }
 
   Future<void> _inspectExternalPng() async {
@@ -99,7 +126,7 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final colorScheme = Theme.of(context).colorScheme;
+    final palette = StudioPalette.of(context);
     final query = _searchCtrl.text.trim().toLowerCase();
 
     final folders = c.galleryItems.map((i) => i.folderName).toSet().toList()
@@ -120,15 +147,20 @@ class _GalleryPageState extends State<GalleryPage> {
           (meta?.seed?.toString().contains(query) ?? false);
     }).toList();
 
+    final paged = filtered.take(_visibleCount).toList();
     final selectedItem = _selectedPath != null
         ? filtered.where((i) => i.path == _selectedPath).firstOrNull
         : (filtered.isNotEmpty ? filtered.first : null);
 
+    if (selectedItem != null && selectedItem.meta == null) {
+      unawaited(c.ensureGalleryMetaLoaded(selectedItem.path));
+    }
+
     return Column(
       children: [
-        // Filter toolbar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        Container(
+          color: palette.panelBg,
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -142,47 +174,50 @@ class _GalleryPageState extends State<GalleryPage> {
                     child: TextField(
                       controller: _searchCtrl,
                       decoration: InputDecoration(
-                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        prefixIcon: const Icon(Icons.search_rounded, size: 17),
                         hintText: zh
-                            ? '按提示词 / Seed / 模型 / 文件名搜索...'
-                            : 'Search prompt, seed, model...',
+                            ? '按文件名 / 提示词 / Seed 搜索...'
+                            : 'Search filename, prompt, seed...',
                       ),
                       onChanged: (_) => setState(() {}),
                     ),
                   ),
-                  FilterChip(
-                    selected: _favoritesOnly,
-                    avatar: Icon(
-                      _favoritesOnly
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      size: 16,
-                    ),
-                    label: Text(zh ? '仅看收藏' : 'Favorites'),
-                    onSelected: (v) => setState(() => _favoritesOnly = v),
+                  StudioTopPill(
+                    icon: _favoritesOnly
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    label: zh ? '仅看收藏' : 'Favorites',
+                    active: _favoritesOnly,
+                    onTap: () =>
+                        setState(() => _favoritesOnly = !_favoritesOnly),
                   ),
-                  OutlinedButton.icon(
-                    onPressed: c.isScanningGallery ? null : c.refreshGallery,
-                    icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: Text(
-                      zh
-                          ? '刷新 (${c.galleryItems.length})'
-                          : 'Refresh (${c.galleryItems.length})',
-                    ),
+                  StudioTopPill(
+                    icon: Icons.refresh_rounded,
+                    label: zh
+                        ? '刷新 (${c.galleryItems.length})'
+                        : 'Refresh (${c.galleryItems.length})',
+                    onTap: () {
+                      if (!c.isScanningGallery) unawaited(c.refreshGallery());
+                    },
                   ),
-                  OutlinedButton.icon(
-                    onPressed: c.effectiveSaveRootDir.isEmpty
-                        ? null
-                        : () => PlatformOpener.openDirectory(
-                            c.effectiveSaveRootDir,
-                          ),
-                    icon: const Icon(Icons.folder_open_rounded, size: 16),
-                    label: Text(zh ? '打开存图目录' : 'Open Folder'),
+                  StudioTopPill(
+                    icon: Icons.folder_open_rounded,
+                    label: zh ? '打开存图目录' : 'Open Folder',
+                    onTap: () {
+                      if (c.effectiveSaveRootDir.isNotEmpty) {
+                        unawaited(
+                          PlatformOpener.openDirectory(c.effectiveSaveRootDir),
+                        );
+                      }
+                    },
                   ),
                   FilledButton.tonalIcon(
                     onPressed: _inspectExternalPng,
-                    icon: const Icon(Icons.image_search_outlined, size: 16),
-                    label: Text(zh ? '外部 PNG 读图导参' : 'Import External PNG'),
+                    icon: const Icon(Icons.image_search_outlined, size: 15),
+                    label: Text(
+                      zh ? '外部 PNG 读图导参' : 'Import External PNG',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
                 ],
               ),
@@ -209,7 +244,7 @@ class _GalleryPageState extends State<GalleryPage> {
             ],
           ),
         ),
-        const Divider(height: 1),
+        Container(height: 1, color: palette.hairline),
         Expanded(
           child: filtered.isEmpty
               ? Center(
@@ -220,15 +255,15 @@ class _GalleryPageState extends State<GalleryPage> {
                       children: [
                         Icon(
                           Icons.photo_library_outlined,
-                          size: 48,
-                          color: colorScheme.onSurfaceVariant,
+                          size: 46,
+                          color: palette.mutedText,
                         ),
                         const SizedBox(height: 12),
                         Text(
                           zh
                               ? '当前存图目录下还没有图片'
                               : 'No images found in save folder',
-                          style: Theme.of(context).textTheme.titleMedium,
+                          style: Theme.of(context).textTheme.titleSmall,
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -238,7 +273,7 @@ class _GalleryPageState extends State<GalleryPage> {
                                     : 'Configure a save folder in Settings')
                               : c.effectiveSaveRootDir,
                           style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: colorScheme.onSurfaceVariant),
+                              ?.copyWith(color: palette.mutedText),
                         ),
                       ],
                     ),
@@ -248,98 +283,30 @@ class _GalleryPageState extends State<GalleryPage> {
                   builder: (context, constraints) {
                     final showInspectorSide = constraints.maxWidth >= 900;
                     final gridCols = showInspectorSide
-                        ? ((constraints.maxWidth - 360) ~/ 170).clamp(2, 6)
-                        : (constraints.maxWidth ~/ 170).clamp(2, 5);
+                        ? ((constraints.maxWidth - 360) ~/ 176).clamp(2, 6)
+                        : (constraints.maxWidth ~/ 176).clamp(2, 5);
 
                     final grid = GridView.builder(
+                      controller: _scrollCtrl,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+                      addAutomaticKeepAlives: false,
                       padding: const EdgeInsets.all(14),
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                         crossAxisCount: gridCols,
-                        mainAxisSpacing: 10,
-                        crossAxisSpacing: 10,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
                         childAspectRatio: 0.78,
                       ),
-                      itemCount: filtered.length,
+                      itemCount: paged.length,
                       itemBuilder: (context, idx) {
-                        final item = filtered[idx];
+                        final item = paged[idx];
                         final active = selectedItem?.path == item.path;
-                        return InkWell(
-                          onTap: () =>
-                              setState(() => _selectedPath = item.path),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerLow,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: active
-                                    ? colorScheme.primary
-                                    : colorScheme.outlineVariant,
-                                width: active ? 2 : 1,
-                              ),
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.file(
-                                  File(item.path),
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 360,
-                                  errorBuilder: (_, _, _) => const Center(
-                                    child: Icon(Icons.broken_image_outlined),
-                                  ),
-                                ),
-                                Positioned(
-                                  top: 6,
-                                  right: 6,
-                                  child: InkWell(
-                                    onTap: () =>
-                                        c.toggleFavoriteImage(item.path),
-                                    child: Container(
-                                      padding: const EdgeInsets.all(4),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black54,
-                                        borderRadius: BorderRadius.circular(20),
-                                      ),
-                                      child: Icon(
-                                        item.isFavorite
-                                            ? Icons.favorite_rounded
-                                            : Icons.favorite_border_rounded,
-                                        size: 15,
-                                        color: item.isFavorite
-                                            ? Colors.pinkAccent
-                                            : Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                Positioned(
-                                  left: 0,
-                                  right: 0,
-                                  bottom: 0,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 5,
-                                    ),
-                                    color: Colors.black.withValues(alpha: 0.65),
-                                    child: Text(
-                                      item.meta?.seed != null
-                                          ? 'Seed ${item.meta!.seed}'
-                                          : item.fileName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                        return _GalleryThumbCard(
+                          item: item,
+                          active: active,
+                          onTap: () => _selectItem(item),
+                          onToggleFavorite: () =>
+                              c.toggleFavoriteImage(item.path),
                         );
                       },
                     );
@@ -351,10 +318,13 @@ class _GalleryPageState extends State<GalleryPage> {
                     return Row(
                       children: [
                         Expanded(child: grid),
-                        const VerticalDivider(width: 1),
+                        Container(width: 1, color: palette.hairline),
                         SizedBox(
                           width: 360,
-                          child: _buildInspector(context, selectedItem, zh),
+                          child: Material(
+                            color: palette.panelBg,
+                            child: _buildInspector(context, selectedItem, zh),
+                          ),
                         ),
                       ],
                     );
@@ -368,6 +338,7 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget _buildInspector(BuildContext context, GalleryItem item, bool zh) {
     final c = widget.controller;
     final meta = item.meta;
+    final palette = StudioPalette.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
@@ -379,14 +350,25 @@ class _GalleryPageState extends State<GalleryPage> {
           Container(
             height: 260,
             decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerLowest,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: colorScheme.outlineVariant),
+              color: palette.canvasBg,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: palette.hairline),
             ),
             clipBehavior: Clip.antiAlias,
             child: InteractiveViewer(
               maxScale: 4,
-              child: Image.file(File(item.path), fit: BoxFit.contain),
+              child: Image.file(
+                File(item.path),
+                fit: BoxFit.contain,
+                frameBuilder: (ctx, child, frame, wasSync) {
+                  if (wasSync) return child;
+                  return AnimatedOpacity(
+                    opacity: frame == null ? 0 : 1,
+                    duration: const Duration(milliseconds: 180),
+                    child: child,
+                  );
+                },
+              ),
             ),
           ),
           const SizedBox(height: 10),
@@ -407,31 +389,39 @@ class _GalleryPageState extends State<GalleryPage> {
                     Text(
                       '${item.folderName} · ${(item.fileSize / 1024).round()} KB',
                       style: textTheme.labelSmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                        color: palette.mutedText,
                       ),
                     ),
                   ],
                 ),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: zh ? '收藏' : 'Favorite',
                 onPressed: () => c.toggleFavoriteImage(item.path),
                 icon: Icon(
                   item.isFavorite
                       ? Icons.favorite_rounded
                       : Icons.favorite_border_rounded,
+                  size: 18,
                   color: item.isFavorite ? Colors.pinkAccent : null,
                 ),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: zh ? '在系统文件夹中显示' : 'Reveal in folder',
                 onPressed: () => PlatformOpener.revealFile(item.path),
-                icon: const Icon(Icons.folder_open_rounded),
+                icon: const Icon(Icons.folder_open_rounded, size: 18),
               ),
               IconButton(
+                visualDensity: VisualDensity.compact,
                 tooltip: zh ? '删除文件' : 'Delete file',
                 onPressed: () => _confirmDelete(item),
-                icon: Icon(Icons.delete_outline, color: colorScheme.error),
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  color: colorScheme.error,
+                ),
               ),
             ],
           ),
@@ -440,14 +430,15 @@ class _GalleryPageState extends State<GalleryPage> {
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerLow,
+                color: palette.elevatedBg,
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.hairline),
               ),
               child: Text(
                 zh
-                    ? '未在此图片中检测到 NovelAI 元数据。'
+                    ? '未在此图片中检测到 NovelAI 元数据（或正在按需解析）。'
                     : 'No NovelAI PNG metadata detected in this file.',
-                style: textTheme.bodySmall,
+                style: textTheme.bodySmall?.copyWith(color: palette.mutedText),
               ),
             )
           else ...[
@@ -457,6 +448,7 @@ class _GalleryPageState extends State<GalleryPage> {
               children: [
                 if (meta.modelLabel.isNotEmpty)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       meta.modelLabel,
                       style: const TextStyle(fontSize: 11),
@@ -464,6 +456,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 if (meta.width != null && meta.height != null)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       '${meta.width}×${meta.height}',
                       style: const TextStyle(fontSize: 11),
@@ -471,6 +464,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 if (meta.steps != null)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       'Steps ${meta.steps}',
                       style: const TextStyle(fontSize: 11),
@@ -478,6 +472,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 if (meta.scale != null)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       'CFG ${meta.scale}',
                       style: const TextStyle(fontSize: 11),
@@ -485,6 +480,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 if (meta.sampler.isNotEmpty)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       meta.sampler,
                       style: const TextStyle(fontSize: 11),
@@ -492,6 +488,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 if (meta.seed != null)
                   Chip(
+                    visualDensity: VisualDensity.compact,
                     label: Text(
                       'Seed ${meta.seed}',
                       style: const TextStyle(fontSize: 11),
@@ -509,7 +506,7 @@ class _GalleryPageState extends State<GalleryPage> {
                     c.importMetadataToStudio(meta);
                     c.selectDestination(AppDestination.studio);
                   },
-                  icon: const Icon(Icons.publish_rounded, size: 16),
+                  icon: const Icon(Icons.publish_rounded, size: 15),
                   label: Text(zh ? '全部导回工坊' : 'Import All to Studio'),
                 ),
                 OutlinedButton(
@@ -587,6 +584,149 @@ class _GalleryPageState extends State<GalleryPage> {
   }
 }
 
+class _GalleryThumbCard extends StatefulWidget {
+  const _GalleryThumbCard({
+    required this.item,
+    required this.active,
+    required this.onTap,
+    required this.onToggleFavorite,
+  });
+
+  final GalleryItem item;
+  final bool active;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFavorite;
+
+  @override
+  State<_GalleryThumbCard> createState() => _GalleryThumbCardState();
+}
+
+class _GalleryThumbCardState extends State<_GalleryThumbCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final item = widget.item;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: palette.elevatedBg,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: widget.active
+                  ? primary
+                  : (_hovered
+                        ? primary.withValues(alpha: 0.45)
+                        : palette.hairline),
+              width: widget.active ? 2 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              AnimatedScale(
+                scale: _hovered ? 1.035 : 1.0,
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                child: Image.file(
+                  File(item.path),
+                  fit: BoxFit.cover,
+                  cacheWidth: 360,
+                  frameBuilder: (ctx, child, frame, wasSync) {
+                    if (wasSync) return child;
+                    return AnimatedOpacity(
+                      opacity: frame == null ? 0 : 1,
+                      duration: const Duration(milliseconds: 200),
+                      child: child,
+                    );
+                  },
+                  errorBuilder: (_, _, _) =>
+                      const Center(child: Icon(Icons.broken_image_outlined)),
+                ),
+              ),
+              Positioned(
+                top: 6,
+                right: 6,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 140),
+                  opacity: _hovered || item.isFavorite ? 1.0 : 0.0,
+                  child: GestureDetector(
+                    onTap: widget.onToggleFavorite,
+                    child: Container(
+                      padding: const EdgeInsets.all(5),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.58),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        item.isFavorite
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        size: 14,
+                        color: item.isFavorite
+                            ? Colors.pinkAccent
+                            : Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 140),
+                  opacity: _hovered || widget.active ? 1.0 : 0.78,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.72),
+                        ],
+                      ),
+                    ),
+                    child: Text(
+                      item.meta?.seed != null
+                          ? 'Seed ${item.meta!.seed}'
+                          : item.fileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _MetaTextBox extends StatelessWidget {
   const _MetaTextBox({
     required this.title,
@@ -600,13 +740,13 @@ class _MetaTextBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final palette = StudioPalette.of(context);
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colorScheme.outlineVariant),
+        color: palette.inputBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: palette.hairline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -25,6 +25,8 @@ class NovelAiDesktopApp extends StatelessWidget {
           supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
           localizationsDelegates: GlobalMaterialLocalizations.delegates,
           theme: AppTheme.build(controller.themePreset),
+          themeAnimationDuration: const Duration(milliseconds: 240),
+          themeAnimationCurve: Curves.easeOutCubic,
           home: DesktopShell(controller: controller),
         );
       },

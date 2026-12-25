@@ -5,6 +5,7 @@ import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/studio_controls.dart';
 import 'studio_snippets_drawer.dart';
 
 class CharacterPromptsPanel extends StatefulWidget {
@@ -63,7 +64,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: palette.mutedText),
                 ),
-                Switch(
+                StudioSwitch(
                   value: config.useCoords,
                   onChanged: (v) =>
                       c.updateConfig(config.copyWith(useCoords: v)),

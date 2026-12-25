@@ -43,6 +43,7 @@ dependencies:
   uuid: ^4.5.1
   intl: ^0.20.2
   desktop_drop: ^0.8.4
+  window_manager: ^0.7.2
 
 dev_dependencies:
   flutter_test:

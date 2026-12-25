@@ -9,6 +9,8 @@ import '../models/prompt_models.dart';
 import 'png_metadata.dart';
 
 class ImageArchiveService {
+  final Map<String, ({int modifiedMs, ParsedPngMeta? meta})> _metaCache = {};
+
   static String safeSegment(String input) {
     final cleaned = input
         .replaceAll(RegExp(r'[\x00-\x1f\\/:*?"<>|]'), '_')
@@ -110,10 +112,12 @@ class ImageArchiveService {
     return targetPath;
   }
 
+  /// Fast phase-1 scan: lists image files without blocking on full PNG reads,
+  /// reusing cached metadata where available for instant gallery rendering.
   Future<List<GalleryItem>> scanGallery({
     required String rootDir,
     required Set<String> favoritePaths,
-    int limit = 400,
+    int limit = 600,
   }) async {
     final dir = Directory(rootDir);
     if (!await dir.exists()) return const [];
@@ -140,32 +144,46 @@ class ImageArchiveService {
     }
     stats.sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
 
-    final items = <GalleryItem>[];
-    for (final entry in stats.take(limit)) {
+    return stats.take(limit).map((entry) {
       final filePath = entry.file.path;
       final relDir = p.relative(p.dirname(filePath), from: rootDir);
-      ParsedPngMeta? meta;
-      if (p.extension(filePath).toLowerCase() == '.png') {
-        try {
-          // Read full PNG only up to reasonable size for metadata parsing
-          if (entry.stat.size <= 32 * 1024 * 1024) {
-            final bytes = await entry.file.readAsBytes();
-            meta = PngMetadataParser.tryParse(bytes);
-          }
-        } catch (_) {}
-      }
-      items.add(
-        GalleryItem(
-          path: filePath,
-          fileName: p.basename(filePath),
-          folderName: relDir == '.' ? '根目录' : relDir,
-          modifiedAt: entry.stat.modified,
-          fileSize: entry.stat.size,
-          isFavorite: favoritePaths.contains(filePath),
-          meta: meta,
-        ),
+      final modMs = entry.stat.modified.millisecondsSinceEpoch;
+      final cached = _metaCache[filePath];
+      final meta = (cached != null && cached.modifiedMs == modMs)
+          ? cached.meta
+          : null;
+
+      return GalleryItem(
+        path: filePath,
+        fileName: p.basename(filePath),
+        folderName: relDir == '.' ? '根目录' : relDir,
+        modifiedAt: entry.stat.modified,
+        fileSize: entry.stat.size,
+        isFavorite: favoritePaths.contains(filePath),
+        meta: meta,
       );
+    }).toList();
+  }
+
+  /// Phase-2 lazy loader: parses and caches PNG metadata on demand.
+  Future<ParsedPngMeta?> loadMetadataLazy(String filePath) async {
+    if (p.extension(filePath).toLowerCase() != '.png') return null;
+    final file = File(filePath);
+    if (!await file.exists()) return null;
+    final stat = await file.stat();
+    final modMs = stat.modified.millisecondsSinceEpoch;
+    final cached = _metaCache[filePath];
+    if (cached != null && cached.modifiedMs == modMs) {
+      return cached.meta;
     }
-    return items;
+    if (stat.size > 32 * 1024 * 1024) return null;
+    try {
+      final bytes = await file.readAsBytes();
+      final parsed = PngMetadataParser.tryParse(bytes);
+      _metaCache[filePath] = (modifiedMs: modMs, meta: parsed);
+      return parsed;
+    } catch (_) {
+      return null;
+    }
   }
 }

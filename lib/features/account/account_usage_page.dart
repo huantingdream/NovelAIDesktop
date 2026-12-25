@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/services/usage_analytics.dart';
 import '../../shared/widgets/section_card.dart';
+import '../../shared/widgets/studio_controls.dart';
 
 class AccountUsagePage extends StatefulWidget {
   const AccountUsagePage({super.key, required this.controller});
@@ -104,24 +105,26 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SegmentedButton<bool>(
-                    segments: [
-                      ButtonSegment(
-                        value: false,
-                        icon: const Icon(Icons.key_rounded, size: 16),
-                        label: Text(
-                          zh ? 'Persistent API Token（推荐）' : 'Persistent Token',
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: StudioSegment<bool>(
+                      items: [
+                        (
+                          value: false,
+                          icon: Icons.key_rounded,
+                          label: zh
+                              ? 'Persistent API Token（推荐）'
+                              : 'Persistent Token',
                         ),
-                      ),
-                      ButtonSegment(
-                        value: true,
-                        icon: const Icon(Icons.mail_outline_rounded, size: 16),
-                        label: Text(zh ? '邮箱 + 密码登录' : 'Email & Password'),
-                      ),
-                    ],
-                    selected: {_useEmailLogin},
-                    onSelectionChanged: (s) =>
-                        setState(() => _useEmailLogin = s.first),
+                        (
+                          value: true,
+                          icon: Icons.mail_outline_rounded,
+                          label: zh ? '邮箱 + 密码登录' : 'Email & Password',
+                        ),
+                      ],
+                      selected: _useEmailLogin,
+                      onChanged: (v) => setState(() => _useEmailLogin = v),
+                    ),
                   ),
                   const SizedBox(height: 14),
                   if (!_useEmailLogin) ...[

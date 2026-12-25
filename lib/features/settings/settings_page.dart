@@ -10,6 +10,7 @@ import '../../core/services/image_archive.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/section_card.dart';
+import '../../shared/widgets/studio_controls.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.controller});
@@ -380,39 +381,41 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final colorScheme = Theme.of(context).colorScheme;
 
     return Column(
       children: [
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          color: colorScheme.surfaceContainerLow,
-          child: SegmentedButton<int>(
-            segments: [
-              ButtonSegment(
-                value: 0,
-                icon: const Icon(Icons.palette_outlined, size: 16),
-                label: Text(zh ? '外观与语言' : 'Appearance'),
-              ),
-              ButtonSegment(
-                value: 1,
-                icon: const Icon(Icons.save_alt_rounded, size: 16),
-                label: Text(zh ? '自动存图' : 'Auto-Save'),
-              ),
-              ButtonSegment(
-                value: 2,
-                icon: const Icon(Icons.smart_toy_outlined, size: 16),
-                label: Text(zh ? 'AI 接口' : 'AI Providers'),
-              ),
-              ButtonSegment(
-                value: 3,
-                icon: const Icon(Icons.import_export_rounded, size: 16),
-                label: Text(zh ? '接口与迁移' : 'Endpoints & Backup'),
-              ),
-            ],
-            selected: {_section},
-            onSelectionChanged: (s) => setState(() => _section = s.first),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          color: StudioPalette.of(context).panelBg,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: StudioSegment<int>(
+              items: [
+                (
+                  value: 0,
+                  icon: Icons.palette_outlined,
+                  label: zh ? '外观与语言' : 'Appearance',
+                ),
+                (
+                  value: 1,
+                  icon: Icons.save_alt_rounded,
+                  label: zh ? '自动存图' : 'Auto-Save',
+                ),
+                (
+                  value: 2,
+                  icon: Icons.smart_toy_outlined,
+                  label: zh ? 'AI 接口' : 'AI Providers',
+                ),
+                (
+                  value: 3,
+                  icon: Icons.import_export_rounded,
+                  label: zh ? '接口与迁移' : 'Endpoints & Backup',
+                ),
+              ],
+              selected: _section,
+              onChanged: (v) => setState(() => _section = v),
+            ),
           ),
         ),
         const Divider(height: 1),
@@ -519,17 +522,16 @@ class _SettingsPageState extends State<SettingsPage> {
             style: Theme.of(context).textTheme.labelLarge,
           ),
           const SizedBox(height: 8),
-          SegmentedButton<AppLanguage>(
-            segments: AppLanguage.values
-                .map((l) => ButtonSegment(value: l, label: Text(l.label)))
+          StudioSegment<AppLanguage>(
+            items: AppLanguage.values
+                .map((l) => (value: l, label: l.label, icon: null))
                 .toList(),
-            selected: {c.language},
-            onSelectionChanged: (s) => c.setLanguage(s.first),
+            selected: c.language,
+            onChanged: c.setLanguage,
           ),
           const SizedBox(height: 14),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(zh ? '宽屏下展开左侧导航栏' : 'Expand sidebar on wide windows'),
+          StudioSwitchRow(
+            label: zh ? '宽屏下展开左侧导航栏' : 'Expand sidebar on wide windows',
             value: c.sidebarExpanded,
             onChanged: c.setSidebarExpanded,
           ),
@@ -555,9 +557,8 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(zh ? '生图后自动保存原图到本地' : 'Auto-save generated PNGs'),
+          StudioSwitchRow(
+            label: zh ? '生图后自动保存原图到本地' : 'Auto-save generated PNGs',
             value: c.archive.autoSave,
             onChanged: (v) =>
                 c.updateArchiveConfig(c.archive.copyWith(autoSave: v)),

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
@@ -11,6 +12,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
+import '../../shared/widgets/studio_controls.dart';
 import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
 import '../settings/settings_page.dart';
@@ -28,6 +30,10 @@ class DesktopShell extends StatefulWidget {
 
 class _DesktopShellState extends State<DesktopShell> {
   bool _draggingOsFile = false;
+
+  /// True lazy mounting: pages are instantiated only when first visited, then
+  /// kept alive with TickerMode paused while inactive.
+  final Set<int> _mountedPages = {0};
 
   Future<void> _handleOsDrop(DropDoneDetails details) async {
     setState(() => _draggingOsFile = false);
@@ -83,9 +89,23 @@ class _DesktopShellState extends State<DesktopShell> {
     );
   }
 
+  Widget _buildPageByIndex(int index) {
+    final c = widget.controller;
+    return switch (index) {
+      0 => StudioPage(controller: c),
+      1 => WorkshopPage(controller: c),
+      2 => GalleryPage(controller: c),
+      3 => AccountUsagePage(controller: c),
+      _ => SettingsPage(controller: c),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
+    final currentIdx = c.destination.index;
+    _mountedPages.add(currentIdx);
+
     final isMac = DesktopPlatform.isMacOS;
     final shortcuts = <ShortcutActivator, VoidCallback>{
       SingleActivator(
@@ -120,6 +140,14 @@ class _DesktopShellState extends State<DesktopShell> {
           c.selectDestination(AppDestination.settings),
       SingleActivator(LogicalKeyboardKey.keyB, meta: isMac, control: !isMac):
           c.toggleSidebar,
+      SingleActivator(
+        LogicalKeyboardKey.keyK,
+        meta: isMac,
+        control: !isMac,
+      ): () {
+        c.selectDestination(AppDestination.studio);
+        c.toggleSnippetsDrawer();
+      },
     };
 
     final palette = StudioPalette.of(context);
@@ -142,40 +170,35 @@ class _DesktopShellState extends State<DesktopShell> {
                       constraints.maxWidth >=
                       AppConstants.compactSidebarBreakpoint;
                   final extended = allowExtended && c.sidebarExpanded;
-                  final current = c.destination;
 
                   return Scaffold(
                     backgroundColor: palette.canvasBg,
                     body: Row(
                       children: [
-                        _ModernSidebar(
+                        _FramelessSidebar(
                           controller: c,
                           extended: extended,
                           allowExtended: allowExtended,
-                          onOpenGuide: _openGuide,
                         ),
                         Container(width: 1, color: palette.hairline),
                         Expanded(
                           child: Column(
                             children: [
-                              _ModernTopBar(
+                              _UnifiedFramelessTopBar(
                                 controller: c,
-                                destination: current,
-                                onToggleSidebar: allowExtended
-                                    ? c.toggleSidebar
-                                    : null,
                                 onOpenGuide: _openGuide,
                               ),
                               Container(height: 1, color: palette.hairline),
                               Expanded(
-                                child: IndexedStack(
-                                  index: current.index,
+                                child: Stack(
+                                  fit: StackFit.expand,
                                   children: [
-                                    StudioPage(controller: c),
-                                    WorkshopPage(controller: c),
-                                    GalleryPage(controller: c),
-                                    AccountUsagePage(controller: c),
-                                    SettingsPage(controller: c),
+                                    for (var i = 0; i < 5; i++)
+                                      if (_mountedPages.contains(i))
+                                        _LazyAnimatedPage(
+                                          active: currentIdx == i,
+                                          child: _buildPageByIndex(i),
+                                        ),
                                   ],
                                 ),
                               ),
@@ -189,26 +212,32 @@ class _DesktopShellState extends State<DesktopShell> {
               ),
             ),
           ),
-          if (_draggingOsFile)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  color: palette.canvasBg.withValues(alpha: 0.84),
-                  child: Center(
+          // Frosted OS Dropzone Overlay
+          IgnorePointer(
+            ignoring: !_draggingOsFile,
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 160),
+              opacity: _draggingOsFile ? 1.0 : 0.0,
+              child: Container(
+                color: palette.canvasBg.withValues(alpha: 0.86),
+                child: Center(
+                  child: AnimatedScale(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutBack,
+                    scale: _draggingOsFile ? 1.0 : 0.94,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 34,
-                        vertical: 28,
+                        horizontal: 38,
+                        vertical: 30,
                       ),
                       decoration: BoxDecoration(
                         color: palette.panelBg,
                         borderRadius: BorderRadius.circular(18),
-                        border: Border.all(color: primary, width: 2),
+                        border: Border.all(color: primary, width: 1.8),
                         boxShadow: [
                           BoxShadow(
                             color: primary.withValues(alpha: 0.25),
-                            blurRadius: 32,
+                            blurRadius: 36,
                           ),
                         ],
                       ),
@@ -223,7 +252,7 @@ class _DesktopShellState extends State<DesktopShell> {
                           const SizedBox(height: 12),
                           Text(
                             zh
-                                ? '松手即可导入 NovelAI 原图参数'
+                                ? '松手导入 NovelAI 原图参数'
                                 : 'Drop NovelAI PNG to Import Metadata',
                             style: Theme.of(context).textTheme.titleMedium
                                 ?.copyWith(fontWeight: FontWeight.w700),
@@ -241,62 +270,104 @@ class _DesktopShellState extends State<DesktopShell> {
                 ),
               ),
             ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _ModernSidebar extends StatelessWidget {
-  const _ModernSidebar({
+/// Keeps a visited page mounted without losing scroll/edit state while pausing
+/// offscreen tickers and providing a crisp 180ms fade + subtle vertical slide.
+class _LazyAnimatedPage extends StatelessWidget {
+  const _LazyAnimatedPage({required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Offstage(
+      offstage: !active,
+      child: TickerMode(
+        enabled: active,
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(active),
+          tween: Tween(begin: active ? 0.0 : 1.0, end: 1.0),
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          builder: (context, t, child) {
+            return Opacity(
+              opacity: t,
+              child: Transform.translate(
+                offset: Offset(0, (1 - t) * 5),
+                child: child,
+              ),
+            );
+          },
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+class _FramelessSidebar extends StatelessWidget {
+  const _FramelessSidebar({
     required this.controller,
     required this.extended,
     required this.allowExtended,
-    required this.onOpenGuide,
   });
 
   final AppController controller;
   final bool extended;
   final bool allowExtended;
-  final VoidCallback onOpenGuide;
 
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
+    final cs = Theme.of(context).colorScheme;
     final zh = controller.strings.zh;
+    final isMac = DesktopPlatform.isMacOS;
 
     return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
+      duration: const Duration(milliseconds: 200),
       curve: Curves.easeOutCubic,
-      width: extended ? 196 : 62,
+      width: extended ? 192 : 66,
       color: palette.sidebarBg,
-      padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
         children: [
+          // Top draggable window zone (on macOS, native traffic lights float here!)
+          DragToMoveArea(
+            child: SizedBox(height: isMac ? 40 : 14, width: double.infinity),
+          ),
           // Brand Mark
           Padding(
-            padding: EdgeInsets.symmetric(horizontal: extended ? 14 : 11),
+            padding: EdgeInsets.symmetric(horizontal: extended ? 14 : 15),
             child: Row(
               children: [
                 Container(
-                  width: 34,
-                  height: 34,
+                  width: 32,
+                  height: 32,
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: [
-                        primary,
-                        Theme.of(context).colorScheme.secondary,
-                      ],
+                      colors: [cs.primary, cs.secondary],
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
                     ),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: BorderRadius.circular(9),
+                    boxShadow: [
+                      BoxShadow(
+                        color: cs.primary.withValues(alpha: 0.25),
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
                   ),
                   child: Icon(
                     Icons.auto_awesome_rounded,
-                    size: 18,
-                    color: Theme.of(context).colorScheme.onPrimary,
+                    size: 16,
+                    color: cs.onPrimary,
                   ),
                 ),
                 if (extended) ...[
@@ -312,18 +383,19 @@ class _ModernSidebar extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleSmall
                               ?.copyWith(
                                 fontWeight: FontWeight.w800,
-                                letterSpacing: -0.2,
+                                letterSpacing: -0.3,
+                                height: 1.15,
                               ),
                         ),
                         Text(
                           'Studio Desktop',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(
-                                color: palette.mutedText,
-                                fontSize: 10.5,
-                              ),
+                          style: TextStyle(
+                            color: palette.mutedText,
+                            fontSize: 10,
+                            letterSpacing: 0.2,
+                          ),
                         ),
                       ],
                     ),
@@ -333,7 +405,6 @@ class _ModernSidebar extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-          // Nav Items
           for (final dest in AppDestination.values)
             _SidebarNavItem(
               icon: dest.icon,
@@ -346,37 +417,42 @@ class _ModernSidebar extends StatelessWidget {
           const Spacer(),
           if (allowExtended)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: InkWell(
-                onTap: controller.toggleSidebar,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  height: 34,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: palette.elevatedBg,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: palette.hairline),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        extended
-                            ? Icons.keyboard_double_arrow_left_rounded
-                            : Icons.keyboard_double_arrow_right_rounded,
-                        size: 16,
-                        color: palette.mutedText,
-                      ),
-                      if (extended) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          zh ? '收起导航' : 'Collapse',
-                          style: Theme.of(context).textTheme.labelSmall
-                              ?.copyWith(color: palette.mutedText),
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: controller.toggleSidebar,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    height: 32,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: palette.elevatedBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: palette.hairline),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          extended
+                              ? Icons.keyboard_double_arrow_left_rounded
+                              : Icons.keyboard_double_arrow_right_rounded,
+                          size: 15,
+                          color: palette.mutedText,
                         ),
+                        if (extended) ...[
+                          const SizedBox(width: 6),
+                          Text(
+                            zh ? '收起导航' : 'Collapse',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.mutedText,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -422,13 +498,15 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
       child: Tooltip(
         message: widget.extended ? '' : widget.label,
         child: MouseRegion(
+          cursor: SystemMouseCursors.click,
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: GestureDetector(
             onTap: widget.onTap,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
-              height: 38,
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              height: 36,
               padding: EdgeInsets.symmetric(
                 horizontal: widget.extended ? 10 : 0,
               ),
@@ -445,7 +523,8 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                 children: [
                   if (widget.extended)
                     AnimatedContainer(
-                      duration: const Duration(milliseconds: 140),
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
                       width: 3,
                       height: widget.selected ? 16 : 0,
                       margin: const EdgeInsets.only(right: 9),
@@ -456,7 +535,7 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                     ),
                   Icon(
                     widget.selected ? widget.selectedIcon : widget.icon,
-                    size: 18,
+                    size: 17,
                     color: widget.selected
                         ? primary
                         : (_hovered ? onSurface : palette.mutedText),
@@ -468,7 +547,8 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                         widget.label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        style: TextStyle(
+                          fontSize: 12.5,
                           fontWeight: widget.selected
                               ? FontWeight.w600
                               : FontWeight.w500,
@@ -489,18 +569,15 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
   }
 }
 
-class _ModernTopBar extends StatelessWidget {
-  const _ModernTopBar({
+/// Single unified 44px frameless draggable titlebar — zero stacked double bars!
+class _UnifiedFramelessTopBar extends StatelessWidget {
+  const _UnifiedFramelessTopBar({
     required this.controller,
-    required this.destination,
     required this.onOpenGuide,
-    this.onToggleSidebar,
   });
 
   final AppController controller;
-  final AppDestination destination;
   final VoidCallback onOpenGuide;
-  final VoidCallback? onToggleSidebar;
 
   @override
   Widget build(BuildContext context) {
@@ -508,75 +585,152 @@ class _ModernTopBar extends StatelessWidget {
     final primary = Theme.of(context).colorScheme.primary;
     final zh = controller.strings.zh;
     final sub = controller.subscription;
+    final dest = controller.destination;
+    final mod = DesktopPlatform.primaryModifierLabel;
 
     return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      height: 44,
       color: palette.sidebarBg,
       child: Row(
         children: [
-          Text(
-            destination.label(zh),
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.1),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              destination.subtitle(zh),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: palette.mutedText, fontSize: 12),
+          const SizedBox(width: 12),
+          // Contextual left controls based on active workspace
+          if (dest == AppDestination.studio) ...[
+            StudioTopPill(
+              icon: Icons.tune_rounded,
+              label: zh ? '参数' : 'Params',
+              active: controller.showParamsPane,
+              onTap: controller.toggleParamsPane,
+            ),
+            const SizedBox(width: 5),
+            StudioTopPill(
+              icon: Icons.drag_indicator_rounded,
+              label: zh ? '词块抽屉' : 'Snippets',
+              tooltip: '$mod+K',
+              active: controller.showSnippetsDrawer,
+              onTap: controller.toggleSnippetsDrawer,
+            ),
+            const SizedBox(width: 8),
+            StudioSegment<bool>(
+              compact: true,
+              items: [
+                (
+                  value: true,
+                  label: zh ? '积木块' : 'Blocks',
+                  icon: Icons.view_agenda_outlined,
+                ),
+                (
+                  value: false,
+                  label: zh ? '纯文本' : 'Raw',
+                  icon: Icons.notes_rounded,
+                ),
+              ],
+              selected: controller.useBlocksMode,
+              onChanged: controller.setUseBlocksMode,
+            ),
+            if (controller.canUndoStudio) ...[
+              const SizedBox(width: 8),
+              StudioTopPill(
+                icon: Icons.undo_rounded,
+                label: zh ? '撤回' : 'Undo',
+                accent: true,
+                onTap: controller.undoStudioChange,
+              ),
+            ],
+          ] else if (dest == AppDestination.workshop) ...[
+            StudioSegment<int>(
+              compact: true,
+              items: [
+                (
+                  value: 0,
+                  label: zh
+                      ? '词块库 (${controller.snippets.length})'
+                      : 'Snippets (${controller.snippets.length})',
+                  icon: Icons.widgets_outlined,
+                ),
+                (
+                  value: 1,
+                  label: zh ? 'AI 转提示词' : 'AI Converter',
+                  icon: Icons.auto_fix_high_outlined,
+                ),
+                (
+                  value: 2,
+                  label: zh
+                      ? '整套预设 (${controller.presets.length})'
+                      : 'Presets (${controller.presets.length})',
+                  icon: Icons.bookmarks_outlined,
+                ),
+              ],
+              selected: controller.workshopTabIndex,
+              onChanged: controller.setWorkshopTabIndex,
+            ),
+          ] else ...[
+            Text(
+              dest.label(zh),
+              style: Theme.of(context).textTheme.titleSmall
+                  ?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.2),
+            ),
+          ],
+
+          // Flexible draggable titlebar spacer (drag anywhere here to move window!)
+          const Expanded(child: DragToMoveArea(child: SizedBox.expand())),
+
+          // Right global utility cluster
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => controller.selectDestination(AppDestination.account),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: controller.isLoggedIn
+                      ? palette.accentSoft
+                      : palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: controller.isLoggedIn
+                        ? primary.withValues(alpha: 0.4)
+                        : palette.hairline,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 6.5,
+                      height: 6.5,
+                      decoration: BoxDecoration(
+                        color: controller.isLoggedIn
+                            ? const Color(0xFF4ADE80)
+                            : palette.mutedText,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      controller.isLoggedIn
+                          ? '${sub?.tier.enLabel ?? 'NAI'} · ${sub?.totalAnlas ?? 0} Anlas'
+                          : (zh ? '登录 NovelAI' : 'Sign In'),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: controller.isLoggedIn
+                            ? primary
+                            : palette.mutedText,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
-          const SizedBox(width: 8),
-          // Account status pill
-          InkWell(
-            onTap: () => controller.selectDestination(AppDestination.account),
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: controller.isLoggedIn
-                    ? palette.accentSoft
-                    : palette.elevatedBg,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: palette.hairline),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: controller.isLoggedIn
-                          ? const Color(0xFF4ADE80)
-                          : palette.mutedText,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    controller.isLoggedIn
-                        ? '${sub?.tier.enLabel ?? 'NAI'} · ${sub?.totalAnlas ?? 0} Anlas'
-                        : (zh ? '未登录' : 'Sign In'),
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: controller.isLoggedIn
-                          ? primary
-                          : palette.mutedText,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          // 5-Theme Visual Swatch Popover
+          const SizedBox(width: 7),
+          // 5-Theme Visual Orb Popover
           PopupMenuButton<AppThemePreset>(
-            tooltip: zh ? '切换主题风格（5套）' : 'Switch Theme (5 presets)',
+            tooltip: zh ? '切换 5 套主题' : 'Switch Theme',
             initialValue: controller.themePreset,
             onSelected: controller.setThemePreset,
             itemBuilder: (ctx) => AppThemePreset.values
@@ -624,7 +778,8 @@ class _ModernTopBar extends StatelessWidget {
                 )
                 .toList(),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              height: 28,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                 color: palette.elevatedBg,
                 borderRadius: BorderRadius.circular(8),
@@ -646,43 +801,27 @@ class _ModernTopBar extends StatelessWidget {
                     zh
                         ? controller.themePreset.zhLabel.split(' ').last
                         : controller.themePreset.enLabel,
-                    style: Theme.of(context).textTheme.labelSmall,
+                    style: const TextStyle(fontSize: 11.5),
                   ),
                 ],
               ),
             ),
           ),
           const SizedBox(width: 6),
-          // Language Pill
-          InkWell(
+          StudioTopPill(
+            icon: Icons.translate_rounded,
+            label: zh ? '中' : 'EN',
+            tooltip: zh ? '切换中 / English' : 'Switch Language',
             onTap: controller.toggleLanguage,
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: palette.elevatedBg,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: palette.hairline),
-              ),
-              child: Text(
-                zh ? '中' : 'EN',
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(fontWeight: FontWeight.w700),
-              ),
-            ),
           ),
-          const SizedBox(width: 6),
-          // Interactive Guide button
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: zh ? '桌面交互与快捷键指南' : 'Interactive Guide & Shortcuts',
-            onPressed: onOpenGuide,
-            icon: Icon(
-              Icons.help_outline_rounded,
-              size: 18,
-              color: palette.mutedText,
-            ),
+          const SizedBox(width: 4),
+          StudioTopPill(
+            icon: Icons.help_outline_rounded,
+            tooltip: zh ? '交互指南与快捷键' : 'Guide & Shortcuts',
+            onTap: onOpenGuide,
           ),
+          const SizedBox(width: 8),
+          const WindowsCaptionControls(),
         ],
       ),
     );

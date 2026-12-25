@@ -17,6 +17,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/split_image_compare.dart';
+import '../../shared/widgets/studio_controls.dart';
 import 'character_prompts_panel.dart';
 import 'prompt_blocks_editor.dart';
 import 'studio_snippets_drawer.dart';
@@ -37,11 +38,8 @@ class _StudioPageState extends State<StudioPage> {
   late final TextEditingController _widthCtrl;
   late final TextEditingController _heightCtrl;
 
-  // Fluid desktop layout states
-  double _paramsWidth = 268;
-  double _canvasWidth = 410;
-  bool _showParamsPane = true;
-  bool _showSnippetsDrawer = false;
+  double _paramsWidth = 276;
+  double _canvasWidth = 420;
   bool _compareMode = false;
 
   @override
@@ -136,7 +134,7 @@ class _StudioPageState extends State<StudioPage> {
         SnackBar(
           content: Text(
             zh
-                ? '已导入「${file.name}」参数（可点上方「撤回」还原）'
+                ? '已导入「${file.name}」参数（可点顶栏「撤回」还原）'
                 : 'Imported metadata from ${file.name}',
           ),
         ),
@@ -217,216 +215,132 @@ class _StudioPageState extends State<StudioPage> {
 
   @override
   Widget build(BuildContext context) {
+    final c = widget.controller;
     final isMac = DesktopPlatform.isMacOS;
     final palette = StudioPalette.of(context);
+    final showParams = c.showParamsPane;
+    final showDrawer = c.showSnippetsDrawer;
 
     return CallbackShortcuts(
       bindings: {
         SingleActivator(LogicalKeyboardKey.enter, meta: isMac, control: !isMac):
             _onGenerate,
-        SingleActivator(
-          LogicalKeyboardKey.keyK,
-          meta: isMac,
-          control: !isMac,
-        ): () =>
-            setState(() => _showSnippetsDrawer = !_showSnippetsDrawer),
       },
-      child: Column(
-        children: [
-          _buildStudioSubToolbar(context),
-          Container(height: 1, color: palette.hairline),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final totalW = constraints.maxWidth;
-                final isDesktopWide = totalW >= 960;
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final totalW = constraints.maxWidth;
+          final isDesktopWide = totalW >= 960;
 
-                if (!isDesktopWide) {
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.all(14),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        SizedBox(height: 390, child: _buildCanvasPane(context)),
-                        const SizedBox(height: 14),
-                        _buildPromptPane(context),
-                        const SizedBox(height: 14),
-                        _buildParamsPane(context),
-                      ],
+          if (!isDesktopWide) {
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(height: 390, child: _buildCanvasPane(context)),
+                  const SizedBox(height: 14),
+                  _buildPromptPane(context),
+                  const SizedBox(height: 14),
+                  _buildParamsPane(context),
+                ],
+              ),
+            );
+          }
+
+          final clampedParams = _paramsWidth.clamp(232.0, 360.0);
+          final maxCanvas =
+              (totalW -
+                      (showParams ? clampedParams : 0) -
+                      (showDrawer ? 240 : 0) -
+                      340)
+                  .clamp(310.0, 700.0);
+          final clampedCanvas = _canvasWidth.clamp(310.0, maxCanvas);
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Animated Left Parameters Pane
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                width: showParams ? clampedParams : 0,
+                clipBehavior: Clip.hardEdge,
+                decoration: const BoxDecoration(),
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: clampedParams,
+                  maxWidth: clampedParams,
+                  child: Material(
+                    color: palette.panelBg,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(14, 14, 14, 24),
+                      child: _buildParamsPane(context),
                     ),
-                  );
-                }
-
-                final clampedParams = _paramsWidth.clamp(225.0, 360.0);
-                final maxCanvas =
-                    (totalW -
-                            (_showParamsPane ? clampedParams : 0) -
-                            (_showSnippetsDrawer ? 236 : 0) -
-                            340)
-                        .clamp(300.0, 680.0);
-                final clampedCanvas = _canvasWidth.clamp(300.0, maxCanvas);
-
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (_showParamsPane) ...[
-                      SizedBox(
-                        width: clampedParams,
-                        child: Material(
-                          color: palette.panelBg,
-                          child: SingleChildScrollView(
-                            padding: const EdgeInsets.all(14),
-                            child: _buildParamsPane(context),
-                          ),
-                        ),
-                      ),
-                      ResizableSplitHandle(
-                        onDragDelta: (dx) {
-                          setState(() {
-                            _paramsWidth = (_paramsWidth + dx).clamp(
-                              225.0,
-                              360.0,
-                            );
-                          });
-                        },
-                        onDoubleTap: () => setState(() => _paramsWidth = 268),
-                      ),
-                    ],
-                    if (_showSnippetsDrawer) ...[
-                      SizedBox(
-                        width: 236,
+                  ),
+                ),
+              ),
+              if (showParams)
+                ResizableSplitHandle(
+                  onDragDelta: (dx) {
+                    setState(() {
+                      _paramsWidth = (_paramsWidth + dx).clamp(232.0, 360.0);
+                    });
+                  },
+                  onDoubleTap: () => setState(() => _paramsWidth = 276),
+                ),
+              // Animated Quick Snippets Drag Drawer
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                width: showDrawer ? 240 : 0,
+                clipBehavior: Clip.hardEdge,
+                decoration: const BoxDecoration(),
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: 240,
+                  maxWidth: 240,
+                  child: Row(
+                    children: [
+                      Expanded(
                         child: StudioSnippetsDrawer(
-                          controller: widget.controller,
+                          controller: c,
                           onQuickInsert: (items) {
-                            widget.controller.applySnippetsToStudio(
+                            c.applySnippetsToStudio(
                               items: items,
                               replace: false,
                             );
                           },
-                          onClose: () =>
-                              setState(() => _showSnippetsDrawer = false),
+                          onClose: () => c.setShowSnippetsDrawer(false),
                         ),
                       ),
                       Container(width: 1, color: palette.hairline),
                     ],
-                    Expanded(
-                      child: Material(
-                        color: palette.panelBg,
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(16),
-                          child: _buildPromptPane(context),
-                        ),
-                      ),
-                    ),
-                    ResizableSplitHandle(
-                      onDragDelta: (dx) {
-                        setState(() {
-                          _canvasWidth = (_canvasWidth - dx).clamp(
-                            300.0,
-                            maxCanvas,
-                          );
-                        });
-                      },
-                      onDoubleTap: () => setState(() => _canvasWidth = 410),
-                    ),
-                    SizedBox(
-                      width: clampedCanvas,
-                      child: _buildCanvasPane(context),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStudioSubToolbar(BuildContext context) {
-    final c = widget.controller;
-    final zh = c.strings.zh;
-    final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
-    final mod = DesktopPlatform.primaryModifierLabel;
-
-    return Container(
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      color: palette.panelBg,
-      child: Row(
-        children: [
-          _ToolTogglePill(
-            icon: Icons.tune_rounded,
-            label: zh ? '参数栏' : 'Params',
-            active: _showParamsPane,
-            onTap: () => setState(() => _showParamsPane = !_showParamsPane),
-          ),
-          const SizedBox(width: 6),
-          _ToolTogglePill(
-            icon: Icons.drag_indicator_rounded,
-            label: zh ? '词块抽屉 ($mod+K)' : 'Snippets ($mod+K)',
-            active: _showSnippetsDrawer,
-            onTap: () =>
-                setState(() => _showSnippetsDrawer = !_showSnippetsDrawer),
-          ),
-          const SizedBox(width: 10),
-          Container(width: 1, height: 18, color: palette.hairline),
-          const SizedBox(width: 10),
-          // Blocks vs Raw pill toggle
-          Container(
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              color: palette.inputBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: palette.hairline),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _MiniSegItem(
-                  label: zh ? '积木块' : 'Blocks',
-                  selected: c.useBlocksMode,
-                  onTap: () => c.setUseBlocksMode(true),
+                  ),
                 ),
-                _MiniSegItem(
-                  label: zh ? '纯文本' : 'Raw',
-                  selected: !c.useBlocksMode,
-                  onTap: () => c.setUseBlocksMode(false),
-                ),
-              ],
-            ),
-          ),
-          const Spacer(),
-          if (c.canUndoStudio) ...[
-            TextButton.icon(
-              onPressed: c.undoStudioChange,
-              icon: Icon(Icons.undo_rounded, size: 15, color: primary),
-              label: Text(
-                zh ? '撤回' : 'Undo',
-                style: TextStyle(color: primary, fontSize: 12),
               ),
-            ),
-            const SizedBox(width: 4),
-          ],
-          TextButton.icon(
-            onPressed: _importFromPng,
-            icon: const Icon(Icons.image_search_outlined, size: 15),
-            label: Text(
-              zh ? '读图导参' : 'Import PNG',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-          const SizedBox(width: 4),
-          TextButton.icon(
-            onPressed: _saveAsPresetDialog,
-            icon: const Icon(Icons.bookmark_add_outlined, size: 15),
-            label: Text(
-              zh ? '存为预设' : 'Save Preset',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-        ],
+              // Center Prompt & Characters Pane
+              Expanded(
+                child: Material(
+                  color: palette.panelBg,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+                    child: _buildPromptPane(context),
+                  ),
+                ),
+              ),
+              ResizableSplitHandle(
+                onDragDelta: (dx) {
+                  setState(() {
+                    _canvasWidth = (_canvasWidth - dx).clamp(310.0, maxCanvas);
+                  });
+                },
+                onDoubleTap: () => setState(() => _canvasWidth = 420),
+              ),
+              // Right Studio Canvas Pane
+              SizedBox(width: clampedCanvas, child: _buildCanvasPane(context)),
+            ],
+          );
+        },
       ),
     );
   }
@@ -466,26 +380,24 @@ class _StudioPageState extends State<StudioPage> {
             if (v != null) c.updateConfig(cfg.copyWith(model: v));
           },
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         Text(
-          zh ? '快捷比例' : 'Aspect Presets',
+          zh ? '快捷画幅' : 'Aspect Ratio',
           style: textTheme.labelSmall?.copyWith(color: palette.mutedText),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 7),
         Wrap(
-          spacing: 5,
-          runSpacing: 5,
+          spacing: 6,
+          runSpacing: 6,
           children: kResolutionPresets.map((preset) {
             final active =
                 cfg.width == preset.width && cfg.height == preset.height;
-            return ChoiceChip(
-              visualDensity: VisualDensity.compact,
-              label: Text(
-                '${zh ? preset.labelZh : preset.labelEn} ${preset.width}×${preset.height}',
-                style: const TextStyle(fontSize: 10.5),
-              ),
+            return AspectRatioTile(
+              label: zh ? preset.labelZh : preset.labelEn,
+              width: preset.width,
+              height: preset.height,
               selected: active,
-              onSelected: (_) => c.updateConfig(
+              onTap: () => c.updateConfig(
                 cfg.copyWith(width: preset.width, height: preset.height),
               ),
             );
@@ -596,30 +508,33 @@ class _StudioPageState extends State<StudioPage> {
               Expanded(
                 child: Padding(
                   padding: EdgeInsets.only(right: n < 4 ? 5 : 0),
-                  child: GestureDetector(
-                    onTap: () => c.updateConfig(cfg.copyWith(nSamples: n)),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 110),
-                      height: 30,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: cfg.nSamples == n
-                            ? palette.accentSoft
-                            : palette.inputBg,
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => c.updateConfig(cfg.copyWith(nSamples: n)),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        height: 30,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
                           color: cfg.nSamples == n
-                              ? Theme.of(context).colorScheme.primary
-                              : palette.hairline,
+                              ? palette.accentSoft
+                              : palette.inputBg,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: cfg.nSamples == n
+                                ? Theme.of(context).colorScheme.primary
+                                : palette.hairline,
+                          ),
                         ),
-                      ),
-                      child: Text(
-                        '$n',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: cfg.nSamples == n
-                              ? FontWeight.w700
-                              : FontWeight.w400,
+                        child: Text(
+                          '$n',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: cfg.nSamples == n
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
                         ),
                       ),
                     ),
@@ -659,41 +574,29 @@ class _StudioPageState extends State<StudioPage> {
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          dense: true,
-          contentPadding: EdgeInsets.zero,
-          title: Text(
-            zh ? '自动质量标签' : 'Quality Tags',
-            style: const TextStyle(fontSize: 12.5),
-          ),
+        const SizedBox(height: 10),
+        Container(height: 1, color: palette.hairline),
+        const SizedBox(height: 6),
+        StudioSwitchRow(
+          label: zh ? '自动质量标签' : 'Quality Tags',
           value: cfg.qualityToggle,
           onChanged: (v) => c.updateConfig(cfg.copyWith(qualityToggle: v)),
         ),
         if (cfg.model.isV4Family)
-          SwitchListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              zh ? 'Variety+ 多样性' : 'Variety+',
-              style: const TextStyle(fontSize: 12.5),
-            ),
+          StudioSwitchRow(
+            label: zh ? 'Variety+ 多样性' : 'Variety+',
             value: cfg.varietyPlus,
             onChanged: (v) => c.updateConfig(cfg.copyWith(varietyPlus: v)),
           )
         else ...[
-          SwitchListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('SMEA', style: TextStyle(fontSize: 12.5)),
+          StudioSwitchRow(
+            label: 'SMEA',
             value: cfg.smea,
             onChanged: (v) => c.updateConfig(cfg.copyWith(smea: v)),
           ),
           if (cfg.smea)
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text('SMEA DYN', style: TextStyle(fontSize: 12.5)),
+            StudioSwitchRow(
+              label: 'SMEA DYN',
               value: cfg.smeaDyn,
               onChanged: (v) => c.updateConfig(cfg.copyWith(smeaDyn: v)),
             ),
@@ -711,7 +614,6 @@ class _StudioPageState extends State<StudioPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Positive Prompt DropTarget
         DragTarget<DraggedSnippetBundle>(
           onAcceptWithDetails: (d) {
             final forcedPos = d.data.items
@@ -731,7 +633,7 @@ class _StudioPageState extends State<StudioPage> {
           builder: (ctx, candidates, _) {
             final hovering = candidates.isNotEmpty;
             return AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
+              duration: const Duration(milliseconds: 140),
               padding: EdgeInsets.all(hovering ? 10 : 0),
               decoration: BoxDecoration(
                 color: hovering ? palette.accentSoft : Colors.transparent,
@@ -764,34 +666,59 @@ class _StudioPageState extends State<StudioPage> {
                           ),
                         ),
                       ],
+                      const Spacer(),
+                      StudioTopPill(
+                        icon: Icons.image_search_outlined,
+                        label: zh ? '读图导参' : 'Import PNG',
+                        onTap: _importFromPng,
+                      ),
+                      const SizedBox(width: 4),
+                      StudioTopPill(
+                        icon: Icons.bookmark_add_outlined,
+                        label: zh ? '存为预设' : 'Save Preset',
+                        onTap: _saveAsPresetDialog,
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
-                  if (c.useBlocksMode)
-                    PromptBlocksEditor(controller: c)
-                  else ...[
-                    TextField(
-                      controller: _rawPromptCtrl,
-                      minLines: 4,
-                      maxLines: 9,
-                      decoration: InputDecoration(
-                        hintText: zh ? '输入英文标签或 V5 自然语言描述，或直接拖入词块...' : 'Enter English tags or natural language prompt...',
-                      ),
-                      onChanged: (v) => c.updateConfig(
-                        c.config.copyWith(prompt: v),
-                        syncBlocksFromRaw: true,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    PromptSyntaxBar(
-                      controller: _rawPromptCtrl,
-                      zh: zh,
-                      onChanged: (v) => c.updateConfig(
-                        c.config.copyWith(prompt: v),
-                        syncBlocksFromRaw: true,
-                      ),
-                    ),
-                  ],
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    switchInCurve: Curves.easeOutCubic,
+                    child: c.useBlocksMode
+                        ? PromptBlocksEditor(
+                            key: const ValueKey('blocks'),
+                            controller: c,
+                          )
+                        : Column(
+                            key: const ValueKey('raw'),
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              TextField(
+                                controller: _rawPromptCtrl,
+                                minLines: 4,
+                                maxLines: 9,
+                                decoration: InputDecoration(
+                                  hintText: zh
+                                      ? '输入英文标签或 V5 自然语言描述，或直接拖入词块...'
+                                      : 'Enter English tags or natural language prompt...',
+                                ),
+                                onChanged: (v) => c.updateConfig(
+                                  c.config.copyWith(prompt: v),
+                                  syncBlocksFromRaw: true,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              PromptSyntaxBar(
+                                controller: _rawPromptCtrl,
+                                zh: zh,
+                                onChanged: (v) => c.updateConfig(
+                                  c.config.copyWith(prompt: v),
+                                  syncBlocksFromRaw: true,
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
                 ],
               ),
             );
@@ -800,7 +727,6 @@ class _StudioPageState extends State<StudioPage> {
         const SizedBox(height: 18),
         Container(height: 1, color: palette.hairline),
         const SizedBox(height: 14),
-        // Negative Prompt DropTarget
         DragTarget<DraggedSnippetBundle>(
           onAcceptWithDetails: (d) {
             final forcedNeg = d.data.items
@@ -820,7 +746,7 @@ class _StudioPageState extends State<StudioPage> {
           builder: (ctx, candidates, _) {
             final hovering = candidates.isNotEmpty;
             return AnimatedContainer(
-              duration: const Duration(milliseconds: 120),
+              duration: const Duration(milliseconds: 140),
               padding: EdgeInsets.all(hovering ? 10 : 0),
               decoration: BoxDecoration(
                 color: hovering
@@ -884,7 +810,6 @@ class _StudioPageState extends State<StudioPage> {
       isOpus: isOpus,
     );
     final selected = c.selectedResult;
-    final mod = DesktopPlatform.primaryModifierLabel;
     final canCompare = c.sessionResults.length >= 2;
     final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
 
@@ -894,39 +819,17 @@ class _StudioPageState extends State<StudioPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Generate CTA button
-          FilledButton(
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
-            ),
-            onPressed: c.isGenerating ? null : _onGenerate,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (c.isGenerating)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  const Icon(Icons.auto_awesome_rounded, size: 17),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    c.isGenerating
-                        ? (zh ? '正在生成...' : 'Generating...')
-                        : (zh
-                              ? '立即生图 ($mod+Enter) · ${estCost == 0 ? 'Opus 免费' : '~$estCost Anlas'}'
-                              : 'Generate ($mod+Enter) · ${estCost == 0 ? 'Opus Free' : '~$estCost Anlas'}'),
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
-            ),
+          StudioGenerateButton(
+            label: c.isGenerating
+                ? (zh ? '正在生成...' : 'Generating...')
+                : (zh ? '立即生图' : 'Generate'),
+            costBadge: estCost == 0
+                ? (zh ? 'Opus 免费' : 'Opus Free')
+                : '~$estCost Anlas',
+            loading: c.isGenerating,
+            onTap: _onGenerate,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 9),
           Row(
             children: [
               Icon(
@@ -946,12 +849,11 @@ class _StudioPageState extends State<StudioPage> {
                       : (zh ? '自动存图已关闭' : 'Auto-save OFF'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: palette.mutedText, fontSize: 11),
+                  style: TextStyle(color: palette.mutedText, fontSize: 11),
                 ),
               ),
               if (canCompare)
-                _ToolTogglePill(
+                StudioTopPill(
                   icon: Icons.compare_rounded,
                   label: zh ? '双图对比' : 'Compare',
                   active: _compareMode,
@@ -977,12 +879,11 @@ class _StudioPageState extends State<StudioPage> {
             ),
           ],
           const SizedBox(height: 10),
-          // Architectural dot-grid preview stage
           Expanded(
             child: Container(
               decoration: BoxDecoration(
                 color: palette.canvasBg,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 border: Border.all(color: palette.hairline),
               ),
               clipBehavior: Clip.antiAlias,
@@ -992,67 +893,80 @@ class _StudioPageState extends State<StudioPage> {
                   CustomPaint(
                     painter: _DotGridPainter(color: palette.dotColor),
                   ),
-                  if (selected == null)
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 56,
-                              height: 56,
-                              decoration: BoxDecoration(
-                                color: palette.elevatedBg,
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(color: palette.hairline),
-                              ),
-                              child: Icon(
-                                Icons.auto_awesome_outlined,
-                                size: 26,
-                                color: primary,
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            Text(
-                              zh ? '创作画布就绪' : 'Studio Canvas Ready',
-                              style: Theme.of(context).textTheme.titleSmall
-                                  ?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              zh
-                                  ? '拖入任意 NovelAI 原图 PNG 可一键解析参数\n拖动中间分割线可自由调整各栏宽度'
-                                  : 'Drop any NovelAI PNG anywhere to import metadata\nDrag panel dividers to resize freely',
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(
-                                    color: palette.mutedText,
-                                    height: 1.5,
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 240),
+                    switchInCurve: Curves.easeOutCubic,
+                    child: selected == null
+                        ? Center(
+                            key: const ValueKey('empty'),
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 56,
+                                    height: 56,
+                                    decoration: BoxDecoration(
+                                      color: palette.elevatedBg,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: palette.hairline,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 25,
+                                      color: primary,
+                                    ),
                                   ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    zh ? '创作画布就绪' : 'Studio Canvas Ready',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    zh
+                                        ? '拖入任意 NovelAI 原图 PNG 可一键解析参数\n拖动中间分割线可自由调整各栏宽度'
+                                        : 'Drop any NovelAI PNG anywhere to import metadata\nDrag panel dividers to resize freely',
+                                    textAlign: TextAlign.center,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: palette.mutedText,
+                                          height: 1.55,
+                                        ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
-                        ),
-                      ),
-                    )
-                  else if (_compareMode && canCompare)
-                    SplitImageCompare(
-                      leftBytes: selected.bytes,
-                      rightBytes: c.sessionResults[compareIndex].bytes,
-                      leftLabel: 'Seed ${selected.seed}',
-                      rightLabel: 'Seed ${c.sessionResults[compareIndex].seed}',
-                    )
-                  else
-                    InteractiveViewer(
-                      minScale: 0.5,
-                      maxScale: 5.0,
-                      child: Center(
-                        child: Image.memory(
-                          selected.bytes,
-                          fit: BoxFit.contain,
-                        ),
-                      ),
-                    ),
+                          )
+                        : (_compareMode && canCompare)
+                        ? SplitImageCompare(
+                            key: const ValueKey('compare'),
+                            leftBytes: selected.bytes,
+                            rightBytes: c.sessionResults[compareIndex].bytes,
+                            leftLabel: 'Seed ${selected.seed}',
+                            rightLabel:
+                                'Seed ${c.sessionResults[compareIndex].seed}',
+                          )
+                        : InteractiveViewer(
+                            key: ValueKey(
+                              'img-${selected.seed}-${selected.createdAt.millisecondsSinceEpoch}',
+                            ),
+                            minScale: 0.5,
+                            maxScale: 5.0,
+                            child: Center(
+                              child: Image.memory(
+                                selected.bytes,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                          ),
+                  ),
                 ],
               ),
             ),
@@ -1078,24 +992,17 @@ class _StudioPageState extends State<StudioPage> {
                     style: const TextStyle(fontSize: 11),
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: () =>
+                StudioTopPill(
+                  icon: Icons.lock_outline_rounded,
+                  label: zh ? '锁定种子' : 'Lock Seed',
+                  onTap: () =>
                       c.updateConfig(c.config.copyWith(seed: selected.seed)),
-                  icon: const Icon(Icons.lock_outline_rounded, size: 14),
-                  label: Text(
-                    zh ? '锁定种子' : 'Lock Seed',
-                    style: const TextStyle(fontSize: 12),
-                  ),
                 ),
                 if (selected.savedPath != null)
-                  TextButton.icon(
-                    onPressed: () =>
-                        PlatformOpener.revealFile(selected.savedPath!),
-                    icon: const Icon(Icons.folder_open_rounded, size: 14),
-                    label: Text(
-                      zh ? '定位文件' : 'Reveal',
-                      style: const TextStyle(fontSize: 12),
-                    ),
+                  StudioTopPill(
+                    icon: Icons.folder_open_rounded,
+                    label: zh ? '定位文件' : 'Reveal',
+                    onTap: () => PlatformOpener.revealFile(selected.savedPath!),
                   ),
               ],
             ),
@@ -1111,20 +1018,23 @@ class _StudioPageState extends State<StudioPage> {
                 itemBuilder: (context, idx) {
                   final item = c.sessionResults[idx];
                   final active = idx == c.selectedResultIndex;
-                  return InkWell(
-                    onTap: () => c.selectSessionResult(idx),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Container(
-                      width: 62,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: active ? primary : palette.hairline,
-                          width: active ? 2 : 1,
+                  return MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => c.selectSessionResult(idx),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        width: 62,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: active ? primary : palette.hairline,
+                            width: active ? 2 : 1,
+                          ),
                         ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Image.memory(item.bytes, fit: BoxFit.cover),
                       ),
-                      clipBehavior: Clip.antiAlias,
-                      child: Image.memory(item.bytes, fit: BoxFit.cover),
                     ),
                   );
                 },
@@ -1189,92 +1099,6 @@ class _ParamSlider extends StatelessWidget {
           onChanged: onChanged,
         ),
       ],
-    );
-  }
-}
-
-class _ToolTogglePill extends StatelessWidget {
-  const _ToolTogglePill({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-        decoration: BoxDecoration(
-          color: active ? palette.accentSoft : palette.inputBg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: active ? primary.withValues(alpha: 0.6) : palette.hairline,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 14, color: active ? primary : palette.mutedText),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                color: active ? primary : palette.mutedText,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MiniSegItem extends StatelessWidget {
-  const _MiniSegItem({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 110),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          color: selected ? palette.elevatedBg : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? primary : palette.mutedText,
-          ),
-        ),
-      ),
     );
   }
 }

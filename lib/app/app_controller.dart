@@ -60,6 +60,11 @@ class AppController extends ChangeNotifier {
   bool _sidebarExpanded = true;
   bool _initialized = false;
 
+  // Studio chrome layout toggles
+  bool _showParamsPane = true;
+  bool _showSnippetsDrawer = false;
+  int _workshopTabIndex = 0;
+
   // Account & endpoints
   String _novelAiToken = '';
   String _apiBaseUrl = NovelAiAuthService.defaultApiBaseUrl;
@@ -119,6 +124,9 @@ class AppController extends ChangeNotifier {
   AppLanguage get language => _language;
   S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
+  bool get showParamsPane => _showParamsPane;
+  bool get showSnippetsDrawer => _showSnippetsDrawer;
+  int get workshopTabIndex => _workshopTabIndex;
 
   String get novelAiToken => _novelAiToken;
   bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
@@ -288,6 +296,28 @@ class AppController extends ChangeNotifier {
     _sidebarExpanded = value;
     notifyListeners();
     unawaited(_persist());
+  }
+
+  void toggleParamsPane() {
+    _showParamsPane = !_showParamsPane;
+    notifyListeners();
+  }
+
+  void toggleSnippetsDrawer() {
+    _showSnippetsDrawer = !_showSnippetsDrawer;
+    notifyListeners();
+  }
+
+  void setShowSnippetsDrawer(bool value) {
+    if (_showSnippetsDrawer == value) return;
+    _showSnippetsDrawer = value;
+    notifyListeners();
+  }
+
+  void setWorkshopTabIndex(int idx) {
+    if (_workshopTabIndex == idx) return;
+    _workshopTabIndex = idx.clamp(0, 2);
+    notifyListeners();
   }
 
   // ---- Account & Authentication ----
@@ -1175,6 +1205,18 @@ class AppController extends ChangeNotifier {
       _isScanningGallery = false;
       notifyListeners();
     }
+  }
+
+  /// Lazily loads & caches PNG metadata for a specific gallery item on demand.
+  Future<void> ensureGalleryMetaLoaded(String path) async {
+    final idx = _galleryItems.indexWhere((i) => i.path == path);
+    if (idx < 0 || _galleryItems[idx].meta != null) return;
+    final parsed = await _archiveService.loadMetadataLazy(path);
+    if (parsed == null) return;
+    final latestIdx = _galleryItems.indexWhere((i) => i.path == path);
+    if (latestIdx < 0) return;
+    _galleryItems[latestIdx] = _galleryItems[latestIdx].copyWith(meta: parsed);
+    notifyListeners();
   }
 
   void toggleFavoriteImage(String path) {

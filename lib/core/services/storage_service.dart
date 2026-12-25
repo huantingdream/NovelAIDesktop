@@ -19,7 +19,7 @@ class AppPersistedState {
     this.language = AppLanguage.zh,
     this.sidebarExpanded = true,
     this.novelAiToken = '',
-    this.apiBaseUrl = 'https://api.novelai.net',
+    this.apiBaseUrl = 'https://image.novelai.net',
     this.imageBaseUrl = 'https://image.novelai.net',
     this.subscription,
     this.archive = const ArchiveConfig(),
@@ -126,8 +126,13 @@ class StorageService {
         language: AppLanguage.fromString(json['language']?.toString()),
         sidebarExpanded: json['sidebarExpanded'] != false,
         novelAiToken: (json['novelAiToken'] ?? '').toString(),
-        apiBaseUrl: (json['apiBaseUrl'] ?? 'https://api.novelai.net')
-            .toString(),
+        apiBaseUrl: (() {
+          final saved = (json['apiBaseUrl'] ?? '').toString().trim();
+          if (saved.isEmpty || saved == 'https://api.novelai.net') {
+            return 'https://image.novelai.net';
+          }
+          return saved;
+        })(),
         imageBaseUrl: (json['imageBaseUrl'] ?? 'https://image.novelai.net')
             .toString(),
         subscription: json['subscription'] is Map<String, dynamic>

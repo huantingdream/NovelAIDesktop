@@ -19,7 +19,9 @@ class NovelAiAuthService {
   NovelAiAuthService({http.Client? client, this.apiBaseUrl = defaultApiBaseUrl})
     : _client = client ?? http.Client();
 
-  static const String defaultApiBaseUrl = 'https://api.novelai.net';
+  /// NovelAI migrated `/user/subscription`, `/user/data`, and `/user/login`
+  /// to `image.novelai.net` (old `api.novelai.net` paths return 404).
+  static const String defaultApiBaseUrl = 'https://image.novelai.net';
 
   final http.Client _client;
   final String apiBaseUrl;
@@ -62,38 +64,50 @@ class NovelAiAuthService {
     required String password,
   }) async {
     final key = await deriveAccessKey(email: email, password: password);
-    final uri = Uri.parse('${_cleanBase(apiBaseUrl)}/user/login');
-    final response = await _client
-        .post(
-          uri,
-          headers: const {
-            'Content-Type': 'application/json',
-            'Accept': 'application/json',
-          },
-          body: jsonEncode({'key': key}),
-        )
-        .timeout(const Duration(seconds: 25));
+    final bases = _candidateBases(apiBaseUrl);
+    http.Response? lastResp;
 
-    if (response.statusCode == 401) {
-      throw const NovelAiAuthException('邮箱或密码错误，认证失败 (401)', statusCode: 401);
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
+    for (final base in bases) {
+      final uri = Uri.parse('$base/user/login');
+      final response = await _client
+          .post(
+            uri,
+            headers: const {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: jsonEncode({'key': key}),
+          )
+          .timeout(const Duration(seconds: 25));
+      lastResp = response;
+      if (response.statusCode == 404) continue;
+      if (response.statusCode == 401) {
+        throw const NovelAiAuthException('邮箱或密码错误，认证失败 (401)', statusCode: 401);
+      }
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final token = (decoded['accessToken'] ?? '').toString().trim();
+        if (token.isEmpty) {
+          throw const NovelAiAuthException('服务器未返回有效的 accessToken');
+        }
+        return token;
+      }
       throw NovelAiAuthException(
         '登录失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
         statusCode: response.statusCode,
       );
     }
 
-    final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-    final token = (decoded['accessToken'] ?? '').toString().trim();
-    if (token.isEmpty) {
-      throw const NovelAiAuthException('服务器未返回有效的 accessToken');
-    }
-    return token;
+    throw NovelAiAuthException(
+      '登录接口不可用 (HTTP ${lastResp?.statusCode ?? 404})，建议使用 Persistent API Token 登录',
+      statusCode: lastResp?.statusCode ?? 404,
+    );
   }
 
   /// Fetches subscription tier and Anlas balance for either a Persistent API
   /// Token (`pst-...`) or a login `accessToken` JWT.
+  /// Automatically tries `image.novelai.net/user/subscription`, `/user/data`,
+  /// and fallback hosts so endpoint migrations never break login.
   Future<AccountSubscription> fetchSubscription(
     String token, {
     String? accountHint,
@@ -103,52 +117,112 @@ class NovelAiAuthService {
       throw const NovelAiAuthException('Token 不能为空');
     }
 
-    final uri = Uri.parse('${_cleanBase(apiBaseUrl)}/user/subscription');
-    final response = await _client
-        .get(
-          uri,
-          headers: {
-            'Authorization': 'Bearer $cleanToken',
-            'Accept': 'application/json',
-          },
-        )
-        .timeout(const Duration(seconds: 20));
+    final bases = _candidateBases(apiBaseUrl);
+    final paths = ['/user/subscription', '/user/data'];
+    http.Response? lastResp;
 
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw NovelAiAuthException(
-        'Token 无效或已过期 (HTTP ${response.statusCode})',
-        statusCode: response.statusCode,
-      );
-    }
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw NovelAiAuthException(
-        '获取账号订阅失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
-        statusCode: response.statusCode,
-      );
+    for (final base in bases) {
+      for (final path in paths) {
+        final uri = Uri.parse('$base$path');
+        final response = await _client
+            .get(
+              uri,
+              headers: {
+                'Authorization': 'Bearer $cleanToken',
+                'Accept': 'application/json',
+              },
+            )
+            .timeout(const Duration(seconds: 20));
+        lastResp = response;
+
+        if (response.statusCode == 404) continue;
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          throw NovelAiAuthException(
+            'Token 无效或已过期 (HTTP ${response.statusCode})',
+            statusCode: response.statusCode,
+          );
+        }
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+          return _parseSubscriptionJson(
+            decoded,
+            cleanToken: cleanToken,
+            accountHint: accountHint,
+          );
+        }
+        throw NovelAiAuthException(
+          '获取账号订阅失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
+          statusCode: response.statusCode,
+        );
+      }
     }
 
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    final tierInt = (data['tier'] as num?)?.toInt() ?? 0;
-    final active = data['active'] == true;
-    final expiresAtSec = (data['expiresAt'] as num?)?.toInt();
+    throw NovelAiAuthException(
+      '账号订阅接口返回 404（请检查「设置 → 接口与迁移」中的 API 地址是否为 https://image.novelai.net）',
+      statusCode: lastResp?.statusCode ?? 404,
+    );
+  }
+
+  static AccountSubscription _parseSubscriptionJson(
+    Map<String, dynamic> decoded, {
+    required String cleanToken,
+    String? accountHint,
+  }) {
+    final sub = decoded['subscription'] is Map<String, dynamic>
+        ? decoded['subscription'] as Map<String, dynamic>
+        : decoded;
+    final info = decoded['information'] is Map<String, dynamic>
+        ? decoded['information'] as Map<String, dynamic>
+        : decoded;
+
+    final tierInt = (sub['tier'] as num?)?.toInt() ?? 0;
+    final active = sub['active'] == true;
+    final expiresAtRaw = (sub['expiresAt'] as num?)?.toInt();
     final trainingSteps =
-        (data['trainingStepsLeft'] as Map<String, dynamic>?) ?? const {};
+        (sub['trainingStepsLeft'] as Map<String, dynamic>?) ?? const {};
     final fixed =
         (trainingSteps['fixedTrainingStepsLeft'] as num?)?.toInt() ?? 0;
     final purchased =
         (trainingSteps['purchasedTrainingSteps'] as num?)?.toInt() ?? 0;
+
+    final emailHint = info['plainTextEmail']?.toString().trim();
+    final resolvedHint = (accountHint != null && accountHint.isNotEmpty)
+        ? accountHint
+        : (emailHint != null && emailHint.isNotEmpty
+              ? emailHint
+              : _maskToken(cleanToken));
+
+    DateTime? expiresAt;
+    if (expiresAtRaw != null && expiresAtRaw > 0) {
+      final ms = expiresAtRaw < 1000000000000
+          ? expiresAtRaw * 1000
+          : expiresAtRaw;
+      expiresAt = DateTime.fromMillisecondsSinceEpoch(ms);
+    }
 
     return AccountSubscription(
       tier: SubscriptionTier.fromTierInt(tierInt),
       active: active,
       fixedAnlas: fixed,
       purchasedAnlas: purchased,
-      expiresAt: expiresAtSec != null && expiresAtSec > 0
-          ? DateTime.fromMillisecondsSinceEpoch(expiresAtSec * 1000)
-          : null,
+      expiresAt: expiresAt,
       checkedAt: DateTime.now(),
-      accountHint: accountHint ?? _maskToken(cleanToken),
+      accountHint: resolvedHint,
     );
+  }
+
+  static List<String> _candidateBases(String configured) {
+    final clean = _cleanBase(configured);
+    final list = <String>[];
+    // If legacy api.novelai.net was persisted, prioritize image.novelai.net first.
+    if (clean == 'https://api.novelai.net') {
+      list.add(defaultApiBaseUrl);
+      list.add(clean);
+    } else {
+      if (clean.isNotEmpty) list.add(clean);
+      if (!list.contains(defaultApiBaseUrl)) list.add(defaultApiBaseUrl);
+    }
+    return list;
   }
 
   static String _cleanBase(String url) =>
