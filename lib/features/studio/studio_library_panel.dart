@@ -13,6 +13,7 @@ import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 /// Docked Left Creation Library right inside Studio:
@@ -92,6 +93,8 @@ class StudioLibraryPanel extends StatelessWidget {
 // TAB 0: INLINE SNIPPETS (CLICK OR DRAG DIRECTLY INTO LIVE STUDIO PROMPT!)
 // ---------------------------------------------------------------------------
 
+enum _ReorderMode { snippets, categories }
+
 class _InlineSnippetsView extends StatefulWidget {
   const _InlineSnippetsView({super.key, required this.controller});
   final AppController controller;
@@ -132,7 +135,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   bool _compactView = false;
   bool _composerMode = false;
   bool _replaceMode = false;
-  bool _reorderMode = false;
+  _ReorderMode? _reorderMode;
 
   static const String _ungroupedSentinel = '__ungrouped__';
 
@@ -140,6 +143,16 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   final Map<String, double> _tempWeights = {};
   final Set<String> _expandedMasterIds = {};
   final Map<String, List<String>> _masterPickedBranches = {};
+
+  @override
+  void didUpdateWidget(covariant _InlineSnippetsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedCat.isNotEmpty &&
+        !widget.controller.categories.any((cat) => cat.name == _selectedCat)) {
+      _selectedCat = '';
+      _selectedSubgroup = '';
+    }
+  }
 
   @override
   void dispose() {
@@ -221,7 +234,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
         presetParent?.category ??
         (_selectedCat.isNotEmpty
             ? _selectedCat
-            : (cats.isNotEmpty ? cats.first.name : '画风'));
+            : (cats.isNotEmpty ? cats.first.name : ''));
     var target =
         existing?.target ??
         presetTarget ??
@@ -257,59 +270,68 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: DropdownButtonFormField<String>(
-                          initialValue: cats.any((c) => c.name == category)
-                              ? category
-                              : null,
-                          decoration: InputDecoration(
-                            labelText: zh ? '分类' : 'Category',
-                          ),
-                          items: cats
-                              .map(
-                                (c) => DropdownMenuItem(
-                                  value: c.name,
-                                  child: Text(c.name),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (v) {
-                            if (v == null) return;
-                            setS(() {
-                              category = v;
-                              final found = cats
-                                  .where((c) => c.name == v)
-                                  .firstOrNull;
-                              if (found != null && presetTarget == null) {
-                                target = found.target;
-                              }
-                            });
-                          },
-                        ),
+                  ResponsivePair(
+                    minRowWidth: 320,
+                    secondFlex: 1,
+                    first: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      hint: Text(
+                        zh ? '未分类' : 'Uncategorized',
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: DropdownButtonFormField<SnippetTarget>(
-                          initialValue: target,
-                          decoration: InputDecoration(
-                            labelText: zh ? '默认写入栏位' : 'Target Slot',
-                          ),
-                          items: SnippetTarget.values
-                              .map(
-                                (t) => DropdownMenuItem(
-                                  value: t,
-                                  child: Text(t.label(zh)),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) setS(() => target = v);
-                          },
-                        ),
+                      initialValue: cats.any((c) => c.name == category)
+                          ? category
+                          : null,
+                      decoration: InputDecoration(
+                        labelText: zh ? '分类' : 'Category',
                       ),
-                    ],
+                      items: cats
+                          .map(
+                            (c) => DropdownMenuItem(
+                              value: c.name,
+                              child: Text(
+                                c.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v == null) return;
+                        setS(() {
+                          category = v;
+                          final found = cats
+                              .where((c) => c.name == v)
+                              .firstOrNull;
+                          if (found != null && presetTarget == null) {
+                            target = found.target;
+                          }
+                        });
+                      },
+                    ),
+                    second: DropdownButtonFormField<SnippetTarget>(
+                      isExpanded: true,
+                      initialValue: target,
+                      decoration: InputDecoration(
+                        labelText: zh ? '默认写入栏位' : 'Target Slot',
+                      ),
+                      items: SnippetTarget.values
+                          .map(
+                            (t) => DropdownMenuItem(
+                              value: t,
+                              child: Text(
+                                t.label(zh),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setS(() => target = v);
+                      },
+                    ),
                   ),
                   const SizedBox(height: 10),
                   Builder(
@@ -435,18 +457,15 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             if (existing != null)
               TextButton(
                 onPressed: () {
-                  final removed = widget.controller.deleteSnippet(existing.id);
+                  final c = widget.controller;
+                  final removed = c.deleteSnippet(existing.id);
                   Navigator.pop(ctx, false);
                   if (removed != null && mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(zh ? '已删除「${removed.name}」' : 'Deleted'),
-                        action: SnackBarAction(
-                          label: zh ? '撤销' : 'Undo',
-                          onPressed: () =>
-                              widget.controller.restoreSnippet(removed),
-                        ),
-                      ),
+                    showDeleteUndo(
+                      context,
+                      name: removed.name,
+                      zh: zh,
+                      onUndo: () => c.restoreSnippet(removed),
                     );
                   }
                 },
@@ -529,6 +548,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             subParent = cats.first.name;
           }
           return AlertDialog(
+            insetPadding: MediaQuery.sizeOf(ctx).width < 420
+                ? const EdgeInsets.symmetric(horizontal: 12, vertical: 24)
+                : null,
             title: Text(zh ? '管理词块分类与子分组' : 'Manage Categories & Subgroups'),
             content: SizedBox(
               width: 460,
@@ -542,55 +564,56 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       style: Theme.of(ctx).textTheme.labelLarge,
                     ),
                     const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: catNameCtrl,
-                            decoration: InputDecoration(
-                              hintText: zh
-                                  ? '例如：服装 / 画师 / OC'
-                                  : 'Category name',
+                    ResponsivePair(
+                      minRowWidth: 330,
+                      spacing: 6,
+                      first: TextField(
+                        controller: catNameCtrl,
+                        decoration: InputDecoration(
+                          hintText: zh ? '例如：服装 / 画师 / OC' : 'Category name',
+                        ),
+                      ),
+                      second: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 118,
+                            child: DropdownButtonFormField<SnippetTarget>(
+                              initialValue: newTarget,
+                              isExpanded: true,
+                              items: SnippetTarget.values
+                                  .map(
+                                    (t) => DropdownMenuItem(
+                                      value: t,
+                                      child: Text(
+                                        t.label(zh),
+                                        style: const TextStyle(fontSize: 11.5),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (v) {
+                                if (v != null) setS(() => newTarget = v);
+                              },
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        SizedBox(
-                          width: 118,
-                          child: DropdownButtonFormField<SnippetTarget>(
-                            initialValue: newTarget,
-                            isExpanded: true,
-                            items: SnippetTarget.values
-                                .map(
-                                  (t) => DropdownMenuItem(
-                                    value: t,
-                                    child: Text(
-                                      t.label(zh),
-                                      style: const TextStyle(fontSize: 11.5),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) {
-                              if (v != null) setS(() => newTarget = v);
+                          FilledButton(
+                            onPressed: () {
+                              final name = catNameCtrl.text.trim();
+                              if (name.isEmpty) return;
+                              c.addCategory(
+                                SnippetCategory(name: name, target: newTarget),
+                              );
+                              catNameCtrl.clear();
+                              setS(() {});
                             },
+                            child: Text(zh ? '添加' : 'Add'),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        FilledButton(
-                          onPressed: () {
-                            final name = catNameCtrl.text.trim();
-                            if (name.isEmpty) return;
-                            c.addCategory(
-                              SnippetCategory(name: name, target: newTarget),
-                            );
-                            catNameCtrl.clear();
-                            setS(() {});
-                          },
-                          child: Text(zh ? '添加' : 'Add'),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                     if (cats.isNotEmpty) ...[
                       const SizedBox(height: 14),
@@ -599,53 +622,63 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         style: Theme.of(ctx).textTheme.labelLarge,
                       ),
                       const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          SizedBox(
-                            width: 130,
-                            child: DropdownButtonFormField<String>(
-                              initialValue: subParent,
-                              isExpanded: true,
-                              items: cats
-                                  .map(
-                                    (x) => DropdownMenuItem(
-                                      value: x.name,
-                                      child: Text(
-                                        x.name,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
+                      ResponsivePair(
+                        minRowWidth: 330,
+                        spacing: 6,
+                        firstFlex: 0,
+                        secondFlex: 1,
+                        first: SizedBox(
+                          width: 130,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: subParent,
+                            isExpanded: true,
+                            items: cats
+                                .map(
+                                  (x) => DropdownMenuItem(
+                                    value: x.name,
+                                    child: Text(
+                                      x.name,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                  )
-                                  .toList(),
-                              onChanged: (v) {
-                                if (v != null) setS(() => subParent = v);
-                              },
-                            ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: (v) {
+                              if (v != null) setS(() => subParent = v);
+                            },
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: TextField(
-                              controller: subNameCtrl,
-                              decoration: InputDecoration(
-                                hintText: zh ? '子分组名称...' : 'Subgroup name...',
+                        ),
+                        second: Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: subNameCtrl,
+                                decoration: InputDecoration(
+                                  hintText: zh
+                                      ? '子分组名称...'
+                                      : 'Subgroup name...',
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          OutlinedButton(
-                            onPressed: () {
-                              final sub = subNameCtrl.text.trim();
-                              if (sub.isEmpty || subParent.isEmpty) return;
-                              c.addSubgroupToCategory(subParent, sub);
-                              subNameCtrl.clear();
-                              setS(() {});
-                            },
-                            child: Text(zh ? '新增' : 'Add'),
-                          ),
-                        ],
+                            const SizedBox(width: 6),
+                            OutlinedButton(
+                              onPressed: () {
+                                final sub = subNameCtrl.text.trim();
+                                if (sub.isEmpty || subParent.isEmpty) return;
+                                c.addSubgroupToCategory(subParent, sub);
+                                subNameCtrl.clear();
+                                setS(() {});
+                              },
+                              child: Text(zh ? '新增' : 'Add'),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(height: 14),
-                      Row(
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 8,
+                        runSpacing: 4,
                         children: [
                           Text(
                             zh
@@ -653,7 +686,6 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                                 : 'Categories (${cats.length})',
                             style: Theme.of(ctx).textTheme.labelLarge,
                           ),
-                          const Spacer(),
                           Text(
                             zh ? '拖拽手柄或点 ↑↓ 自定义排序' : 'Drag or tap ↑↓ to sort',
                             style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
@@ -665,131 +697,25 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       const SizedBox(height: 6),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxHeight: 240),
-                        child: ReorderableListView.builder(
-                          shrinkWrap: true,
-                          buildDefaultDragHandles: false,
-                          itemCount: cats.length,
-                          onReorderItem: (oldIndex, newIndex) {
-                            c.reorderCategories(oldIndex, newIndex);
+                        child: _CategoryOrderList(
+                          categories: cats,
+                          zh: zh,
+                          onReorder: (from, to) {
+                            c.reorderCategories(from, to);
                             setS(() {});
                           },
-                          itemBuilder: (_, idx) {
-                            final cat = cats[idx];
-                            final meta = _snippetTargetStyle(cat.target, zh);
-                            final pal = StudioPalette.of(ctx);
-                            return Container(
-                              key: ValueKey('cat-sort-${cat.name}'),
-                              margin: const EdgeInsets.only(bottom: 5),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: pal.elevatedBg,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: pal.hairline),
-                              ),
-                              child: Row(
-                                children: [
-                                  ReorderableDragStartListener(
-                                    index: idx,
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.grab,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(
-                                          right: 6,
-                                        ),
-                                        child: Icon(
-                                          Icons.drag_indicator_rounded,
-                                          size: 16,
-                                          color: pal.mutedText,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Container(
-                                    width: 8,
-                                    height: 8,
-                                    decoration: BoxDecoration(
-                                      color: meta.color,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 7),
-                                  Expanded(
-                                    child: Text(
-                                      cat.subgroups.isEmpty
-                                          ? cat.name
-                                          : '${cat.name} (${cat.subgroups.length})',
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.arrow_upward_rounded,
-                                      size: 14,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 24,
-                                      minHeight: 24,
-                                    ),
-                                    tooltip: zh ? '上移' : 'Move Up',
-                                    onPressed: idx == 0
-                                        ? null
-                                        : () {
-                                            c.reorderCategories(idx, idx - 1);
-                                            setS(() {});
-                                          },
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.arrow_downward_rounded,
-                                      size: 14,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 24,
-                                      minHeight: 24,
-                                    ),
-                                    tooltip: zh ? '下移' : 'Move Down',
-                                    onPressed: idx == cats.length - 1
-                                        ? null
-                                        : () {
-                                            c.reorderCategories(idx, idx + 1);
-                                            setS(() {});
-                                          },
-                                  ),
-                                  IconButton(
-                                    icon: Icon(
-                                      Icons.close_rounded,
-                                      size: 14,
-                                      color: pal.mutedText,
-                                    ),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 24,
-                                      minHeight: 24,
-                                    ),
-                                    tooltip: zh ? '删除分类' : 'Delete',
-                                    onPressed: () {
-                                      c.deleteCategory(cat.name);
-                                      if (_selectedCat == cat.name) {
-                                        setState(() {
-                                          _selectedCat = '';
-                                          _selectedSubgroup = '';
-                                        });
-                                      }
-                                      setS(() {});
-                                    },
-                                  ),
-                                ],
-                              ),
+                          onDelete: (cat) async {
+                            final confirmed = await confirmCategoryRemoval(
+                              ctx,
+                              name: cat.name,
+                              count: c.snippets
+                                  .where((s) => s.category == cat.name)
+                                  .length,
+                              zh: zh,
                             );
+                            if (!mounted || !ctx.mounted || !confirmed) return;
+                            c.deleteCategory(cat.name);
+                            setS(() {});
                           },
                         ),
                       ),
@@ -960,11 +886,15 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
               ),
               const SizedBox(width: 4),
               _MiniToggleChip(
-                label: _reorderMode
+                label: _reorderMode != null
                     ? (zh ? '完成排序' : 'Done')
                     : (zh ? '排序' : 'Sort'),
-                active: _reorderMode,
-                onTap: () => setState(() => _reorderMode = !_reorderMode),
+                active: _reorderMode != null,
+                onTap: () => setState(
+                  () => _reorderMode = _reorderMode == null
+                      ? _ReorderMode.snippets
+                      : null,
+                ),
               ),
               const Spacer(),
               StudioTopPill(
@@ -1338,24 +1268,33 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
         ),
         const SizedBox(height: 7),
         Container(height: 1, color: palette.hairline),
-        if (_reorderMode && visibleRoots.isNotEmpty)
+        if (_reorderMode != null)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             color: palette.accentSoft,
-            child: Row(
+            child: Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Icon(Icons.drag_indicator_rounded, size: 14, color: primary),
-                const SizedBox(width: 5),
-                Expanded(
-                  child: Text(
-                    zh
-                        ? '拖拽手柄或点 ↑↓ 自定义词块顺序（自动保存）'
-                        : 'Drag handles or tap ↑↓ to reorder snippets',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w600,
-                      color: primary,
-                    ),
+                _MiniToggleChip(
+                  label: zh ? '词块排序' : 'Snippets',
+                  active: _reorderMode == _ReorderMode.snippets,
+                  onTap: () =>
+                      setState(() => _reorderMode = _ReorderMode.snippets),
+                ),
+                _MiniToggleChip(
+                  label: zh ? '分类排序' : 'Categories',
+                  active: _reorderMode == _ReorderMode.categories,
+                  onTap: () =>
+                      setState(() => _reorderMode = _ReorderMode.categories),
+                ),
+                Text(
+                  zh ? '拖拽或点 ↑↓，自动保存' : 'Drag or tap ↑↓ · Auto-save',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: primary,
                   ),
                 ),
               ],
@@ -1364,7 +1303,13 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
         // Snippets list (click OR drag straight into Prompt/Character dock,
         // or drag-reorder when Sort mode is active!)
         Expanded(
-          child: visibleRoots.isEmpty
+          child: _reorderMode == _ReorderMode.categories
+              ? _CategoryOrderList(
+                  categories: cats,
+                  zh: zh,
+                  onReorder: c.reorderCategories,
+                )
+              : visibleRoots.isEmpty
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(16),
@@ -1374,7 +1319,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     ),
                   ),
                 )
-              : _reorderMode
+              : _reorderMode == _ReorderMode.snippets
               ? ReorderableListView.builder(
                   padding: const EdgeInsets.all(9),
                   buildDefaultDragHandles: false,
@@ -2614,16 +2559,11 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                       onDelete: () {
                         final removed = c.deletePreset(p.id);
                         if (removed != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                zh ? '已删除「${removed.name}」' : 'Deleted',
-                              ),
-                              action: SnackBarAction(
-                                label: zh ? '撤销' : 'Undo',
-                                onPressed: () => c.restorePreset(removed),
-                              ),
-                            ),
+                          showDeleteUndo(
+                            context,
+                            name: removed.name,
+                            zh: zh,
+                            onUndo: () => c.restorePreset(removed),
                           );
                         }
                       },
@@ -2789,6 +2729,115 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
   }
 }
 
+class _CategoryOrderList extends StatelessWidget {
+  const _CategoryOrderList({
+    required this.categories,
+    required this.zh,
+    required this.onReorder,
+    this.onDelete,
+  });
+  final List<SnippetCategory> categories;
+  final bool zh;
+  final ReorderCallback onReorder;
+  final ValueChanged<SnippetCategory>? onDelete;
+  @override
+  Widget build(BuildContext context) {
+    final pal = StudioPalette.of(context);
+    return ReorderableListView.builder(
+      shrinkWrap: onDelete != null,
+      padding: onDelete == null ? const EdgeInsets.all(9) : EdgeInsets.zero,
+      buildDefaultDragHandles: false,
+      itemCount: categories.length,
+      onReorderItem: onReorder,
+      itemBuilder: (_, idx) {
+        final cat = categories[idx];
+        final meta = _snippetTargetStyle(cat.target, zh);
+        return Container(
+          key: ValueKey('cat-sort-${cat.name}'),
+          margin: const EdgeInsets.only(bottom: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: pal.elevatedBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: pal.hairline),
+          ),
+          child: Row(
+            children: [
+              ReorderableDragStartListener(
+                index: idx,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(
+                      Icons.drag_indicator_rounded,
+                      size: 16,
+                      color: pal.mutedText,
+                    ),
+                  ),
+                ),
+              ),
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: meta.color,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  cat.subgroups.isEmpty
+                      ? cat.name
+                      : '${cat.name} (${cat.subgroups.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.arrow_upward_rounded, size: 14),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                tooltip: zh ? '上移' : 'Move Up',
+                onPressed: idx == 0 ? null : () => onReorder(idx, idx - 1),
+              ),
+              IconButton(
+                icon: const Icon(Icons.arrow_downward_rounded, size: 14),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                tooltip: zh ? '下移' : 'Move Down',
+                onPressed: idx == categories.length - 1
+                    ? null
+                    : () => onReorder(idx, idx + 1),
+              ),
+              if (onDelete != null)
+                IconButton(
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 14,
+                    color: pal.mutedText,
+                  ),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 24,
+                    minHeight: 24,
+                  ),
+                  tooltip: zh ? '删除分类' : 'Delete',
+                  onPressed: () => onDelete!(cat),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _MiniToggleChip extends StatelessWidget {
   const _MiniToggleChip({
     required this.label,
@@ -2877,12 +2926,16 @@ class _MiniCatChip extends StatelessWidget {
                 ),
                 const SizedBox(width: 4),
               ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? primary : palette.mutedText,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? primary : palette.mutedText,
+                  ),
                 ),
               ),
               if (count != null && count! > 0) ...[

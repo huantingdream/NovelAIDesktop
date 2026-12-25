@@ -31,6 +31,7 @@ class AppPersistedState {
     this.proxy = const NetworkProxyConfig(),
     this.snippets = const [],
     this.categories = const [],
+    this.deletedCategoryNames = const {},
     this.presets = const [],
     this.aiProfiles = const [],
     this.activeAiProfileId,
@@ -55,6 +56,8 @@ class AppPersistedState {
   final NetworkProxyConfig proxy;
   final List<Snippet> snippets;
   final List<SnippetCategory> categories;
+  // Device-local only. Never instruct another device to delete its categories.
+  final Set<String> deletedCategoryNames;
   final List<Preset> presets;
   final List<AiProfile> aiProfiles;
   final String? activeAiProfileId;
@@ -173,9 +176,13 @@ class StorageService {
             ? NetworkProxyConfig.fromJson(json['proxy'] as Map<String, dynamic>)
             : const NetworkProxyConfig(),
         snippets: snippets,
-        categories: categories.isEmpty
+        categories: json['categories'] == null
             ? SnippetTreeHelper.defaultCategories
             : categories,
+        deletedCategoryNames:
+            (json['deletedCategoryNames'] as List? ?? const [])
+                .whereType<String>()
+                .toSet(),
         presets: presets,
         aiProfiles: aiProfiles,
         activeAiProfileId: json['activeAiProfileId']?.toString(),
@@ -212,6 +219,8 @@ class StorageService {
       'proxy': state.proxy.toJson(),
       'snippets': state.snippets.map((e) => e.toJson()).toList(),
       'categories': state.categories.map((e) => e.toJson()).toList(),
+      if (state.deletedCategoryNames.isNotEmpty)
+        'deletedCategoryNames': state.deletedCategoryNames.toList(),
       'presets': state.presets.map((e) => e.toJson()).toList(),
       'aiProfiles': state.aiProfiles
           .map((e) => e.toJson(includeKey: true))

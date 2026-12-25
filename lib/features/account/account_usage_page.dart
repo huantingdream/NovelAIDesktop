@@ -6,6 +6,7 @@ import '../../app/app_controller.dart';
 import '../../core/models/generation_models.dart';
 import '../../core/services/usage_analytics.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/tier_badge.dart';
@@ -305,33 +306,23 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                   ),
                 ],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: MembershipTierCard(
-                          subscription: sub,
-                          expiresHint: expiresHint,
-                          zh: zh,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        flex: 4,
-                        child: _AnlasBalanceTile(
-                          total: totalAnlas,
-                          fixed: sub?.fixedAnlas ?? 0,
-                          paid: sub?.purchasedAnlas ?? 0,
-                          zh: zh,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+              child: ResponsivePair(
+                minRowWidth: 550,
+                spacing: 10,
+                rowAlignment: CrossAxisAlignment.start,
+                firstFlex: 3,
+                secondFlex: 4,
+                first: MembershipTierCard(
+                  subscription: sub,
+                  expiresHint: expiresHint,
+                  zh: zh,
+                ),
+                second: _AnlasBalanceTile(
+                  total: totalAnlas,
+                  fixed: sub?.fixedAnlas ?? 0,
+                  paid: sub?.purchasedAnlas ?? 0,
+                  zh: zh,
+                ),
               ),
             ),
 
@@ -570,14 +561,17 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                           return Padding(
                             padding: const EdgeInsets.only(bottom: 8),
                             child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Row(
+                                Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  spacing: 8,
+                                  runSpacing: 3,
                                   children: [
                                     Text(
                                       '${tier.label} (${tier.unit} Anlas)',
                                       style: const TextStyle(fontSize: 11.5),
                                     ),
-                                    const Spacer(),
                                     Text(
                                       zh ? '约 $count 张' : '~$count imgs',
                                       style: StudioFonts.monoStyle(
@@ -651,73 +645,82 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                         borderRadius: BorderRadius.circular(7),
                         border: Border.all(color: palette.hairline),
                       ),
-                      child: Row(
-                        children: [
-                          Text(
-                            DateTime.fromMillisecondsSinceEpoch(e.timestampMs)
-                                .toLocal()
-                                .toString()
-                                .substring(0, 16),
-                            style: StudioFonts.monoStyle(
-                              size: 11,
-                              color: palette.mutedText,
+                      child: ResponsivePair(
+                        minRowWidth: 380,
+                        spacing: 5,
+                        first: Wrap(
+                          spacing: 12,
+                          runSpacing: 3,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              DateTime.fromMillisecondsSinceEpoch(e.timestampMs)
+                                  .toLocal()
+                                  .toString()
+                                  .substring(0, 16),
+                              style: StudioFonts.monoStyle(
+                                size: 11,
+                                color: palette.mutedText,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
+                            Text(
                               (e.modelId ?? '').isEmpty
                                   ? (zh ? '历史同步记录' : 'Synced batch')
                                   : NaiModel.fromIdOrLabel(e.modelId!)
                                         .shortLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
                               ),
                             ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
+                          ],
+                        ),
+                        second: Wrap(
+                          spacing: 8,
+                          runSpacing: 3,
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.elevatedBg,
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                zh ? '${e.count} 张' : '${e.count} imgs',
+                                style: StudioFonts.monoStyle(size: 10.5),
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color: palette.elevatedBg,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              zh ? '${e.count} 张' : '${e.count} imgs',
-                              style: StudioFonts.monoStyle(size: 10.5),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            width: 86,
-                            child: Text(
-                              (e.cost ?? 0) == 0
-                                  ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
-                                                .opusFreePolicy ==
-                                            OpusFreePolicy.rechargingQuota
-                                        ? (zh ? 'V5 免费额度' : 'V5 Quota')
-                                        : (zh ? 'Opus 无限免费' : 'Opus Free'))
-                                  : '-${e.cost} Anlas',
-                              textAlign: TextAlign.right,
-                              style: StudioFonts.monoStyle(
-                                size: 11,
-                                weight: FontWeight.w600,
-                                color: (e.cost ?? 0) == 0
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(minWidth: 86),
+                              child: Text(
+                                (e.cost ?? 0) == 0
                                     ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
                                                   .opusFreePolicy ==
                                               OpusFreePolicy.rechargingQuota
-                                          ? const Color(0xFFF59E0B)
-                                          : const Color(0xFF56C9A8))
-                                    : colorScheme.primary,
+                                          ? (zh ? 'V5 免费额度' : 'V5 Quota')
+                                          : (zh ? 'Opus 无限免费' : 'Opus Free'))
+                                    : '-${e.cost} Anlas',
+                                textAlign: TextAlign.right,
+                                style: StudioFonts.monoStyle(
+                                  size: 11,
+                                  weight: FontWeight.w600,
+                                  color: (e.cost ?? 0) == 0
+                                      ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
+                                                    .opusFreePolicy ==
+                                                OpusFreePolicy.rechargingQuota
+                                            ? const Color(0xFFF59E0B)
+                                            : const Color(0xFF56C9A8))
+                                      : colorScheme.primary,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                 ],
@@ -766,7 +769,7 @@ class _KpiTile extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: palette.mutedText),
                 ),
@@ -774,19 +777,22 @@ class _KpiTile extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          Text(
-            value,
-            style: StudioFonts.monoStyle(
-              size: 19,
-              weight: FontWeight.w700,
-              color: fg,
-              height: 1.1,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: StudioFonts.monoStyle(
+                size: 19,
+                weight: FontWeight.w700,
+                color: fg,
+                height: 1.1,
+              ),
             ),
           ),
           const SizedBox(height: 4),
           Text(
             sublabel,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(fontSize: 10.5, color: palette.mutedText),
           ),
@@ -825,23 +831,38 @@ class _AnlasBalanceTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(Icons.bolt_rounded, size: 14, color: cs.primary),
-              const SizedBox(width: 4),
-              Text(
-                zh ? '总 Anlas 余额' : 'Total Anlas Balance',
-                style: TextStyle(fontSize: 11, color: palette.mutedText),
-              ),
-              const Spacer(),
-              Text(
-                zh ? '订阅 $fixed + 另购 $paid' : 'Sub $fixed + Paid $paid',
-                style: StudioFonts.monoStyle(
-                  size: 10.5,
-                  color: palette.mutedText,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              runSpacing: 3,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.bolt_rounded, size: 14, color: cs.primary),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        zh ? '总 Anlas 余额' : 'Total Anlas Balance',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                Text(
+                  zh ? '订阅 $fixed + 另购 $paid' : 'Sub $fixed + Paid $paid',
+                  style: StudioFonts.monoStyle(
+                    size: 10.5,
+                    color: palette.mutedText,
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 6),
           Text(

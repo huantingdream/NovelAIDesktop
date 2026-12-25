@@ -841,36 +841,58 @@ class _MobileTopBar extends StatelessWidget {
       color: palette.sidebarBg,
       child: Row(
         children: [
-          if (dest == AppDestination.studio) ...[
-            StudioTopPill(
-              icon: Icons.palette_outlined,
-              label: zh ? '生图' : 'Image',
-              active: controller.studioMode == StudioWorkspaceMode.image,
-              accent: controller.studioMode == StudioWorkspaceMode.image,
-              onTap: () => controller.setStudioMode(StudioWorkspaceMode.image),
-            ),
-            const SizedBox(width: 4),
-            StudioTopPill(
-              icon: Icons.auto_stories_outlined,
-              label: zh ? '写文' : 'Story',
-              active: controller.studioMode == StudioWorkspaceMode.story,
-              accent: controller.studioMode == StudioWorkspaceMode.story,
-              onTap: () => controller.setStudioMode(StudioWorkspaceMode.story),
-            ),
-          ] else ...[
+          if (dest == AppDestination.studio)
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * 0.47,
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    StudioTopPill(
+                      icon: Icons.palette_outlined,
+                      label: zh ? '生图' : 'Image',
+                      active:
+                          controller.studioMode == StudioWorkspaceMode.image,
+                      accent:
+                          controller.studioMode == StudioWorkspaceMode.image,
+                      onTap: () =>
+                          controller.setStudioMode(StudioWorkspaceMode.image),
+                    ),
+                    const SizedBox(width: 4),
+                    StudioTopPill(
+                      icon: Icons.auto_stories_outlined,
+                      label: zh ? '写文' : 'Story',
+                      active:
+                          controller.studioMode == StudioWorkspaceMode.story,
+                      accent:
+                          controller.studioMode == StudioWorkspaceMode.story,
+                      onTap: () =>
+                          controller.setStudioMode(StudioWorkspaceMode.story),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          else
             Text(
               dest.label(zh),
               style: Theme.of(context).textTheme.titleSmall
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
-          ],
-          const Spacer(),
-          Flexible(
-            child: TopBarAccountCapsule(
-              isLoggedIn: controller.isLoggedIn,
-              subscription: controller.subscription,
-              zh: zh,
-              onTap: () => controller.selectDestination(AppDestination.account),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: TopBarAccountCapsule(
+                isLoggedIn: controller.isLoggedIn,
+                subscription: controller.subscription,
+                zh: zh,
+                onTap: () =>
+                    controller.selectDestination(AppDestination.account),
+              ),
             ),
           ),
           const SizedBox(width: 4),

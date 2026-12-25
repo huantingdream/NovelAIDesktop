@@ -124,6 +124,36 @@ void main() {
     peer,
     '{"items":[{"id":"p","name":"old","updatedAt":1}]}',
   ]);
+  test('Old category metadata stays deleted locally, while remote choices and new snippets are preserved', () {
+    final unassigned = AppPersistedState(
+      drive: config,
+      snippets: [local.snippets.single.copyWith(category: '', updatedAt: 30)],
+      deletedCategoryNames: const {'C'},
+    );
+    for (final policy in [
+      DriveConflictPolicy.local,
+      DriveConflictPolicy.merge,
+    ]) {
+      final merged = plan.resolve(unassigned, policy).state;
+      expect(merged.snippets.single.category, isEmpty);
+      expect(merged.categories, isEmpty);
+      expect(
+        StorageService().buildPortableBackupJson(merged),
+        isNot(contains('deletedCategoryNames')),
+      );
+    }
+    final remote = plan.resolve(unassigned, DriveConflictPolicy.remote).state;
+    expect(remote.categories.single.name, 'C');
+    expect(remote.snippets.single.category, 'C');
+    final incoming = plan
+        .resolve(
+          const AppPersistedState(drive: config, deletedCategoryNames: {'C'}),
+          DriveConflictPolicy.merge,
+        )
+        .state;
+    expect(incoming.categories.single.name, 'C');
+    expect(incoming.snippets.single.content, 'peer');
+  });
   test(
     'Merge keeps newest per ID, combines categories and de-duplicates usage',
     () {

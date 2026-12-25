@@ -18,7 +18,11 @@ class PromptBlocksEditor extends StatelessWidget {
     return PromptBlocksList(
       blocks: controller.promptBlocks,
       zh: zh,
-      emptyHint: zh
+      emptyHint: MediaQuery.sizeOf(context).width < 920
+          ? (zh
+                ? '从「词库 · 预设」插入词块，或新建积木块'
+                : 'Add a block or insert a snippet from Library')
+          : zh
           ? '暂无积木块 — 直接点击或拖入左侧词块，或点右侧新建'
           : 'No blocks yet — click/drag snippets from the left library',
       onAdd: () => controller.addPromptBlock(title: zh ? '新词块' : 'New Block'),
@@ -271,266 +275,266 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
             ),
           ),
           clipBehavior: Clip.antiAlias,
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Subtle vertical color indicator bar
-                Container(
+          child: Stack(
+            children: [
+              Positioned(
+                top: 0,
+                bottom: 0,
+                left: 0,
+                child: Container(
                   width: 3,
                   color: b.muted ? palette.hairline : widget.accent,
                 ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          5,
-                          widget.compact ? 3 : 4,
-                          5,
-                          1,
-                        ),
-                        child: Row(
-                          children: [
-                            ReorderableDragStartListener(
-                              index: widget.index,
-                              child: MouseRegion(
-                                cursor: SystemMouseCursors.grab,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(3),
-                                  child: Icon(
-                                    Icons.drag_indicator_rounded,
-                                    size: 14,
-                                    color: palette.mutedText,
-                                  ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(left: 3),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        5,
+                        widget.compact ? 3 : 4,
+                        5,
+                        1,
+                      ),
+                      child: Row(
+                        children: [
+                          ReorderableDragStartListener(
+                            index: widget.index,
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.grab,
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: Icon(
+                                  Icons.drag_indicator_rounded,
+                                  size: 14,
+                                  color: palette.mutedText,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 2),
-                            Expanded(
-                              child: TextField(
-                                controller: _titleCtrl,
-                                decoration: const InputDecoration(
-                                  border: InputBorder.none,
-                                  enabledBorder: InputBorder.none,
-                                  focusedBorder: InputBorder.none,
-                                  filled: false,
-                                  isDense: true,
-                                  contentPadding: EdgeInsets.zero,
+                          ),
+                          const SizedBox(width: 2),
+                          Expanded(
+                            child: TextField(
+                              controller: _titleCtrl,
+                              decoration: const InputDecoration(
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                filled: false,
+                                isDense: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(
+                                    fontSize: widget.compact ? 11 : 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: widget.accent,
+                                  ),
+                              onChanged: (v) {
+                                _manualTitle = true;
+                                widget.onChanged(b.copyWith(title: v));
+                              },
+                            ),
+                          ),
+                          // Compact weight stepper with comfortable hit areas & click-to-reset
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: hasCustomWeight
+                                  ? palette.accentSoft
+                                  : palette.panelBg,
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(color: palette.hairline),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Tooltip(
+                                  message: zh
+                                      ? '降低权重 (-0.1)'
+                                      : 'Decrease (-0.1)',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onChanged(
+                                        b.copyWith(
+                                          weight: PromptTools.clampWeight(
+                                            b.weight - 0.1,
+                                          ),
+                                        ),
+                                      ),
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
+                                        ),
+                                        child: Icon(Icons.remove, size: 12),
+                                      ),
+                                    ),
+                                  ),
                                 ),
-                                style: Theme.of(context).textTheme.labelMedium
-                                    ?.copyWith(
-                                      fontSize: widget.compact ? 11 : 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: widget.accent,
-                                    ),
-                                onChanged: (v) {
-                                  _manualTitle = true;
-                                  widget.onChanged(b.copyWith(title: v));
-                                },
-                              ),
-                            ),
-                            // Compact weight stepper with comfortable hit areas & click-to-reset
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 3,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: hasCustomWeight
-                                    ? palette.accentSoft
-                                    : palette.panelBg,
-                                borderRadius: BorderRadius.circular(5),
-                                border: Border.all(color: palette.hairline),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Tooltip(
-                                    message: zh
-                                        ? '降低权重 (-0.1)'
-                                        : 'Decrease (-0.1)',
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.click,
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () => widget.onChanged(
-                                          b.copyWith(
-                                            weight: PromptTools.clampWeight(
-                                              b.weight - 0.1,
-                                            ),
-                                          ),
+                                Tooltip(
+                                  message: zh
+                                      ? '点击重置权重为 1.0'
+                                      : 'Click to reset weight to 1.0',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: hasCustomWeight
+                                          ? () => widget.onChanged(
+                                              b.copyWith(weight: 1.0),
+                                            )
+                                          : null,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 3,
+                                          vertical: 1,
                                         ),
-                                        child: const Padding(
-                                          padding: EdgeInsets.symmetric(
-                                            horizontal: 4,
-                                            vertical: 2,
-                                          ),
-                                          child: Icon(Icons.remove, size: 12),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  Tooltip(
-                                    message: zh
-                                        ? '点击重置权重为 1.0'
-                                        : 'Click to reset weight to 1.0',
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.click,
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: hasCustomWeight
-                                            ? () => widget.onChanged(
-                                                b.copyWith(weight: 1.0),
-                                              )
-                                            : null,
-                                        child: Padding(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 3,
-                                            vertical: 1,
-                                          ),
-                                          child: Text(
-                                            '×${PromptTools.formatWeight(b.weight)}',
-                                            style: StudioFonts.monoStyle(
-                                              size: 10.5,
-                                              weight: hasCustomWeight
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w500,
-                                              color: hasCustomWeight
-                                                  ? primary
-                                                  : palette.mutedText,
-                                            ),
+                                        child: Text(
+                                          '×${PromptTools.formatWeight(b.weight)}',
+                                          style: StudioFonts.monoStyle(
+                                            size: 10.5,
+                                            weight: hasCustomWeight
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: hasCustomWeight
+                                                ? primary
+                                                : palette.mutedText,
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                  Tooltip(
-                                    message: zh
-                                        ? '提高权重 (+0.1)'
-                                        : 'Increase (+0.1)',
-                                    child: MouseRegion(
-                                      cursor: SystemMouseCursors.click,
-                                      child: GestureDetector(
-                                        behavior: HitTestBehavior.opaque,
-                                        onTap: () => widget.onChanged(
-                                          b.copyWith(
-                                            weight: PromptTools.clampWeight(
-                                              b.weight + 0.1,
-                                            ),
+                                ),
+                                Tooltip(
+                                  message: zh
+                                      ? '提高权重 (+0.1)'
+                                      : 'Increase (+0.1)',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onChanged(
+                                        b.copyWith(
+                                          weight: PromptTools.clampWeight(
+                                            b.weight + 0.1,
                                           ),
                                         ),
-                                        child: const Padding(
-                                          padding: EdgeInsets.symmetric(
-                                            horizontal: 4,
-                                            vertical: 2,
-                                          ),
-                                          child: Icon(Icons.add, size: 12),
+                                      ),
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 2,
                                         ),
+                                        child: Icon(Icons.add, size: 12),
                                       ),
                                     ),
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 3),
-                            Opacity(
-                              opacity: _hovered || b.muted ? 1.0 : 0.45,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    iconSize: 14,
-                                    tooltip: b.muted
-                                        ? (zh ? '启用' : 'Unmute')
-                                        : (zh ? '静音' : 'Mute'),
-                                    onPressed: () => widget.onChanged(
-                                      b.copyWith(muted: !b.muted),
-                                    ),
-                                    icon: Icon(
-                                      b.muted
-                                          ? Icons.visibility_off_outlined
-                                          : Icons.visibility_outlined,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    iconSize: 13.5,
-                                    tooltip: zh ? '复制' : 'Copy',
-                                    onPressed: () {
-                                      Clipboard.setData(
-                                        ClipboardData(
-                                          text: PromptTools.applyWeight(
-                                            b.content,
-                                            b.weight,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                    icon: const Icon(
-                                      Icons.content_copy_rounded,
-                                    ),
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    iconSize: 14,
-                                    tooltip: zh ? '删除' : 'Delete',
-                                    onPressed: widget.onDelete,
-                                    icon: const Icon(Icons.close_rounded),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          9,
-                          1,
-                          9,
-                          widget.compact ? 5.5 : 7,
-                        ),
-                        child: TextField(
-                          controller: _contentCtrl,
-                          minLines: 1,
-                          maxLines: widget.compact ? 3 : 4,
-                          decoration: InputDecoration(
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            isDense: true,
-                            contentPadding: EdgeInsets.zero,
-                            hintText: zh
-                                ? '输入英文标签或自然语言描述...'
-                                : 'Enter English tags or prompt...',
                           ),
-                          style: StudioFonts.monoStyle(
-                            size: widget.compact ? 11.5 : 12,
-                            color: Theme.of(context).colorScheme.onSurface,
-                            height: 1.42,
+                          const SizedBox(width: 3),
+                          Opacity(
+                            opacity: _hovered || b.muted ? 1.0 : 0.45,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 14,
+                                  tooltip: b.muted
+                                      ? (zh ? '启用' : 'Unmute')
+                                      : (zh ? '静音' : 'Mute'),
+                                  onPressed: () => widget.onChanged(
+                                    b.copyWith(muted: !b.muted),
+                                  ),
+                                  icon: Icon(
+                                    b.muted
+                                        ? Icons.visibility_off_outlined
+                                        : Icons.visibility_outlined,
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 13.5,
+                                  tooltip: zh ? '复制' : 'Copy',
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(
+                                        text: PromptTools.applyWeight(
+                                          b.content,
+                                          b.weight,
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.content_copy_rounded),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 14,
+                                  tooltip: zh ? '删除' : 'Delete',
+                                  onPressed: widget.onDelete,
+                                  icon: const Icon(Icons.close_rounded),
+                                ),
+                              ],
+                            ),
                           ),
-                          onChanged: (v) {
-                            var updated = b.copyWith(content: v);
-                            if (b.sourceSnippetId != null && !_manualTitle) {
-                              updated = updated.copyWith(
-                                title: zh ? '自定义' : 'Custom',
-                                clearSource: true,
-                              );
-                              _titleCtrl.text = updated.title;
-                            }
-                            widget.onChanged(updated);
-                          },
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        9,
+                        1,
+                        9,
+                        widget.compact ? 5.5 : 7,
+                      ),
+                      child: TextField(
+                        controller: _contentCtrl,
+                        minLines: 1,
+                        maxLines: widget.compact ? 3 : 4,
+                        decoration: InputDecoration(
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          isDense: true,
+                          contentPadding: EdgeInsets.zero,
+                          hintText: zh
+                              ? '输入英文标签或自然语言描述...'
+                              : 'Enter English tags or prompt...',
+                        ),
+                        style: StudioFonts.monoStyle(
+                          size: widget.compact ? 11.5 : 12,
+                          color: Theme.of(context).colorScheme.onSurface,
+                          height: 1.42,
+                        ),
+                        onChanged: (v) {
+                          var updated = b.copyWith(content: v);
+                          if (b.sourceSnippetId != null && !_manualTitle) {
+                            updated = updated.copyWith(
+                              title: zh ? '自定义' : 'Custom',
+                              clearSource: true,
+                            );
+                            _titleCtrl.text = updated.title;
+                          }
+                          widget.onChanged(updated);
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

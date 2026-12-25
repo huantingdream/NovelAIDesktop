@@ -15,6 +15,7 @@ import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_update_dialog.dart';
+import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
 
@@ -40,6 +41,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _proxyUrlCtrl;
   late final TextEditingController _proxyBypassCtrl;
   bool _testingProxy = false;
+  bool _checkingUpdate = false;
   String? _proxyTestResult;
 
   @override
@@ -460,6 +462,15 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _checkForUpdates() async {
+    setState(() => _checkingUpdate = true);
+    try {
+      await AppUpdateDialog.check(context, widget.controller);
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+  }
+
   Widget _buildAppearanceTab(BuildContext context, AppController c, bool zh) {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
@@ -467,10 +478,12 @@ class _SettingsPageState extends State<SettingsPage> {
     return SectionCard(
       title: zh ? '界面主题与语言' : 'Theme & Language',
       trailing: OutlinedButton.icon(
-        onPressed: () => AppUpdateDialog.check(context, c),
+        onPressed: _checkingUpdate ? null : _checkForUpdates,
         icon: const Icon(Icons.system_update_alt_rounded, size: 15),
         label: Text(
-          '${zh ? "检查更新" : "Check for updates"} · v${AppConstants.appVersion}',
+          _checkingUpdate
+              ? (zh ? '正在检查更新…' : 'Checking for updates…')
+              : '${zh ? "检查更新" : "Check for updates"} · v${AppConstants.appVersion}',
         ),
       ),
       subtitle: zh
@@ -623,6 +636,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
     final drive = c.drive;
     final palette = StudioPalette.of(context);
+    final accountStyle = Theme.of(context).textTheme.labelLarge
+        ?.copyWith(fontWeight: FontWeight.w600);
     final lastSyncStr = drive.lastSyncAtMs > 0
         ? DateTime.fromMillisecondsSinceEpoch(drive.lastSyncAtMs)
               .toLocal()
@@ -646,12 +661,16 @@ class _SettingsPageState extends State<SettingsPage> {
                     c.updateArchiveConfig(c.archive.copyWith(autoSave: v)),
               ),
               const SizedBox(height: 8),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.folder_outlined),
-                title: Text(zh ? '本地存图根目录' : 'Save Root Directory'),
-                subtitle: Text(c.effectiveSaveRootDir),
-                trailing: Wrap(
+              ResponsivePair(
+                minRowWidth: 450,
+                first: ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.folder_outlined),
+                  title: Text(zh ? '本地存图根目录' : 'Save Root Directory'),
+                  subtitle: Text(c.effectiveSaveRootDir),
+                ),
+                second: Wrap(
+                  alignment: WrapAlignment.end,
                   spacing: 8,
                   children: [
                     OutlinedButton(
@@ -670,30 +689,26 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _dirTemplateCtrl,
-                      decoration: InputDecoration(
-                        labelText: zh ? '子目录模板' : 'Subfolder Template',
-                        helperText: '{date}, {preset}, {id}',
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
+              ResponsivePair(
+                minRowWidth: 420,
+                spacing: 12,
+                secondFlex: 1,
+                first: TextField(
+                  controller: _dirTemplateCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? '子目录模板' : 'Subfolder Template',
+                    helperText: '{date}, {preset}, {id}',
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _fileTemplateCtrl,
-                      decoration: InputDecoration(
-                        labelText: zh ? '文件名模板' : 'Filename Template',
-                        helperText: '{time}, {seed}, {index}, {preset}',
-                      ),
-                      onChanged: (_) => setState(() {}),
-                    ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                second: TextField(
+                  controller: _fileTemplateCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? '文件名模板' : 'Filename Template',
+                    helperText: '{time}, {seed}, {index}, {preset}',
                   ),
-                ],
+                  onChanged: (_) => setState(() {}),
+                ),
               ),
               const SizedBox(height: 12),
               Container(
@@ -774,74 +789,85 @@ class _SettingsPageState extends State<SettingsPage> {
                       borderRadius: BorderRadius.circular(9),
                       border: Border.all(color: const Color(0x66F59E0B)),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.cloud_sync_outlined,
-                          size: 18,
-                          color: Color(0xFFF59E0B),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            zh
-                                ? '检测到已保存的 Google Drive 授权，但尚未绑定云端根目录。点击右侧即可重试绑定（无需重新浏览器授权）。'
-                                : 'Saved Google Drive authorization found, awaiting root folder binding. Retry binding without re-authorizing.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                    child: ResponsivePair(
+                      minRowWidth: 520,
+                      first: Row(
+                        children: [
+                          const Icon(
+                            Icons.cloud_sync_outlined,
+                            size: 18,
+                            color: Color(0xFFF59E0B),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        TextButton(
-                          onPressed: c.isConnectingDrive
-                              ? null
-                              : c.disconnectGoogleDrive,
-                          child: Text(zh ? '清除旧授权' : 'Clear'),
-                        ),
-                        const SizedBox(width: 4),
-                        FilledButton(
-                          onPressed: c.isConnectingDrive
-                              ? null
-                              : () async {
-                                  c.updateDriveConfig(
-                                    drive.copyWith(
-                                      rootFolderName:
-                                          _driveFolderCtrl.text.trim().isEmpty
-                                          ? 'NovelAI'
-                                          : _driveFolderCtrl.text.trim(),
-                                    ),
-                                  );
-                                  try {
-                                    final ok = await c.retryDriveFolderBind(
-                                      autoSyncAfter: false,
-                                    );
-                                    if (!ok || !context.mounted) return;
-                                    _driveFolderCtrl.text =
-                                        c.drive.rootFolderName;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          zh
-                                              ? '云端根目录绑定成功！'
-                                              : 'Drive folder bound!',
-                                        ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              zh
+                                  ? '检测到已保存的 Google Drive 授权，但尚未绑定云端根目录。点击「重新绑定目录」即可重试绑定（无需重新浏览器授权）。'
+                                  : 'Saved Google Drive authorization found, awaiting root folder binding. Retry binding without re-authorizing.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                      second: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 4,
+                        runSpacing: 6,
+                        children: [
+                          TextButton(
+                            onPressed: c.isConnectingDrive
+                                ? null
+                                : c.disconnectGoogleDrive,
+                            child: Text(zh ? '清除旧授权' : 'Clear'),
+                          ),
+                          FilledButton(
+                            onPressed: c.isConnectingDrive
+                                ? null
+                                : () async {
+                                    c.updateDriveConfig(
+                                      drive.copyWith(
+                                        rootFolderName:
+                                            _driveFolderCtrl.text.trim().isEmpty
+                                            ? 'NovelAI'
+                                            : _driveFolderCtrl.text.trim(),
                                       ),
                                     );
-                                    if (c.drive.syncConfig ||
-                                        c.drive.syncStats) {
-                                      await c.syncGoogleDriveNow(
-                                        resolveConflicts: _resolveConflicts,
+                                    try {
+                                      final ok = await c.retryDriveFolderBind(
+                                        autoSyncAfter: false,
+                                      );
+                                      if (!ok || !context.mounted) return;
+                                      _driveFolderCtrl.text =
+                                          c.drive.rootFolderName;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                zh
+                                                    ? '云端根目录绑定成功！'
+                                                    : 'Drive folder bound!',
+                                              ),
+                                            ),
+                                          );
+                                      if (c.drive.syncConfig ||
+                                          c.drive.syncStats) {
+                                        await c.syncGoogleDriveNow(
+                                          resolveConflicts: _resolveConflicts,
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(content: Text(e.toString())),
                                       );
                                     }
-                                  } catch (e) {
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(e.toString())),
-                                    );
-                                  }
-                                },
-                          child: Text(zh ? '重新绑定目录' : 'Retry Bind'),
-                        ),
-                      ],
+                                  },
+                            child: Text(zh ? '重新绑定目录' : 'Retry Bind'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -868,32 +894,28 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 2,
-                      child: TextField(
-                        controller: _driveClientSecretCtrl,
-                        obscureText: true,
-                        decoration: InputDecoration(
-                          labelText: zh
-                              ? '客户端密钥 Client Secret（桌面应用必填）'
-                              : 'Client Secret (Desktop OAuth)',
-                          hintText: 'GOCSPX-...',
-                        ),
-                      ),
+                ResponsivePair(
+                  minRowWidth: 440,
+                  spacing: 10,
+                  firstFlex: 2,
+                  secondFlex: 1,
+                  first: TextField(
+                    controller: _driveClientSecretCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: zh
+                          ? '客户端密钥 Client Secret（桌面应用必填）'
+                          : 'Client Secret (Desktop OAuth)',
+                      hintText: 'GOCSPX-...',
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _driveFolderCtrl,
-                        decoration: InputDecoration(
-                          labelText: zh ? '云端根目录名' : 'Drive Folder',
-                          hintText: 'NovelAI',
-                        ),
-                      ),
+                  ),
+                  second: TextField(
+                    controller: _driveFolderCtrl,
+                    decoration: InputDecoration(
+                      labelText: zh ? '云端根目录名' : 'Drive Folder',
+                      hintText: 'NovelAI',
                     ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 12),
                 Align(
@@ -1000,57 +1022,69 @@ class _SettingsPageState extends State<SettingsPage> {
                       borderRadius: BorderRadius.circular(9),
                       border: Border.all(color: const Color(0x66F59E0B)),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.info_outline_rounded,
-                          size: 18,
-                          color: Color(0xFFF59E0B),
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            zh
-                                ? '当前连接使用的是旧版受限权限（仅可见本应用新建文件），无法读取 Chrome 插件历史预设、词块与云端旧图。点击右侧重新授权一次即可完整读取！'
-                                : 'Connected with limited drive.file scope. Re-authorize once to read Chrome extension history & cloud images.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                    child: ResponsivePair(
+                      minRowWidth: 440,
+                      first: Row(
+                        children: [
+                          const Icon(
+                            Icons.info_outline_rounded,
+                            size: 18,
+                            color: Color(0xFFF59E0B),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          onPressed: c.isConnectingDrive
-                              ? null
-                              : () async {
-                                  try {
-                                    final ok = await c.connectGoogleDrive(
-                                      autoSyncAfter: false,
-                                    );
-                                    if (!ok || !context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          zh
-                                              ? '权限已升级，正在同步 Chrome 插件数据与云端图片...'
-                                              : 'Upgraded scope & syncing Drive...',
-                                        ),
-                                      ),
-                                    );
-                                    if (c.drive.syncConfig ||
-                                        c.drive.syncStats) {
-                                      await c.syncGoogleDriveNow(
-                                        resolveConflicts: _resolveConflicts,
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              zh
+                                  ? '当前连接使用的是旧版受限权限（仅可见本应用新建文件），无法读取 Chrome 插件历史预设、词块与云端旧图。点击「升级授权」重新授权一次即可完整读取！'
+                                  : 'Connected with limited drive.file scope. Re-authorize once to read Chrome extension history & cloud images.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                      second: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton(
+                            onPressed: c.isConnectingDrive
+                                ? null
+                                : () async {
+                                    try {
+                                      final ok = await c.connectGoogleDrive(
+                                        autoSyncAfter: false,
+                                      );
+                                      if (!ok || !context.mounted) return;
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                zh
+                                                    ? '权限已升级，正在同步 Chrome 插件数据与云端图片...'
+                                                    : 'Upgraded scope & syncing Drive...',
+                                              ),
+                                            ),
+                                          );
+                                      if (c.drive.syncConfig ||
+                                          c.drive.syncStats) {
+                                        await c.syncGoogleDriveNow(
+                                          resolveConflicts: _resolveConflicts,
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(content: Text(e.toString())),
                                       );
                                     }
-                                  } catch (e) {
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(e.toString())),
-                                    );
-                                  }
-                                },
-                          child: Text(zh ? '升级授权' : 'Upgrade'),
-                        ),
-                      ],
+                                  },
+                            child: Text(zh ? '升级授权' : 'Upgrade'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   if (c.isConnectingDrive && c.pendingDriveAuthUrl != null)
@@ -1103,74 +1137,87 @@ class _SettingsPageState extends State<SettingsPage> {
                             .withValues(alpha: 0.35),
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.drive_file_move_outlined,
-                          size: 18,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            zh
-                                ? '发现 ${c.legacyDriveFolders.length} 个旧版账号子目录/重复目录（${c.legacyDriveFolders.map((f) => f.name).join('、')}）。可一键将里面的图片与同步文件直接归并到「${drive.folderPath}/」根目录（云端原地移动，不覆盖重名文件，迁移后空目录自动移入 Drive 回收站）。'
-                                : 'Found ${c.legacyDriveFolders.length} legacy folders (${c.legacyDriveFolders.map((f) => f.name).join(', ')}). Consolidate all files & subfolders into "${drive.folderPath}/" safely.',
-                            style: Theme.of(context).textTheme.bodySmall,
+                    child: ResponsivePair(
+                      minRowWidth: 440,
+                      first: Row(
+                        children: [
+                          Icon(
+                            Icons.drive_file_move_outlined,
+                            size: 18,
+                            color: Theme.of(context).colorScheme.primary,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton.icon(
-                          onPressed: c.isMigratingDrive || c.isSyncingDrive
-                              ? null
-                              : () async {
-                                  try {
-                                    final r = await c
-                                        .migrateLegacyDriveFolders();
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          zh
-                                              ? '迁移完成：移动 ${r.movedFiles} 个文件、${r.movedFolders} 个目录，合并 ${r.mergedFolders} 个重名目录'
-                                              : 'Migrated ${r.movedFiles} files and ${r.movedFolders} folders (${r.mergedFolders} merged)',
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              zh
+                                  ? '发现 ${c.legacyDriveFolders.length} 个旧版账号子目录/重复目录（${c.legacyDriveFolders.map((f) => f.name).join('、')}）。可一键将里面的图片与同步文件直接归并到「${drive.folderPath}/」根目录（云端原地移动，不覆盖重名文件，迁移后空目录自动移入 Drive 回收站）。'
+                                  : 'Found ${c.legacyDriveFolders.length} legacy folders (${c.legacyDriveFolders.map((f) => f.name).join(', ')}). Consolidate all files & subfolders into "${drive.folderPath}/" safely.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
+                        ],
+                      ),
+                      second: Wrap(
+                        alignment: WrapAlignment.end,
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          FilledButton.icon(
+                            onPressed: c.isMigratingDrive || c.isSyncingDrive
+                                ? null
+                                : () async {
+                                    try {
+                                      final r = await c
+                                          .migrateLegacyDriveFolders();
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            zh
+                                                ? '迁移完成：移动 ${r.movedFiles} 个文件、${r.movedFolders} 个目录，合并 ${r.mergedFolders} 个重名目录'
+                                                : 'Migrated ${r.movedFiles} files and ${r.movedFolders} folders (${r.mergedFolders} merged)',
+                                          ),
                                         ),
-                                      ),
-                                    );
-                                    if (c.drive.syncConfig ||
-                                        c.drive.syncStats) {
-                                      await c.syncGoogleDriveNow(
-                                        resolveConflicts: _resolveConflicts,
+                                      );
+                                      if (c.drive.syncConfig ||
+                                          c.drive.syncStats) {
+                                        await c.syncGoogleDriveNow(
+                                          resolveConflicts: _resolveConflicts,
+                                        );
+                                      }
+                                    } catch (e) {
+                                      if (!context.mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(content: Text(e.toString())),
                                       );
                                     }
-                                  } catch (e) {
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(e.toString())),
-                                    );
-                                  }
-                                },
-                          icon: c.isMigratingDrive
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
+                                  },
+                            icon: c.isMigratingDrive
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(
+                                    Icons.drive_file_move_rounded,
+                                    size: 16,
                                   ),
-                                )
-                              : const Icon(
-                                  Icons.drive_file_move_rounded,
-                                  size: 16,
-                                ),
-                          label: Text(
-                            c.isMigratingDrive
-                                ? (zh ? '迁移中...' : 'Migrating...')
-                                : (zh
-                                      ? '一键迁移到 ${drive.folderPath}/'
-                                      : 'Migrate Now'),
+                            label: Text(
+                              c.isMigratingDrive
+                                  ? (zh ? '迁移中...' : 'Migrating...')
+                                  : (zh
+                                        ? '一键迁移到 ${drive.folderPath}/'
+                                        : 'Migrate Now'),
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -1181,119 +1228,141 @@ class _SettingsPageState extends State<SettingsPage> {
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(color: palette.hairline),
                   ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.cloud_done_rounded,
-                        color: Color(0xFF4ADE80),
-                        size: 20,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${drive.accountName}${drive.accountEmail.isNotEmpty ? ' (${drive.accountEmail})' : ''}',
-                              style: Theme.of(context).textTheme.labelLarge
-                                  ?.copyWith(fontWeight: FontWeight.w600),
-                            ),
-                            Text(
-                              '${zh ? '云端目录：' : 'Folder: '}${drive.folderPath}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr · ${zh ? '云图' : 'Cloud'} ${c.cloudImages.length}',
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(color: palette.mutedText),
-                            ),
-                          ],
+                  child: ResponsivePair(
+                    minRowWidth: 520,
+                    first: Row(
+                      children: [
+                        const Icon(
+                          Icons.cloud_done_rounded,
+                          color: Color(0xFF4ADE80),
+                          size: 20,
                         ),
-                      ),
-                      OutlinedButton.icon(
-                        onPressed: c.isScanningLegacyDrive || c.isMigratingDrive
-                            ? null
-                            : () async {
-                                try {
-                                  final found = await c
-                                      .scanLegacyDriveFolders();
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        found.isEmpty
-                                            ? (zh
-                                                  ? '未发现旧版账号目录，云端目录已整洁'
-                                                  : 'No legacy folders found')
-                                            : (zh
-                                                  ? '扫描到 ${found.length} 个旧目录，请点击上方「一键迁移」合并'
-                                                  : 'Found ${found.length} legacy folders to migrate'),
-                                      ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 3,
+                                children: [
+                                  if (drive.accountName.isNotEmpty)
+                                    Text(
+                                      drive.accountName,
+                                      style: accountStyle,
                                     ),
-                                  );
-                                } catch (e) {
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(e.toString())),
-                                  );
-                                }
-                              },
-                        icon: c.isScanningLegacyDrive
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(
-                                Icons.drive_file_move_outlined,
-                                size: 15,
+                                  if (drive.accountEmail.isNotEmpty)
+                                    Text(
+                                      '(${drive.accountEmail})',
+                                      style: accountStyle,
+                                    ),
+                                ],
                               ),
-                        label: Text(zh ? '检查旧目录' : 'Scan Legacy'),
-                      ),
-                      const SizedBox(width: 6),
-                      FilledButton.tonalIcon(
-                        onPressed:
-                            c.isSyncingDrive ||
-                                (!drive.syncConfig && !drive.syncStats)
-                            ? null
-                            : () async {
-                                try {
-                                  final r = await c.syncGoogleDriveNow(
-                                    resolveConflicts: _resolveConflicts,
-                                  );
-                                  if (!r.uploadedSnapshot) return;
-                                  unawaited(c.refreshCloudImages(silent: true));
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(
-                                      content: Text(
-                                        zh
-                                            ? '同步完成（${r.remoteFileCount} 份云端快照）：预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
-                                            : 'Synced (${r.remoteFileCount} snapshots): +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
-                                      ),
-                                    ),
-                                  );
-                                } catch (e) {
-                                  if (!context.mounted) return;
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    SnackBar(content: Text(e.toString())),
-                                  );
-                                }
-                              },
-                        icon: c.isSyncingDrive
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              )
-                            : const Icon(Icons.sync_rounded, size: 16),
-                        label: Text(
-                          c.isSyncingDrive
-                              ? (zh ? '同步中...' : 'Syncing...')
-                              : (zh ? '立即同步 Drive' : 'Sync Now'),
+                              Text(
+                                '${zh ? '云端目录：' : 'Folder: '}${drive.folderPath}/ · ${zh ? '上次同步：' : 'Last sync: '}$lastSyncStr · ${zh ? '云图' : 'Cloud'} ${c.cloudImages.length}',
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: palette.mutedText),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
+                    second: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed:
+                              c.isScanningLegacyDrive || c.isMigratingDrive
+                              ? null
+                              : () async {
+                                  try {
+                                    final found = await c
+                                        .scanLegacyDriveFolders();
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          found.isEmpty
+                                              ? (zh
+                                                    ? '未发现旧版账号目录，云端目录已整洁'
+                                                    : 'No legacy folders found')
+                                              : (zh
+                                                    ? '扫描到 ${found.length} 个旧目录，请点击上方「一键迁移」合并'
+                                                    : 'Found ${found.length} legacy folders to migrate'),
+                                        ),
+                                      ),
+                                    );
+                                  } catch (e) {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                },
+                          icon: c.isScanningLegacyDrive
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(
+                                  Icons.drive_file_move_outlined,
+                                  size: 15,
+                                ),
+                          label: Text(zh ? '检查旧目录' : 'Scan Legacy'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed:
+                              c.isSyncingDrive ||
+                                  (!drive.syncConfig && !drive.syncStats)
+                              ? null
+                              : () async {
+                                  try {
+                                    final r = await c.syncGoogleDriveNow(
+                                      resolveConflicts: _resolveConflicts,
+                                    );
+                                    if (!r.uploadedSnapshot) return;
+                                    unawaited(
+                                      c.refreshCloudImages(silent: true),
+                                    );
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                        content: Text(
+                                          zh
+                                              ? '同步完成（${r.remoteFileCount} 份云端快照）：预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
+                                              : 'Synced (${r.remoteFileCount} snapshots): +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
+                                        ),
+                                      ),
+                                    );
+                                  } catch (e) {
+                                    if (!context.mounted) return;
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(content: Text(e.toString())),
+                                    );
+                                  }
+                                },
+                          icon: c.isSyncingDrive
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.sync_rounded, size: 16),
+                          label: Text(
+                            c.isSyncingDrive
+                                ? (zh ? '同步中...' : 'Syncing...')
+                                : (zh ? '立即同步 Drive' : 'Sync Now'),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 10),

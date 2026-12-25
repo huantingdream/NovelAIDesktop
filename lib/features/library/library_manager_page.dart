@@ -14,6 +14,13 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/studio_controls.dart';
 
+String _categoryLabel(Snippet snippet, bool zh) {
+  if (snippet.category.isEmpty) return zh ? '未分类' : 'Uncategorized';
+  return (snippet.subgroup ?? '').isEmpty
+      ? snippet.category
+      : '${snippet.category} / ${snippet.subgroup}';
+}
+
 ({String shortLabel, Color color}) _targetVisual(SnippetTarget t, bool zh) {
   return switch (t) {
     SnippetTarget.positive => (
@@ -147,6 +154,16 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   bool _creatingDraft = false;
   String? _draftParentId;
   String? _draftBranchGroup;
+
+  @override
+  void didUpdateWidget(covariant _SnippetsManagerWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedCat.isNotEmpty &&
+        !widget.controller.categories.any((cat) => cat.name == _selectedCat)) {
+      _selectedCat = '';
+      _selectedSub = '';
+    }
+  }
 
   @override
   void dispose() {
@@ -663,19 +680,26 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                       size: 14,
                                       color: palette.mutedText,
                                     ),
-                                    onSelected: (v) {
+                                    onSelected: (v) async {
                                       if (v == 'sub') {
                                         _showAddSubgroupDialog(cat.name);
                                       } else if (v == 'rename') {
                                         _showRenameCategoryDialog(cat.name);
                                       } else if (v == 'delete') {
+                                        final confirmed =
+                                            await confirmCategoryRemoval(
+                                              context,
+                                              name: cat.name,
+                                              count: c.snippets
+                                                  .where(
+                                                    (s) =>
+                                                        s.category == cat.name,
+                                                  )
+                                                  .length,
+                                              zh: zh,
+                                            );
+                                        if (!mounted || !confirmed) return;
                                         c.deleteCategory(cat.name);
-                                        if (_selectedCat == cat.name) {
-                                          setState(() {
-                                            _selectedCat = '';
-                                            _selectedSub = '';
-                                          });
-                                        }
                                       }
                                     },
                                     itemBuilder: (_) => [
@@ -1105,14 +1129,18 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    Text(
-                                      root.subgroup != null &&
-                                              root.subgroup!.isNotEmpty
-                                          ? '${root.category} / ${root.subgroup}'
-                                          : root.category,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        color: palette.mutedText,
+                                    ConstrainedBox(
+                                      constraints: const BoxConstraints(
+                                        maxWidth: 116,
+                                      ),
+                                      child: Text(
+                                        _categoryLabel(root, zh),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          color: palette.mutedText,
+                                        ),
                                       ),
                                     ),
                                   ],
@@ -1263,14 +1291,18 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                     ),
                                   ),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    root.subgroup != null &&
-                                            root.subgroup!.isNotEmpty
-                                        ? '${root.category} / ${root.subgroup}'
-                                        : root.category,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      color: palette.mutedText,
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 116,
+                                    ),
+                                    child: Text(
+                                      _categoryLabel(root, zh),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: palette.mutedText,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1333,7 +1365,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         isNewDraft: _creatingDraft,
         defaultCategory: _selectedCat.isNotEmpty
             ? _selectedCat
-            : (cats.isNotEmpty ? cats.first.name : '画风'),
+            : (cats.isNotEmpty ? cats.first.name : ''),
         defaultSubgroup:
             _selectedSub.isNotEmpty && _selectedSub != '__ungrouped__'
             ? _selectedSub
@@ -1484,6 +1516,17 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
     _parentId = s?.parentId ?? widget.draftParentId ?? '';
     _branchDefault = s?.branchDefault ?? false;
     _pinned = s?.pinned ?? false;
+  }
+
+  @override
+  void didUpdateWidget(covariant _SnippetFullEditorPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Do not recreate a deleted category when saving an already open editor.
+    if (_category.isNotEmpty &&
+        !widget.controller.categories.any((c) => c.name == _category)) {
+      _category = widget.snippet?.category ?? '';
+      _subCtrl.text = widget.snippet?.subgroup ?? '';
+    }
   }
 
   @override
@@ -1672,6 +1715,10 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
                             ? _category
                             : null,
                         isExpanded: true,
+                        hint: Text(
+                          zh ? '未分类' : 'Uncategorized',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                         decoration: InputDecoration(
                           labelText: zh ? '一级分类' : 'Category',
                         ),
@@ -2001,51 +2048,53 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
             color: palette.sidebarBg,
             border: Border(top: BorderSide(color: palette.hairline)),
           ),
-          child: Row(
+          child: OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.end,
             children: [
-              if (s != null) ...[
-                IconButton(
-                  tooltip: zh ? '删除词块' : 'Delete',
-                  onPressed: () {
-                    final removed = c.deleteSnippet(s.id);
-                    widget.onDeleted();
-                    if (removed != null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            zh ? '已删除「${removed.name}」' : 'Deleted',
-                          ),
-                          action: SnackBarAction(
-                            label: zh ? '撤销' : 'Undo',
-                            onPressed: () => c.restoreSnippet(removed),
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 17,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
+              if (s == null)
+                const SizedBox.shrink()
+              else
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: zh ? '删除词块' : 'Delete',
+                      onPressed: () {
+                        final removed = c.deleteSnippet(s.id);
+                        widget.onDeleted();
+                        if (removed != null) {
+                          showDeleteUndo(
+                            context,
+                            name: removed.name,
+                            zh: zh,
+                            onUndo: () => c.restoreSnippet(removed),
+                          );
+                        }
+                      },
+                      icon: Icon(
+                        Icons.delete_outline,
+                        size: 17,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: zh ? '复制一份' : 'Duplicate',
+                      onPressed: () {
+                        final dup = c.duplicateSnippet(s.id);
+                        if (dup != null) widget.onSelectSnippet(dup.id);
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        c.applySnippetsToStudio(items: [s], replace: false);
+                        c.selectDestination(AppDestination.studio);
+                      },
+                      child: Text(zh ? '填入创作台' : 'Insert'),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  tooltip: zh ? '复制一份' : 'Duplicate',
-                  onPressed: () {
-                    final dup = c.duplicateSnippet(s.id);
-                    if (dup != null) widget.onSelectSnippet(dup.id);
-                  },
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                ),
-                OutlinedButton(
-                  onPressed: () {
-                    c.applySnippetsToStudio(items: [s], replace: false);
-                    c.selectDestination(AppDestination.studio);
-                  },
-                  child: Text(zh ? '填入创作台' : 'Insert'),
-                ),
-              ],
-              const Spacer(),
               FilledButton.icon(
                 onPressed: _save,
                 icon: const Icon(Icons.check_rounded, size: 15),
@@ -2918,51 +2967,53 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
             color: palette.sidebarBg,
             border: Border(top: BorderSide(color: palette.hairline)),
           ),
-          child: Row(
+          child: OverflowBar(
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.end,
             children: [
-              if (p != null) ...[
-                IconButton(
-                  tooltip: zh ? '删除预设' : 'Delete',
-                  onPressed: () {
-                    final removed = c.deletePreset(p.id);
-                    widget.onDeleted();
-                    if (removed != null) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            zh ? '已删除「${removed.name}」' : 'Deleted',
-                          ),
-                          action: SnackBarAction(
-                            label: zh ? '撤销' : 'Undo',
-                            onPressed: () => c.restorePreset(removed),
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 17,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
+              if (p == null)
+                const SizedBox.shrink()
+              else
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    IconButton(
+                      tooltip: zh ? '删除预设' : 'Delete',
+                      onPressed: () {
+                        final removed = c.deletePreset(p.id);
+                        widget.onDeleted();
+                        if (removed != null) {
+                          showDeleteUndo(
+                            context,
+                            name: removed.name,
+                            zh: zh,
+                            onUndo: () => c.restorePreset(removed),
+                          );
+                        }
+                      },
+                      icon: Icon(
+                        Icons.delete_outline,
+                        size: 17,
+                        color: Theme.of(context).colorScheme.error,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: zh ? '复制一份' : 'Duplicate',
+                      onPressed: () {
+                        final dup = c.duplicatePreset(p.id);
+                        if (dup != null) widget.onSaved(dup.id);
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                    ),
+                    OutlinedButton(
+                      onPressed: () {
+                        c.applyPresetToStudio(p);
+                        c.selectDestination(AppDestination.studio);
+                      },
+                      child: Text(zh ? '套用到创作台' : 'Apply'),
+                    ),
+                  ],
                 ),
-                IconButton(
-                  tooltip: zh ? '复制一份' : 'Duplicate',
-                  onPressed: () {
-                    final dup = c.duplicatePreset(p.id);
-                    if (dup != null) widget.onSaved(dup.id);
-                  },
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                ),
-                OutlinedButton(
-                  onPressed: () {
-                    c.applyPresetToStudio(p);
-                    c.selectDestination(AppDestination.studio);
-                  },
-                  child: Text(zh ? '套用到创作台' : 'Apply'),
-                ),
-              ],
-              const Spacer(),
               FilledButton.icon(
                 onPressed: _save,
                 icon: const Icon(Icons.check_rounded, size: 15),

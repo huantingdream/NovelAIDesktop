@@ -190,12 +190,17 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Text(
-                  widget.zh ? '登录账号' : 'Sign In',
-                  style: StudioFonts.monoStyle(
-                    size: 11,
-                    weight: FontWeight.w500,
-                    color: palette.mutedText,
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      widget.zh ? '登录账号' : 'Sign In',
+                      style: StudioFonts.monoStyle(
+                        size: 11,
+                        weight: FontWeight.w500,
+                        color: palette.mutedText,
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -209,6 +214,13 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
     final active = sub?.active ?? false;
     final style = TierVisualStyle.of(tier, active: active, isDark: isDark);
     final isOpus = active && tier == SubscriptionTier.opus;
+    final balance = sub?.totalAnlas ?? 0;
+    final label = '${tier.enLabel}${isOpus ? " ★" : ""} · $balance Anlas';
+    final labelStyle = StudioFonts.monoStyle(
+      size: 11,
+      weight: style.prestigious ? FontWeight.w700 : FontWeight.w500,
+      color: style.foreground,
+    );
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -246,12 +258,28 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
             children: [
               Icon(style.icon, size: 13.5, color: style.accent),
               const SizedBox(width: 5),
-              Text(
-                '${tier.enLabel}${isOpus ? " ★" : ""} · ${sub?.totalAnlas ?? 0} Anlas',
-                style: StudioFonts.monoStyle(
-                  size: 11,
-                  weight: style.prestigious ? FontWeight.w700 : FontWeight.w500,
-                  color: style.foreground,
+              Flexible(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    // Keep the tier and the exact balance readable on phones.
+                    final compact =
+                        constraints.hasBoundedWidth &&
+                        TextPainter.computeWidth(
+                              text: TextSpan(text: label, style: labelStyle),
+                              textDirection: Directionality.of(context),
+                              textScaler: MediaQuery.textScalerOf(context),
+                            ) >
+                            constraints.maxWidth;
+                    return FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        compact ? '${tier.enLabel} · $balance' : label,
+                        semanticsLabel: label,
+                        maxLines: 1,
+                        style: labelStyle,
+                      ),
+                    );
+                  },
                 ),
               ),
             ],
@@ -331,20 +359,24 @@ class MembershipTierCard extends StatelessWidget {
                       style: Theme.of(context).textTheme.labelSmall
                           ?.copyWith(color: palette.mutedText, fontSize: 10.5),
                     ),
-                    Text(
-                      style.title(zh),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        color: style.foreground,
-                        letterSpacing: isOpus ? 0.3 : 0,
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        style.title(zh),
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: style.foreground,
+                              letterSpacing: isOpus ? 0.3 : 0,
+                            ),
                       ),
                     ),
                   ],
                 ),
               ),
-              if (active && tier != SubscriptionTier.paper)
+              if (active && tier != SubscriptionTier.paper) ...[
+                const SizedBox(width: 6),
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 7,
@@ -368,6 +400,7 @@ class MembershipTierCard extends StatelessWidget {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 8),

@@ -1,59 +1,92 @@
-import 'dart:io';
-
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/constants/app_constants.dart';
+import '../../core/platform/desktop_platform.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 
 abstract final class AppUpdateDialog {
-  static bool _checking = false;
+  static Future<void>? _inFlight;
+  static bool _manual = false;
 
   static Future<void> check(
     BuildContext context,
     AppController controller, {
     bool automatic = false,
-  }) async {
-    if (!Platform.isWindows && !Platform.isMacOS) return;
+  }) {
+    final canInstall = DesktopPlatform.isWindows || DesktopPlatform.isMacOS;
+    if (automatic && !canInstall) return Future.value();
+    // A user tapping during the startup check should see its final result too.
+    if (!automatic) _manual = true;
+    return _inFlight ??= _run(context, controller, canInstall).whenComplete(() {
+      _inFlight = null;
+      _manual = false;
+    });
+  }
+
+  static Future<void> _run(
+    BuildContext context,
+    AppController controller,
+    bool canInstall,
+  ) async {
     final zh = controller.strings.zh;
-    void message(String text, {bool link = false}) {
+    void message(String text, {String? link}) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(text),
-          action: link
+          persist: false,
+          action: link != null
               ? SnackBarAction(
                   label: zh ? '查看版本' : 'Releases',
-                  onPressed: () => PlatformOpener.openUrl(AppUpdate.releases),
+                  textColor: Theme.of(context)
+                      .snackBarTheme
+                      .contentTextStyle
+                      ?.color,
+                  onPressed: () => PlatformOpener.openUrl(link),
                 )
               : null,
         ),
       );
     }
 
-    if (_checking) {
-      if (!automatic) message(zh ? '正在检查更新…' : 'Checking for updates…');
-      return;
+    void upToDate() {
+      if (!_manual) return;
+      message(
+        zh
+            ? '已是最新正式版 · v${AppConstants.appVersion}'
+            : 'You have the latest stable release · v${AppConstants.appVersion}',
+      );
     }
-    _checking = true;
+
     final client = http.Client();
     var offered = false;
     try {
-      final update = await AppUpdate.check(
-        client: client,
-        macOS: Platform.isMacOS,
-      );
-      if (!context.mounted) return;
-      if (update == null) {
-        if (!automatic) {
-          message(zh ? '已是最新正式版' : 'You have the latest stable release.');
+      if (!canInstall) {
+        final version = await AppUpdate.checkVersion(client: client);
+        if (version == null) {
+          upToDate();
+        } else {
+          message(
+            zh ? '发现新版本 v$version' : 'Update available · v$version',
+            link: '${AppUpdate.releases}/tag/v$version',
+          );
         }
         return;
       }
-      if (automatic && ModalRoute.of(context)?.isCurrent != true) return;
+      final update = await AppUpdate.check(
+        client: client,
+        macOS: DesktopPlatform.isMacOS,
+      );
+      if (!context.mounted) return;
+      if (update == null) {
+        upToDate();
+        return;
+      }
+      if (!_manual && ModalRoute.of(context)?.isCurrent != true) return;
       offered = true;
       final busy = ValueNotifier(false);
       try {
@@ -121,7 +154,7 @@ abstract final class AppUpdateDialog {
                             } catch (_) {
                               message(
                                 zh ? '无法完成更新，请前往 GitHub 下载正式版。' : 'Update failed. Download the installer from GitHub.',
-                                link: true,
+                                link: AppUpdate.releases,
                               );
                             } finally {
                               if (ctx.mounted) {
@@ -141,17 +174,16 @@ abstract final class AppUpdateDialog {
         busy.dispose();
       }
     } catch (_) {
-      if (!automatic || offered) {
+      if (_manual || offered) {
         message(
           zh
               ? '无法检查更新，请稍后重试。'
               : 'Could not check for updates. Try again later.',
-          link: true,
+          link: AppUpdate.releases,
         );
       }
     } finally {
       client.close();
-      _checking = false;
     }
   }
 }

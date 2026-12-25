@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/account_models.dart';
 import '../../core/services/usage_analytics.dart';
 import '../../core/theme/app_theme.dart';
+import 'responsive_pair.dart';
 
 /// Interactive Area + Bar Dual-Mode Trend Chart with smooth spline gradient,
 /// dashed horizontal gridlines, and live hover crosshair + frosted tooltip.
@@ -369,9 +370,14 @@ class UsageDonutChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
 
-    return Row(
-      children: [
-        SizedBox(
+    return ResponsivePair(
+      minRowWidth: slices.isEmpty ? 0 : 310,
+      spacing: 16,
+      firstFlex: 0,
+      secondFlex: 1,
+      first: Center(
+        widthFactor: 1,
+        child: SizedBox(
           width: 122,
           height: 122,
           child: Stack(
@@ -404,73 +410,68 @@ class UsageDonutChart extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(width: 16),
-        Expanded(
-          child: slices.isEmpty
-              ? Text('-', style: Theme.of(context).textTheme.bodySmall)
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final s in slices.take(5)) ...[
-                      Row(
-                        children: [
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              color: s.color,
-                              borderRadius: BorderRadius.circular(2.5),
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              s.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                          Text(
-                            '${s.value}',
-                            style: StudioFonts.monoStyle(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              color: Theme.of(context).colorScheme.onSurface,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          SizedBox(
-                            width: 36,
-                            child: Text(
-                              '${(s.ratio * 100).round()}%',
-                              textAlign: TextAlign.right,
-                              style: StudioFonts.monoStyle(
-                                size: 10.5,
-                                color: palette.mutedText,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(3),
-                        child: LinearProgressIndicator(
-                          value: s.ratio.clamp(0.0, 1.0),
-                          minHeight: 4,
-                          backgroundColor: palette.hairline.withValues(
-                            alpha: 0.6,
-                          ),
-                          valueColor: AlwaysStoppedAnimation<Color>(s.color),
+      ),
+      second: slices.isEmpty
+          ? Text('-', style: Theme.of(context).textTheme.bodySmall)
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final s in slices.take(5)) ...[
+                  Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: s.color,
+                          borderRadius: BorderRadius.circular(2.5),
                         ),
                       ),
-                      const SizedBox(height: 7),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          s.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                      Text(
+                        '${s.value}',
+                        style: StudioFonts.monoStyle(
+                          size: 11,
+                          weight: FontWeight.w600,
+                          color: Theme.of(context).colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minWidth: 36),
+                        child: Text(
+                          '${(s.ratio * 100).round()}%',
+                          textAlign: TextAlign.right,
+                          style: StudioFonts.monoStyle(
+                            size: 10.5,
+                            color: palette.mutedText,
+                          ),
+                        ),
+                      ),
                     ],
-                  ],
-                ),
-        ),
-      ],
+                  ),
+                  const SizedBox(height: 4),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: s.ratio.clamp(0.0, 1.0),
+                      minHeight: 4,
+                      backgroundColor: palette.hairline.withValues(alpha: 0.6),
+                      valueColor: AlwaysStoppedAnimation<Color>(s.color),
+                    ),
+                  ),
+                  const SizedBox(height: 7),
+                ],
+              ],
+            ),
     );
   }
 }
@@ -685,33 +686,40 @@ class ActivityHeatmap90Days extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        Row(
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          spacing: 8,
+          runSpacing: 4,
           children: [
             Text(
               zh ? '近 90 天每日创作热力分布' : 'Last 90 days creation activity',
               style: TextStyle(fontSize: 10.5, color: palette.mutedText),
             ),
-            const Spacer(),
-            Text(
-              zh ? '少' : 'Less',
-              style: TextStyle(fontSize: 10, color: palette.mutedText),
-            ),
-            const SizedBox(width: 5),
-            for (var lvl = 0; lvl <= 4; lvl++)
-              Container(
-                width: 11,
-                height: 11,
-                margin: const EdgeInsets.only(right: 3),
-                decoration: BoxDecoration(
-                  color: colorForLevel(lvl),
-                  borderRadius: BorderRadius.circular(2.5),
-                  border: Border.all(color: palette.hairline, width: 0.6),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  zh ? '少' : 'Less',
+                  style: TextStyle(fontSize: 10, color: palette.mutedText),
                 ),
-              ),
-            const SizedBox(width: 2),
-            Text(
-              zh ? '多' : 'More',
-              style: TextStyle(fontSize: 10, color: palette.mutedText),
+                const SizedBox(width: 5),
+                for (var lvl = 0; lvl <= 4; lvl++)
+                  Container(
+                    width: 11,
+                    height: 11,
+                    margin: const EdgeInsets.only(right: 3),
+                    decoration: BoxDecoration(
+                      color: colorForLevel(lvl),
+                      borderRadius: BorderRadius.circular(2.5),
+                      border: Border.all(color: palette.hairline, width: 0.6),
+                    ),
+                  ),
+                const SizedBox(width: 2),
+                Text(
+                  zh ? '多' : 'More',
+                  style: TextStyle(fontSize: 10, color: palette.mutedText),
+                ),
+              ],
             ),
           ],
         ),

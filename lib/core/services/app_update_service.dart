@@ -21,11 +21,7 @@ class AppUpdate {
   static final _version = RegExp(r'^v(\d+)\.(\d+)\.(\d+)$');
   Uri get url => Uri.parse('$releases/download/v$version/$name');
 
-  static AppUpdate? parse(
-    Map<String, dynamic> release, {
-    required bool macOS,
-    String current = AppConstants.appVersion,
-  }) {
+  static String? _newerVersion(Map<String, dynamic> release, String current) {
     if (release['draft'] != false || release['prerelease'] != false) {
       return null;
     }
@@ -38,6 +34,16 @@ class AppUpdate {
       if (diff > 0) break;
       if (diff < 0 || i == 3) return null;
     }
+    return tag.substring(1);
+  }
+
+  static AppUpdate? parse(
+    Map<String, dynamic> release, {
+    required bool macOS,
+    String current = AppConstants.appVersion,
+  }) {
+    final version = _newerVersion(release, current);
+    if (version == null) return null;
     final file = macOS
         ? 'NovelAI-Desktop-macOS.pkg'
         : 'NovelAI-Desktop-Windows-Setup.exe';
@@ -51,22 +57,14 @@ class AppUpdate {
         size > _limit) {
       throw const FormatException('Invalid release metadata');
     }
-    final result = AppUpdate._(
-      tag.substring(1),
-      file,
-      size,
-      digest.substring(7),
-    );
+    final result = AppUpdate._(version, file, size, digest.substring(7));
     if (asset['browser_download_url'] != result.url.toString()) {
       throw const FormatException('Unexpected release URL');
     }
     return result;
   }
 
-  static Future<AppUpdate?> check({
-    required http.Client client,
-    required bool macOS,
-  }) async {
+  static Future<Map<String, dynamic>> _fetchLatest(http.Client client) async {
     final response = await client
         .get(
           Uri.https('api.github.com', '/repos/$repository/releases/latest'),
@@ -79,11 +77,25 @@ class AppUpdate {
     if (response.statusCode != 200) {
       throw HttpException('Release check failed (${response.statusCode})');
     }
-    return parse(
-      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>,
-      macOS: macOS,
-    );
+    final release =
+        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+    // An unusable response must not be reported as "up to date".
+    if (release['draft'] != false ||
+        release['prerelease'] != false ||
+        !_version.hasMatch(release['tag_name'] as String)) {
+      throw const FormatException('Invalid stable release');
+    }
+    return release;
   }
+
+  /// Mobile clients link to the release page and need no desktop installer.
+  static Future<String?> checkVersion({required http.Client client}) async =>
+      _newerVersion(await _fetchLatest(client), AppConstants.appVersion);
+
+  static Future<AppUpdate?> check({
+    required http.Client client,
+    required bool macOS,
+  }) async => parse(await _fetchLatest(client), macOS: macOS);
 
   Future<File> download(http.Client client) async {
     final response = await client

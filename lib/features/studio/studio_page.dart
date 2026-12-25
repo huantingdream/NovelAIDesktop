@@ -492,6 +492,9 @@ class _StudioPageState extends State<StudioPage> {
     final primary = Theme.of(context).colorScheme.primary;
     final selected = c.selectedResult;
     final canCompare = c.sessionResults.length >= 2;
+    final compactModelLabel =
+        MediaQuery.sizeOf(context).width <
+        30 * MediaQuery.textScalerOf(context).scale(11);
     final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
     final mod = DesktopPlatform.primaryModifierLabel;
 
@@ -529,57 +532,59 @@ class _StudioPageState extends State<StudioPage> {
                       key: const ValueKey('empty-stage'),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 420),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 48,
-                              height: 48,
-                              decoration: BoxDecoration(
-                                color: palette.panelBg,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: palette.hairline),
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 48,
+                                height: 48,
+                                decoration: BoxDecoration(
+                                  color: palette.panelBg,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(color: palette.hairline),
+                                ),
+                                child: Icon(
+                                  Icons.auto_awesome_outlined,
+                                  size: 22,
+                                  color: primary,
+                                ),
                               ),
-                              child: Icon(
-                                Icons.auto_awesome_outlined,
-                                size: 22,
-                                color: primary,
+                              const SizedBox(height: 12),
+                              Text(
+                                zh ? '创作画布就绪' : 'Studio Canvas Ready',
+                                style: Theme.of(context).textTheme.titleMedium,
                               ),
-                            ),
-                            const SizedBox(height: 12),
-                            Text(
-                              zh ? '创作画布就绪' : 'Studio Canvas Ready',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              zh
-                                  ? '点击或拖拽左侧词块即可直接拼装下方提示词 · 拖入任意 NovelAI 原图 PNG 可一键读图导参'
-                                  : 'Click or drag snippets from the left library into the prompt dock below · Drop any NovelAI PNG anywhere to import metadata',
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            const SizedBox(height: 12),
-                            Wrap(
-                              spacing: 6,
-                              runSpacing: 6,
-                              alignment: WrapAlignment.center,
-                              children: [
-                                _HintBadge(
-                                  icon: Icons.widgets_outlined,
-                                  label: zh ? '左侧词块单击即用' : '1-Click Snippets',
-                                ),
-                                _HintBadge(
-                                  icon: Icons.file_download_outlined,
-                                  label: zh ? '拖入 PNG 导参' : 'Drop PNG',
-                                ),
-                                _HintBadge(
-                                  icon: Icons.keyboard_return_rounded,
-                                  label: zh ? '$mod↵ 立即生图' : '$mod↵ Generate',
-                                ),
-                              ],
-                            ),
-                          ],
+                              const SizedBox(height: 6),
+                              Text(
+                                zh
+                                    ? '点击或拖拽左侧词块即可直接拼装下方提示词 · 拖入任意 NovelAI 原图 PNG 可一键读图导参'
+                                    : 'Click or drag snippets from the left library into the prompt dock below · Drop any NovelAI PNG anywhere to import metadata',
+                                textAlign: TextAlign.center,
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                              const SizedBox(height: 12),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  _HintBadge(
+                                    icon: Icons.widgets_outlined,
+                                    label: zh ? '左侧词块单击即用' : '1-Click Snippets',
+                                  ),
+                                  _HintBadge(
+                                    icon: Icons.file_download_outlined,
+                                    label: zh ? '拖入 PNG 导参' : 'Drop PNG',
+                                  ),
+                                  _HintBadge(
+                                    icon: Icons.keyboard_return_rounded,
+                                    label: zh ? '$mod↵ 立即生图' : '$mod↵ Generate',
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     )
@@ -648,10 +653,12 @@ class _StudioPageState extends State<StudioPage> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            c.config.model.label.replaceFirst(
-                              'NovelAI Diffusion ',
-                              '',
-                            ),
+                            compactModelLabel
+                                ? c.config.model.shortLabel
+                                : c.config.model.label.replaceFirst(
+                                    'NovelAI Diffusion ',
+                                    '',
+                                  ),
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,

@@ -272,7 +272,7 @@ enum V5Effort { high, medium }
 class GenerationConfig {
   const GenerationConfig({
     this.prompt = '',
-    this.negativePrompt = 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, jpeg artifacts, signature, watermark, username, blurry',
+    this.negativePrompt = '',
     this.model = NaiModel.v45Full,
     this.v5Effort = V5Effort.high,
     this.width = 832,

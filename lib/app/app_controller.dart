@@ -99,24 +99,9 @@ class AppController extends ChangeNotifier {
   String? _authError;
 
   // Generation studio state
-  GenerationConfig _config = const GenerationConfig(
-    prompt: '1girl, solo, silver hair, blue eyes, sunset balcony, wind blowing hair, masterpiece, very aesthetic',
-  );
+  GenerationConfig _config = const GenerationConfig();
   bool _useBlocksMode = true;
-  List<PromptBlock> _promptBlocks = [
-    const PromptBlock(
-      id: 'starter-subject',
-      title: '主体与场景',
-      content: '1girl, solo, silver hair, blue eyes, sunset balcony, wind blowing hair',
-      colorIndex: 0,
-    ),
-    const PromptBlock(
-      id: 'starter-quality',
-      title: '画质增强',
-      content: 'masterpiece, very aesthetic',
-      colorIndex: 2,
-    ),
-  ];
+  List<PromptBlock> _promptBlocks = [];
   List<List<PromptBlock>> _characterPromptBlocks = [];
   int _activeCharacterIndex = 0;
   StudioSnapshot? _undoSnapshot;
@@ -128,7 +113,10 @@ class AppController extends ChangeNotifier {
 
   // Workshop: snippets, categories, presets, AI
   List<Snippet> _snippets = [];
-  List<SnippetCategory> _categories = SnippetTreeHelper.defaultCategories;
+  List<SnippetCategory> _categories = List.of(
+    SnippetTreeHelper.defaultCategories,
+  );
+  final _deletedCategoryNames = <String>{};
   List<Preset> _presets = [];
   List<AiProfile> _aiProfiles = [];
   String? _activeAiProfileId;
@@ -334,6 +322,9 @@ class AppController extends ChangeNotifier {
     unawaited(refreshSystemProxy());
     _snippets = List<Snippet>.from(state.snippets);
     _categories = List<SnippetCategory>.from(state.categories);
+    _deletedCategoryNames
+      ..clear()
+      ..addAll(state.deletedCategoryNames);
     _presets = List<Preset>.from(state.presets);
     _aiProfiles = List<AiProfile>.from(state.aiProfiles);
     _activeAiProfileId = state.activeAiProfileId;
@@ -416,6 +407,7 @@ class AppController extends ChangeNotifier {
           proxy: _proxy,
           snippets: _snippets,
           categories: _categories,
+          deletedCategoryNames: Set.of(_deletedCategoryNames),
           presets: _presets,
           aiProfiles: _aiProfiles,
           activeAiProfileId: _activeAiProfileId,
@@ -1535,13 +1527,12 @@ class AppController extends ChangeNotifier {
     final clean = snippet.copyWith(
       id: snippet.id.isEmpty ? _uuid.v4() : snippet.id,
       name: snippet.name.trim(),
-      category: snippet.category.trim().isEmpty
-          ? '画风'
-          : snippet.category.trim(),
+      category: snippet.category.trim(),
       content: PromptTools.normalizePromptLines(snippet.content),
       createdAt: snippet.createdAt ?? now,
       updatedAt: now,
     );
+    _deletedCategoryNames.remove(clean.category);
     final idx = _snippets.indexWhere((s) => s.id == clean.id);
     if (idx >= 0) {
       _snippets[idx] = clean;
@@ -1668,6 +1659,7 @@ class AppController extends ChangeNotifier {
     final name = category.name.trim();
     if (name.isEmpty) return;
     if (_categories.any((c) => c.name == name)) return;
+    _deletedCategoryNames.remove(name);
     _categories = [..._categories, category.copyWith(name: name)];
     notifyListeners();
     unawaited(_persist());
@@ -1704,7 +1696,22 @@ class AppController extends ChangeNotifier {
   }
 
   void deleteCategory(String categoryName) {
-    _categories = _categories.where((c) => c.name != categoryName).toList();
+    final name = categoryName.trim();
+    if (name.isEmpty || !categories.any((c) => c.name == name)) return;
+    _categories = _categories.where((c) => c.name != name).toList();
+    _deletedCategoryNames.add(name);
+    // allCategories also infers categories from branches and imported snippets.
+    // Leave the content and branch links intact and show them under All.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _snippets = _snippets.map((s) {
+      if (s.category.trim() != name) return s;
+      final previous = s.updatedAt ?? 0;
+      return s.copyWith(
+        category: '',
+        clearSubgroup: true,
+        updatedAt: now > previous ? now : previous + 1,
+      );
+    }).toList();
     notifyListeners();
     unawaited(_persist());
   }
@@ -1713,6 +1720,7 @@ class AppController extends ChangeNotifier {
     final clean = newName.trim();
     if (clean.isEmpty || clean == oldName) return;
     if (_categories.any((c) => c.name == clean)) return;
+    _deletedCategoryNames.remove(clean);
     _categories = _categories
         .map((c) => c.name == oldName ? c.copyWith(name: clean) : c)
         .toList();
@@ -2719,6 +2727,9 @@ class AppController extends ChangeNotifier {
     archive: _archive,
     snippets: _drive.syncConfig ? List.of(_snippets) : const [],
     categories: _drive.syncConfig ? List.of(_categories) : const [],
+    deletedCategoryNames: _drive.syncConfig
+        ? Set.of(_deletedCategoryNames)
+        : const {},
     presets: _drive.syncConfig ? List.of(_presets) : const [],
     usageEvents: _drive.syncStats ? List.of(_usageEvents) : const [],
   );
@@ -2786,6 +2797,7 @@ class AppController extends ChangeNotifier {
         state.presets,
         state.snippets,
         state.categories,
+        state.deletedCategoryNames.toList()..sort(),
         state.usageEvents,
       ]);
       final baseline = contents(local);
@@ -2810,6 +2822,7 @@ class AppController extends ChangeNotifier {
         _presets = next.presets;
         _snippets = next.snippets;
         _categories = next.categories;
+        _deletedCategoryNames.removeAll(_categories.map((c) => c.name));
       }
       if (start.syncStats) _usageEvents = next.usageEvents;
       _drive = _drive.copyWith(
@@ -2954,6 +2967,7 @@ class AppController extends ChangeNotifier {
     _presets = mergedPresets;
     _snippets = mergedSnippets;
     _categories = mergedCats;
+    _deletedCategoryNames.removeAll(mergedCats.map((c) => c.name));
     _usageEvents = eventMap.values.toList()
       ..sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
 

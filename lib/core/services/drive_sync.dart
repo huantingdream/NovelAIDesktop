@@ -156,6 +156,18 @@ class DriveSyncPlan {
             return json;
           }, _union)
         : local.categories;
+    // An old peer may still advertise a category that was removed locally.
+    // Keep incoming snippets (and their categories) and explicit remote choices.
+    if (config.syncConfig &&
+        policy != DriveConflictPolicy.remote &&
+        local.deletedCategoryNames.isNotEmpty) {
+      final inUse = snippets.map((s) => s.category).toSet();
+      categories.removeWhere(
+        (c) =>
+            local.deletedCategoryNames.contains(c.name) &&
+            !inUse.contains(c.name),
+      );
+    }
     final events = config.syncStats
         ? (combine(
             'usage',
@@ -177,6 +189,7 @@ class DriveSyncPlan {
         categories: config.syncConfig
             ? SnippetTreeHelper.allCategories(snippets, categories)
             : categories,
+        deletedCategoryNames: local.deletedCategoryNames,
         usageEvents: events,
       ),
       conflicts: keys.length,

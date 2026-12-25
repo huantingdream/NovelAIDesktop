@@ -6,6 +6,58 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 
+Future<bool> confirmCategoryRemoval(
+  BuildContext context, {
+  required String name,
+  required int count,
+  required bool zh,
+}) async {
+  if (count == 0) return true;
+  return await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(zh ? '删除分类「$name」？' : 'Delete category “$name”?'),
+          content: Text(
+            zh
+                ? '$count 个词块会保留在「全部」中，分类和子分组归属将清空，换装分支不变。'
+                : 'All $count snippets will stay in All, without a category or subgroup. Branches will be preserved.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(zh ? '取消' : 'Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(zh ? '删除分类' : 'Delete category'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+void showDeleteUndo(
+  BuildContext context, {
+  required String name,
+  required bool zh,
+  required VoidCallback onUndo,
+}) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(zh ? '已删除「$name」' : 'Deleted'),
+      // SnackBars with an action otherwise stay open indefinitely.
+      persist: false,
+      duration: const Duration(seconds: 4),
+      action: SnackBarAction(
+        label: zh ? '撤销' : 'Undo',
+        textColor: Theme.of(context).snackBarTheme.contentTextStyle?.color,
+        onPressed: onUndo,
+      ),
+    ),
+  );
+}
+
 /// Sleek 34×19 macOS-inspired toggle switch replacing bulky Material switches.
 class StudioSwitch extends StatelessWidget {
   const StudioSwitch({super.key, required this.value, required this.onChanged});
