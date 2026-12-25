@@ -41,3 +41,11 @@ flutter run -d macos
 # Windows（需安装 Visual Studio C++ 桌面开发组件）
 flutter run -d windows
 ```
+
+## Android 发布签名
+
+从重新签名的 v1.2.1 APK 起，正式版与 `latest` 共用发布证书。旧版或早期的 v1.2.1 若提示签名冲突，请先备份并确认数据可恢复，再卸载旧包、安装新版。后续覆盖安装需要保持包名、签名一致，且不能降低 Android 版本号。发新版本时同步递增 `pubspec.yaml` 中的构建号。
+
+- 本地使用 `flutter run` 调试。直接运行 `flutter build apk --release` 生成未签名包，供发布流程使用。
+- GitHub Actions 仅为 `main` 分支和 `v*` 标签签名。独立的签名任务使用 `android-release` 环境中的 `ANDROID_KEYSTORE_BASE64`（PKCS12，别名 `novelai-android`）与 `ANDROID_KEYSTORE_PASSWORD`。拉取请求不使用签名密钥。
+- 签名后核对证书 SHA-256 指纹 `2a53f2b984aba5e803638b24fad38d30934ce6d52982c8967b417b8fe6295552`。可以用 Android SDK 的 `apksigner verify --print-certs NovelAI-Studio-Android.apk` 复核。恢复配置时需使用原始签名库，重新生成证书会导致已安装的应用无法覆盖更新。

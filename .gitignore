@@ -51,3 +51,11 @@ app.*.map.json
 .env
 .env.*
 !.env.example
+
+# Android release signing material belongs outside the checkout.
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.dpapi
+key.properties

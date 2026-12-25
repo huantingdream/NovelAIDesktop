@@ -158,17 +158,83 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build Android APK (release)
-        run: |
-          flutter build apk --release
-          mkdir -p dist-artifacts
-          cp build/app/outputs/flutter-apk/app-release.apk dist-artifacts/NovelAI-Studio-Android.apk
+      - name: Build unsigned Android release
+        run: flutter build apk --release
 
-      - name: Upload Android artifact
-        uses: actions/upload-artifact@v4
+      - name: Pass the unsigned APK to the signing job
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-android:
+    name: Sign and verify Android APK
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: build-android
+    runs-on: ubuntu-latest
+    environment: android-release
+    permissions: {}
+    steps:
+      # No checkout, Gradle, third-party plugins or caches on the signing runner.
+      - name: Download unsigned APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-unsigned
+          path: unsigned
+
+      - name: Align the release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | grep -E '/[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "$tools" >> "$GITHUB_PATH"
+          "$tools/zipalign" -P 16 4 unsigned/app-release.apk aligned.apk
+          package=$("$tools/aapt2" dump badging aligned.apk | sed -n '1p')
+          echo "$package"
+          [[ "$package" == "package: name='com.novelai.desktop.novel_ai_desktop' "* ]]
+
+      - name: Sign for both stable and latest
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing Android keystore}" "${KEYSTORE_PASSWORD:?Missing Android keystore password}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/android-release.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          apksigner sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias novelai-android \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD \
+            --out NovelAI-Studio-Android.apk aligned.apk
+
+      - name: Verify the pinned signing certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=NovelAI-Studio-Android.apk
+          expected=2a53f2b984aba5e803638b24fad38d30934ce6d52982c8967b417b8fe6295552
+          zipalign -c -P 16 4 "$apk"
+          details=$(apksigner verify --verbose --print-certs "$apk")
+          actual=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$details")
+          echo "Android signing certificate SHA-256 = $actual"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Unexpected Android signing certificate"
+            exit 1
+          fi
+          sha256sum "$apk"
+
+      - name: Upload signed Android artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novelai-desktop-android
-          path: dist-artifacts/*
+          path: NovelAI-Studio-Android.apk
+          if-no-files-found: error
           retention-days: 14
 
   publish-release:
@@ -178,7 +244,7 @@ jobs:
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
-    needs: [build-desktop, build-android]
+    needs: [build-desktop, sign-android]
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     steps:
@@ -233,7 +299,7 @@ jobs:
             - **macOS (Apple 芯片)**：下载 `NovelAI-Desktop-macOS.dmg`（双击拖入 Applications 即可，或用 `NovelAI-Desktop-macOS.zip` 免安装版）
               应用内更新使用 `NovelAI-Desktop-macOS.pkg`，请按系统安装器提示操作。
             - **Windows (x64)**：下载 `NovelAI-Desktop-Windows-Setup.exe`（图形安装向导，自动创建桌面/开始菜单快捷方式），或下载 `NovelAI-Desktop-Windows-Portable.zip` 解压即用。
-            - **Android**：下载 `NovelAI-Studio-Android.apk` 直接安装（支持系统代理、Google Drive 同步、手机三栏创作台与 Markdown 写文）。
+            - **Android**：下载 `NovelAI-Studio-Android.apk`。正式版与 latest 使用同一固定签名。早期临时签名包需要先备份并确认数据可恢复，再卸载旧包并安装一次。
             - **iOS**：下载 `NovelAI-Studio-iOS-unsigned.ipa`（未签名包，支持 AltStore / SideStore / TrollStore 自签安装，或本机 Xcode 运行 `flutter run` 直装真机）。
           files: |
             release-assets/*
