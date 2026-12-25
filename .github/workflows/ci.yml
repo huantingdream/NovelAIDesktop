@@ -59,3 +59,23 @@ jobs:
 
       - name: Build ${{ matrix.platform }} release
         run: flutter build ${{ matrix.platform }} --release
+
+      - name: Package macOS app
+        if: matrix.platform == 'macos'
+        run: |
+          mkdir -p dist-artifacts
+          ditto -c -k --keepParent build/macos/Build/Products/Release/novel_ai_desktop.app dist-artifacts/NovelAI-Desktop-macOS.zip
+
+      - name: Package Windows app
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dist-artifacts/NovelAI-Desktop-Windows.zip -Force
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: novelai-desktop-${{ matrix.platform }}
+          path: dist-artifacts/*.zip
+          retention-days: 14
