@@ -226,8 +226,11 @@ jobs:
           apk=NovelAI-Studio-Android.apk
           expected=2a53f2b984aba5e803638b24fad38d30934ce6d52982c8967b417b8fe6295552
           zipalign -c -P 16 4 "$apk"
-          details=$(apksigner verify --verbose --print-certs "$apk")
-          actual=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$details")
+          # apksigner varies its human-readable signer label with the signing scheme.
+          certs="$RUNNER_TEMP/apk-certificates.pem"
+          apksigner verify --print-certs-pem "$apk" > "$certs"
+          test "$(grep -c -- '-----BEGIN CERTIFICATE-----' "$certs")" -eq 1
+          actual=$(openssl x509 -in "$certs" -outform DER | sha256sum | cut -d ' ' -f 1)
           echo "Android signing certificate SHA-256 = $actual"
           if [[ "$actual" != "$expected" ]]; then
             echo "::error::Unexpected Android signing certificate"
