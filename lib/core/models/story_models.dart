@@ -1,5 +1,107 @@
 enum StudioWorkspaceMode { image, story }
 
+enum StoryViewMode {
+  edit(zhLabel: '写作', enLabel: 'Write'),
+  split(zhLabel: '双栏', enLabel: 'Split'),
+  preview(zhLabel: '阅读', enLabel: 'Read');
+
+  const StoryViewMode({required this.zhLabel, required this.enLabel});
+
+  final String zhLabel;
+  final String enLabel;
+
+  String label(bool zh) => zh ? zhLabel : enLabel;
+
+  static StoryViewMode fromString(String? raw) {
+    return StoryViewMode.values.firstWhere(
+      (e) => e.name == raw,
+      orElse: () => StoryViewMode.edit,
+    );
+  }
+}
+
+enum StoryFontPreset {
+  systemSans(zhLabel: '清雅黑体（中文优先）', enLabel: 'CJK Sans'),
+  bookSerif(zhLabel: '书卷宋体（阅读感）', enLabel: 'Book Serif'),
+  modernInter(zhLabel: '现代混排（Inter）', enLabel: 'Modern Inter');
+
+  const StoryFontPreset({required this.zhLabel, required this.enLabel});
+
+  final String zhLabel;
+  final String enLabel;
+
+  String label(bool zh) => zh ? zhLabel : enLabel;
+
+  static StoryFontPreset fromString(String? raw) {
+    return StoryFontPreset.values.firstWhere(
+      (e) => e.name == raw,
+      orElse: () => StoryFontPreset.systemSans,
+    );
+  }
+}
+
+/// Accurate word/character metrics for Chinese + English stories, stripping
+/// common Markdown syntax markers so counts reflect actual prose.
+class StoryTextMetrics {
+  const StoryTextMetrics({
+    required this.effectiveChars,
+    required this.cjkChars,
+    required this.latinWords,
+    required this.paragraphs,
+  });
+
+  final int effectiveChars;
+  final int cjkChars;
+  final int latinWords;
+  final int paragraphs;
+
+  static final RegExp _mdMarkers = RegExp(
+    r'(^|\n)\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+|```[^\n]*|---+|___+|\*\*\*+)',
+  );
+  static final RegExp _inlineMd = RegExp(r'(\*\*|__|~~|`)');
+  static final RegExp _latinWord = RegExp(
+    r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*",
+  );
+
+  static StoryTextMetrics analyze(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return const StoryTextMetrics(
+        effectiveChars: 0,
+        cjkChars: 0,
+        latinWords: 0,
+        paragraphs: 0,
+      );
+    }
+    final cleaned = trimmed
+        .replaceAll(_mdMarkers, '\n')
+        .replaceAll(_inlineMd, '');
+    var cjk = 0;
+    var nonSpace = 0;
+    for (final code in cleaned.runes) {
+      if (code <= 0x20 || code == 0x3000) continue;
+      nonSpace++;
+      if ((code >= 0x2E80 && code <= 0x9FFF) ||
+          (code >= 0x3040 && code <= 0x30FF) ||
+          (code >= 0xAC00 && code <= 0xD7AF) ||
+          (code >= 0xFF00 && code <= 0xFFEF)) {
+        cjk++;
+      }
+    }
+    final latinWords = _latinWord.allMatches(cleaned).length;
+    final paragraphs = trimmed
+        .split(RegExp(r'\n\s*\n'))
+        .where((p) => p.trim().isNotEmpty)
+        .length;
+    return StoryTextMetrics(
+      effectiveChars: nonSpace,
+      cjkChars: cjk,
+      latinWords: latinWords,
+      paragraphs: paragraphs,
+    );
+  }
+}
+
 enum NaiTextModel {
   glm46(
     id: 'glm-4-6',
@@ -165,6 +267,10 @@ class StoryGenerationConfig {
     this.repetitionPenalty = 2.2,
     this.tailFreeSampling = 0.95,
     this.generateUntilSentence = true,
+    this.fontPreset = StoryFontPreset.systemSans,
+    this.editorFontSize = 16.0,
+    this.editorLineHeight = 1.85,
+    this.viewMode = StoryViewMode.edit,
   });
 
   final StoryEngineBackend backend;
@@ -177,6 +283,10 @@ class StoryGenerationConfig {
   final double repetitionPenalty;
   final double tailFreeSampling;
   final bool generateUntilSentence;
+  final StoryFontPreset fontPreset;
+  final double editorFontSize;
+  final double editorLineHeight;
+  final StoryViewMode viewMode;
 
   StoryGenerationConfig applyPreset(StoryStylePreset preset) {
     return copyWith(
@@ -200,6 +310,10 @@ class StoryGenerationConfig {
     double? repetitionPenalty,
     double? tailFreeSampling,
     bool? generateUntilSentence,
+    StoryFontPreset? fontPreset,
+    double? editorFontSize,
+    double? editorLineHeight,
+    StoryViewMode? viewMode,
   }) {
     return StoryGenerationConfig(
       backend: backend ?? this.backend,
@@ -213,6 +327,10 @@ class StoryGenerationConfig {
       tailFreeSampling: tailFreeSampling ?? this.tailFreeSampling,
       generateUntilSentence:
           generateUntilSentence ?? this.generateUntilSentence,
+      fontPreset: fontPreset ?? this.fontPreset,
+      editorFontSize: editorFontSize ?? this.editorFontSize,
+      editorLineHeight: editorLineHeight ?? this.editorLineHeight,
+      viewMode: viewMode ?? this.viewMode,
     );
   }
 
@@ -227,6 +345,10 @@ class StoryGenerationConfig {
     'repetitionPenalty': repetitionPenalty,
     'tailFreeSampling': tailFreeSampling,
     'generateUntilSentence': generateUntilSentence,
+    'fontPreset': fontPreset.name,
+    'editorFontSize': editorFontSize,
+    'editorLineHeight': editorLineHeight,
+    'viewMode': viewMode.name,
   };
 
   factory StoryGenerationConfig.fromJson(Map<String, dynamic> json) {
@@ -241,6 +363,12 @@ class StoryGenerationConfig {
       repetitionPenalty: (json['repetitionPenalty'] as num?)?.toDouble() ?? 2.2,
       tailFreeSampling: (json['tailFreeSampling'] as num?)?.toDouble() ?? 0.95,
       generateUntilSentence: json['generateUntilSentence'] != false,
+      fontPreset: StoryFontPreset.fromString(json['fontPreset']?.toString()),
+      editorFontSize: ((json['editorFontSize'] as num?)?.toDouble() ?? 16.0)
+          .clamp(13.0, 24.0),
+      editorLineHeight: ((json['editorLineHeight'] as num?)?.toDouble() ?? 1.85)
+          .clamp(1.4, 2.3),
+      viewMode: StoryViewMode.fromString(json['viewMode']?.toString()),
     );
   }
 }

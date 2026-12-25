@@ -371,10 +371,32 @@ class AppController extends ChangeNotifier {
     _restartDriveSyncTimer();
   }
 
+  Timer? _persistDebounceTimer;
+
   @override
   void dispose() {
     _driveAutoSyncTimer?.cancel();
+    if (_persistDebounceTimer?.isActive == true) {
+      _persistDebounceTimer!.cancel();
+      unawaited(_persist());
+    }
     super.dispose();
+  }
+
+  void _schedulePersist({Duration delay = const Duration(milliseconds: 650)}) {
+    _persistDebounceTimer?.cancel();
+    _persistDebounceTimer = Timer(delay, () {
+      _persistDebounceTimer = null;
+      unawaited(_persist());
+    });
+  }
+
+  void flushPendingPersist() {
+    if (_persistDebounceTimer?.isActive == true) {
+      _persistDebounceTimer!.cancel();
+      _persistDebounceTimer = null;
+      unawaited(_persist());
+    }
   }
 
   Future<void> _persist() async {
@@ -693,7 +715,10 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
-  void deleteStory(String id) {
+  StoryDocument? deleteStory(String id) {
+    final idx = _stories.indexWhere((s) => s.id == id);
+    if (idx < 0) return null;
+    final removed = _stories[idx];
     _stories = _stories.where((s) => s.id != id).toList();
     if (_stories.isEmpty) {
       _stories = StorageService.defaultStarterStories();
@@ -705,11 +730,50 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
     unawaited(_persist());
+    return removed;
+  }
+
+  void restoreStory(StoryDocument doc) {
+    if (_stories.any((s) => s.id == doc.id)) return;
+    _stories = [doc, ..._stories];
+    _activeStoryId = doc.id;
+    _lastStoryUndoContent = null;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  StoryDocument importStoryText({
+    required String title,
+    required String content,
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cleanTitle = title.trim().isEmpty
+        ? (strings.zh ? '导入的故事' : 'Imported Story')
+        : title.trim();
+    final doc = StoryDocument(
+      id: _uuid.v4(),
+      title: cleanTitle,
+      content: content.replaceAll('\r\n', '\n'),
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    _stories = [doc, ..._stories];
+    _activeStoryId = doc.id;
+    _lastStoryUndoContent = null;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+    return doc;
   }
 
   void updateActiveStory(
     StoryDocument next, {
     bool bumpContentVersion = false,
+    bool notify = true,
+    bool immediatePersist = false,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final stamped = next.copyWith(updatedAtMs: now);
@@ -725,8 +789,16 @@ class AppController extends ChangeNotifier {
     if (bumpContentVersion) {
       _storyContentVersion++;
     }
-    notifyListeners();
-    unawaited(_persist());
+    if (notify) {
+      notifyListeners();
+    }
+    if (immediatePersist) {
+      _persistDebounceTimer?.cancel();
+      _persistDebounceTimer = null;
+      unawaited(_persist());
+    } else {
+      _schedulePersist();
+    }
   }
 
   void upsertLorebookEntry(LorebookEntry entry) {
@@ -827,6 +899,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final Stream<String> stream;
       if (_storyConfig.backend == StoryEngineBackend.customAi) {
         final profile = activeAiProfile;
         if (profile == null) {
@@ -834,44 +907,59 @@ class AppController extends ChangeNotifier {
             '尚未配置自定义 AI 接口，请先在「设置 → AI 接口」中添加（支持 DeepSeek / OpenAI / Gemini / Claude）。',
           );
         }
-        final generated = await _textService.generateWithCustomAi(
+        stream = _textService.generateWithCustomAiStream(
           profile: profile,
           doc: workingDoc,
           context: assembled,
           config: _storyConfig,
           guidance: workingDoc.adventureMode ? '' : cleanGuidance,
         );
-        if (_cancelStoryRequested) return;
-        if (generated.isNotEmpty) {
-          final merged = _appendStoryChunk(workingDoc.content, generated);
-          updateActiveStory(
-            workingDoc.copyWith(content: merged),
-            bumpContentVersion: true,
-          );
-        }
       } else {
-        final stream = _textService.generateStream(
+        final naiInput = _storyConfig.model == NaiTextModel.glm46
+            ? StoryContextBuilder.formatGlm46ContinuationPrompt(
+                workingDoc,
+                assembled,
+                guidance: workingDoc.adventureMode ? '' : cleanGuidance,
+              )
+            : assembled.promptText;
+        stream = _textService.generateStream(
           token: _novelAiToken,
-          input: assembled.promptText,
+          input: naiInput,
           config: _storyConfig,
         );
-        var buffer = workingDoc.content;
-        var receivedAny = false;
-        await for (final chunk in stream) {
-          if (_cancelStoryRequested) break;
-          if (chunk.isEmpty) continue;
+      }
+
+      var buffer = workingDoc.content;
+      var receivedAny = false;
+      var lastEmitMs = 0;
+      final sanitizer = StoryStreamSanitizer(existingStory: workingDoc.content);
+
+      await for (final rawChunk in stream) {
+        if (_cancelStoryRequested) break;
+        if (rawChunk.isEmpty) continue;
+        final clean = sanitizer.addChunk(rawChunk);
+        if (clean.isEmpty) continue;
+        receivedAny = true;
+        buffer = _appendStoryChunk(buffer, clean);
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (nowMs - lastEmitMs >= 45) {
+          lastEmitMs = nowMs;
+          _applyStreamingStoryBuffer(workingDoc, buffer);
+        }
+      }
+      if (!_cancelStoryRequested) {
+        final tail = sanitizer.finish();
+        if (tail.isNotEmpty) {
           receivedAny = true;
-          buffer = '$buffer$chunk';
-          updateActiveStory(
-            workingDoc.copyWith(content: buffer),
-            bumpContentVersion: true,
-          );
+          buffer = _appendStoryChunk(buffer, tail);
         }
-        if (!receivedAny && !_cancelStoryRequested) {
-          _storyError = strings.zh
-              ? '模型未返回新文本，可以换一个引导句或重试。'
-              : 'Model returned empty output. Try retrying.';
-        }
+      }
+      if (receivedAny) {
+        _applyStreamingStoryBuffer(workingDoc, buffer);
+      } else if (!_cancelStoryRequested) {
+        _storyError = strings.zh
+            ? '模型未返回新正文（若使用思考型模型，可能仅输出了思考过程，可调大续写长度或更换非思考模型重试）。'
+            : 'Model returned empty prose. Try increasing length or retrying.';
       }
     } on NovelAiTextException catch (e) {
       _storyError = e.message;
@@ -882,8 +970,25 @@ class AppController extends ChangeNotifier {
       _isGeneratingStory = false;
       _cancelStoryRequested = false;
       notifyListeners();
+      _persistDebounceTimer?.cancel();
+      _persistDebounceTimer = null;
       unawaited(_persist());
     }
+  }
+
+  void _applyStreamingStoryBuffer(StoryDocument baseDoc, String content) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final stamped = baseDoc.copyWith(content: content, updatedAtMs: now);
+    final idx = _stories.indexWhere((s) => s.id == stamped.id);
+    if (idx >= 0) {
+      final list = List<StoryDocument>.from(_stories);
+      list[idx] = stamped;
+      _stories = list;
+    } else {
+      _stories = [stamped, ..._stories];
+    }
+    _storyContentVersion++;
+    notifyListeners();
   }
 
   static String _appendStoryChunk(String existing, String addition) {
@@ -1252,6 +1357,22 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  int _batchProgressCurrent = 0;
+  int _batchProgressTotal = 0;
+  bool _cancelBatchRequested = false;
+
+  int get batchProgressCurrent => _batchProgressCurrent;
+  int get batchProgressTotal => _batchProgressTotal;
+  bool get isClientQueueBatchRunning =>
+      _isGenerating && _batchProgressTotal > 1;
+
+  void cancelBatchGeneration() {
+    if (_isGenerating && _batchProgressTotal > 1) {
+      _cancelBatchRequested = true;
+      notifyListeners();
+    }
+  }
+
   // ---- Image Generation & Auto-Save ----
 
   Future<List<GeneratedImageResult>> generateImages() async {
@@ -1260,87 +1381,149 @@ class AppController extends ChangeNotifier {
       _syncBlocksToConfig();
     }
 
+    final snapshotConfig = _config;
+    final isOpus =
+        _subscription?.tier == SubscriptionTier.opus &&
+        (_subscription?.active ?? false);
+    final useClientQueue = snapshotConfig.usesClientQueueBatch(isOpus: isOpus);
+
     _isGenerating = true;
     _generationError = null;
+    _cancelBatchRequested = false;
+    _batchProgressCurrent = 0;
+    _batchProgressTotal = useClientQueue ? snapshotConfig.nSamples : 0;
     notifyListeners();
 
-    try {
-      final results = await _imageService.generate(
-        token: _novelAiToken,
-        config: _config,
-      );
+    final batchId = _uuid.v4();
+    final finalResults = <GeneratedImageResult>[];
 
-      final batchId = _uuid.v4();
-      final finalResults = <GeneratedImageResult>[];
-
-      for (var i = 0; i < results.length; i++) {
-        var item = results[i];
-        if (_archive.autoSave) {
-          try {
-            final saved = await _archiveService.savePng(
-              bytes: item.bytes,
-              config: _archive,
-              when: item.createdAt,
-              presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
-              batchId: batchId,
-              index: i,
-              seed: item.seed,
-            );
-            item = item.copyWith(savedPath: saved);
-          } catch (_) {
-            // Keep generated image even if disk write fails
-          }
-        }
-        if (_drive.isConnected && _drive.uploadImages) {
-          final relPath = ImageArchiveService.buildRelativePath(
-            dirTemplate: _archive.dirTemplate,
-            fileTemplate: _archive.fileTemplate,
+    Future<GeneratedImageResult> archiveAndStore(
+      GeneratedImageResult rawItem,
+      int index,
+    ) async {
+      var item = rawItem;
+      if (_archive.autoSave) {
+        try {
+          final saved = await _archiveService.savePng(
+            bytes: item.bytes,
+            config: _archive,
             when: item.createdAt,
             presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
             batchId: batchId,
-            index: i,
+            index: index,
             seed: item.seed,
           );
-          unawaited(_uploadPngToDriveInBackground(relPath, item.bytes));
+          item = item.copyWith(savedPath: saved);
+        } catch (_) {
+          // Keep generated image even if disk write fails
         }
-        finalResults.add(item);
+      }
+      if (_drive.isConnected && _drive.uploadImages) {
+        final relPath = ImageArchiveService.buildRelativePath(
+          dirTemplate: _archive.dirTemplate,
+          fileTemplate: _archive.fileTemplate,
+          when: item.createdAt,
+          presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
+          batchId: batchId,
+          index: index,
+          seed: item.seed,
+        );
+        unawaited(_uploadPngToDriveInBackground(relPath, item.bytes));
+      }
+      return item;
+    }
+
+    try {
+      if (useClientQueue) {
+        // Sequential client-side single-image requests so every image stays
+        // Opus unlimited free (0 Anlas), showing each result live as it finishes!
+        for (var i = 0; i < snapshotConfig.nSamples; i++) {
+          if (_cancelBatchRequested) break;
+          _batchProgressCurrent = i + 1;
+          notifyListeners();
+
+          final singleCfg = snapshotConfig.copyWith(
+            nSamples: 1,
+            seed: snapshotConfig.seed != null ? snapshotConfig.seed! + i : null,
+            clearSeed: snapshotConfig.seed == null,
+          );
+          final oneList = await _imageService.generate(
+            token: _novelAiToken,
+            config: singleCfg,
+          );
+          if (oneList.isEmpty) continue;
+          final savedItem = await archiveAndStore(oneList.first, i);
+          finalResults.add(savedItem);
+          _sessionResults.insert(0, savedItem);
+          if (_sessionResults.length > 40) {
+            _sessionResults.removeRange(40, _sessionResults.length);
+          }
+          _selectedResultIndex = 0;
+          notifyListeners();
+        }
+      } else {
+        final results = await _imageService.generate(
+          token: _novelAiToken,
+          config: snapshotConfig,
+        );
+        for (var i = 0; i < results.length; i++) {
+          finalResults.add(await archiveAndStore(results[i], i));
+        }
+        _sessionResults.insertAll(0, finalResults);
+        if (_sessionResults.length > 40) {
+          _sessionResults.removeRange(40, _sessionResults.length);
+        }
+        _selectedResultIndex = 0;
       }
 
-      _sessionResults.insertAll(0, finalResults);
-      if (_sessionResults.length > 40) {
-        _sessionResults.removeRange(40, _sessionResults.length);
-      }
-      _selectedResultIndex = 0;
-
-      final isOpus =
-          _subscription?.tier == SubscriptionTier.opus &&
-          (_subscription?.active ?? false);
-      final estimatedCost = NovelAiImageService.estimateAnlasCost(
-        _config,
-        isOpus: isOpus,
-      );
-      _usageEvents = [
-        UsageEvent(
-          id: batchId,
-          timestampMs: DateTime.now().millisecondsSinceEpoch,
-          count: finalResults.length,
-          cost: estimatedCost,
-          modelId: _config.model.id,
-        ),
-        ..._usageEvents,
-      ];
-
-      await _persist();
-      unawaited(refreshSubscription(silent: true));
-      if (_archive.autoSave) {
-        unawaited(refreshGallery());
+      if (finalResults.isNotEmpty) {
+        final estimatedCost = useClientQueue
+            ? 0
+            : NovelAiImageService.estimateAnlasCost(
+                snapshotConfig,
+                isOpus: isOpus,
+              );
+        _usageEvents = [
+          UsageEvent(
+            id: batchId,
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+            count: finalResults.length,
+            cost: estimatedCost,
+            modelId: snapshotConfig.resolvedApiModelId,
+          ),
+          ..._usageEvents,
+        ];
+        await _persist();
+        unawaited(refreshSubscription(silent: true));
+        if (_archive.autoSave) {
+          unawaited(refreshGallery());
+        }
       }
       return finalResults;
     } catch (e) {
+      if (finalResults.isNotEmpty) {
+        _usageEvents = [
+          UsageEvent(
+            id: batchId,
+            timestampMs: DateTime.now().millisecondsSinceEpoch,
+            count: finalResults.length,
+            cost: useClientQueue ? 0 : null,
+            modelId: snapshotConfig.resolvedApiModelId,
+          ),
+          ..._usageEvents,
+        ];
+        unawaited(_persist());
+        if (_archive.autoSave) {
+          unawaited(refreshGallery());
+        }
+      }
       _generationError = e.toString();
       rethrow;
     } finally {
       _isGenerating = false;
+      _batchProgressCurrent = 0;
+      _batchProgressTotal = 0;
+      _cancelBatchRequested = false;
       notifyListeners();
     }
   }
@@ -1398,11 +1581,72 @@ class AppController extends ChangeNotifier {
   }
 
   void toggleSnippetPin(String id) {
+    final idx = _snippets.indexWhere((s) => s.id == id);
+    if (idx < 0) return;
+    final nextPinned = !_snippets[idx].pinned;
+    int? promotedOrder = _snippets[idx].sortOrder;
+    if (nextPinned) {
+      final existingOrders = _snippets
+          .map((s) => s.sortOrder)
+          .whereType<int>()
+          .toList();
+      if (existingOrders.isNotEmpty) {
+        promotedOrder = existingOrders.reduce((a, b) => a < b ? a : b) - 1;
+      }
+    }
     _snippets = _snippets
-        .map((s) => s.id == id ? s.copyWith(pinned: !s.pinned) : s)
+        .map(
+          (s) => s.id == id
+              ? s.copyWith(pinned: nextPinned, sortOrder: promotedOrder)
+              : s,
+        )
         .toList();
     notifyListeners();
     unawaited(_persist());
+  }
+
+  /// Persistently reorders root snippets according to drag-and-drop inside any
+  /// filtered or full view (`newIndex` is the 0-based final index from
+  /// `ReorderableListView.onReorderItem`).
+  void reorderSnippets(List<String> visibleIds, int oldIndex, int newIndex) {
+    if (oldIndex < 0 ||
+        oldIndex >= visibleIds.length ||
+        newIndex < 0 ||
+        newIndex >= visibleIds.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+
+    final reorderedVisible = List<String>.from(visibleIds);
+    final movedId = reorderedVisible.removeAt(oldIndex);
+    reorderedVisible.insert(newIndex, movedId);
+
+    // Build global ordered root list first, then swap only the slots occupied
+    // by `visibleIds` so hidden categories preserve their exact positions.
+    final tree = snippetTree;
+    final allRoots = List<Snippet>.from(tree.roots)
+      ..sort(Snippet.compareCustomOrder);
+    final visibleSet = visibleIds.toSet();
+    final globalOrderIds = allRoots.map((s) => s.id).toList();
+    var cursor = 0;
+    for (var i = 0; i < globalOrderIds.length; i++) {
+      if (visibleSet.contains(globalOrderIds[i]) &&
+          cursor < reorderedVisible.length) {
+        globalOrderIds[i] = reorderedVisible[cursor++];
+      }
+    }
+
+    final orderById = <String, int>{
+      for (var i = 0; i < globalOrderIds.length; i++) globalOrderIds[i]: i,
+    };
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _snippets = _snippets.map((s) {
+      final nextOrder = orderById[s.id];
+      if (nextOrder == null || s.sortOrder == nextOrder) return s;
+      return s.copyWith(sortOrder: nextOrder, updatedAt: now);
+    }).toList();
+    notifyListeners();
+    _schedulePersist(delay: const Duration(milliseconds: 300));
   }
 
   void toggleBranchGroupMode(String parentId, String groupName) {
@@ -1425,6 +1669,24 @@ class AppController extends ChangeNotifier {
     if (name.isEmpty) return;
     if (_categories.any((c) => c.name == name)) return;
     _categories = [..._categories, category.copyWith(name: name)];
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  /// Persistently reorders snippet categories (`newIndex` is the 0-based
+  /// destination index from `ReorderableListView.onReorderItem`).
+  void reorderCategories(int oldIndex, int newIndex) {
+    final all = List<SnippetCategory>.from(categories);
+    if (oldIndex < 0 ||
+        oldIndex >= all.length ||
+        newIndex < 0 ||
+        newIndex >= all.length ||
+        oldIndex == newIndex) {
+      return;
+    }
+    final moved = all.removeAt(oldIndex);
+    all.insert(newIndex, moved);
+    _categories = all;
     notifyListeners();
     unawaited(_persist());
   }

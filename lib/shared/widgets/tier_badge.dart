@@ -59,9 +59,15 @@ class TierVisualStyle {
           icon: Icons.workspace_premium_rounded,
           zhTitle: 'Opus 尊享会员',
           enTitle: 'Opus Prestige',
-          zhPerks: const ['标准生图无限免费', 'GLM-4.6 & Erato 解锁', '10,000 月度 Anlas'],
+          zhPerks: const [
+            'V4.5及以下无限免费',
+            'V5 享自动恢复免费额度',
+            'GLM-4.6 & Erato 解锁',
+            '10,000 月度 Anlas',
+          ],
           enPerks: const [
-            'Unlimited Normal Gen',
+            'Unlimited V4.5 & Older',
+            'V5 Recharging Quota',
             'GLM-4.6 & Erato',
             '10,000 Monthly Anlas',
           ],

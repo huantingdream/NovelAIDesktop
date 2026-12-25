@@ -90,6 +90,7 @@ class Snippet {
     this.branchGroup,
     this.branchDefault = false,
     this.branchModes = const {},
+    this.sortOrder,
     this.createdAt,
     this.updatedAt,
   });
@@ -105,8 +106,23 @@ class Snippet {
   final String? branchGroup;
   final bool branchDefault;
   final Map<String, BranchMode> branchModes;
+  final int? sortOrder;
   final int? createdAt;
   final int? updatedAt;
+
+  /// Custom display comparator: respects user-defined [sortOrder] first,
+  /// then falls back to pinned + most-recently-updated order.
+  static int compareCustomOrder(Snippet a, Snippet b) {
+    final ao = a.sortOrder;
+    final bo = b.sortOrder;
+    if (ao != null && bo != null && ao != bo) {
+      return ao.compareTo(bo);
+    }
+    if (ao != null && bo == null) return -1;
+    if (ao == null && bo != null) return 1;
+    if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+    return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
+  }
 
   Snippet copyWith({
     String? id,
@@ -123,6 +139,8 @@ class Snippet {
     bool clearBranchGroup = false,
     bool? branchDefault,
     Map<String, BranchMode>? branchModes,
+    int? sortOrder,
+    bool clearSortOrder = false,
     int? createdAt,
     int? updatedAt,
   }) {
@@ -138,6 +156,7 @@ class Snippet {
       branchGroup: clearBranchGroup ? null : (branchGroup ?? this.branchGroup),
       branchDefault: branchDefault ?? this.branchDefault,
       branchModes: branchModes ?? this.branchModes,
+      sortOrder: clearSortOrder ? null : (sortOrder ?? this.sortOrder),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -157,6 +176,7 @@ class Snippet {
     if (branchDefault) 'branchDefault': true,
     if (branchModes.isNotEmpty)
       'branchModes': branchModes.map((k, v) => MapEntry(k, v.name)),
+    if (sortOrder != null) 'sortOrder': sortOrder,
     if (createdAt != null) 'createdAt': createdAt,
     if (updatedAt != null) 'updatedAt': updatedAt,
   };
@@ -185,6 +205,7 @@ class Snippet {
       branchGroup: json['branchGroup']?.toString().trim(),
       branchDefault: json['branchDefault'] == true,
       branchModes: modes,
+      sortOrder: (json['sortOrder'] as num?)?.toInt(),
       createdAt: (json['createdAt'] as num?)?.toInt(),
       updatedAt: (json['updatedAt'] as num?)?.toInt(),
     );

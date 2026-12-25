@@ -378,6 +378,7 @@ class AiPromptService {
           const [];
       final text = parts
           .whereType<Map>()
+          .where((p) => p['thought'] != true)
           .map((p) => (p['text'] ?? '').toString())
           .join('\n')
           .trim();

@@ -1014,7 +1014,7 @@ class _StudioPageState extends State<StudioPage> {
     final isOpus =
         c.subscription?.tier == SubscriptionTier.opus &&
         (c.subscription?.active ?? false);
-    final estCost = NovelAiImageService.estimateAnlasCost(cfg, isOpus: isOpus);
+    final billing = NovelAiImageService.estimateBilling(cfg, isOpus: isOpus);
 
     return Material(
       color: palette.panelBg,
@@ -1040,22 +1040,97 @@ class _StudioPageState extends State<StudioPage> {
                     initialValue: cfg.model,
                     isExpanded: true,
                     decoration: InputDecoration(labelText: zh ? '模型' : 'Model'),
-                    items: NaiModel.values
-                        .map(
-                          (m) => DropdownMenuItem(
-                            value: m,
-                            child: Text(
-                              m.label,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
+                    items: NaiModel.values.map((m) {
+                      final isQuota =
+                          m.opusFreePolicy == OpusFreePolicy.rechargingQuota;
+                      return DropdownMenuItem(
+                        value: m,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                m.label,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
-                          ),
-                        )
-                        .toList(),
+                            if (isOpus) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isQuota
+                                      ? const Color(0x22F59E0B)
+                                      : const Color(0x2256C9A8),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  isQuota
+                                      ? (zh ? '免费额度' : 'Quota')
+                                      : (zh ? '无限免费' : 'Unlimited'),
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isQuota
+                                        ? const Color(0xFFF59E0B)
+                                        : const Color(0xFF56C9A8),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    }).toList(),
                     onChanged: (v) {
                       if (v != null) c.updateConfig(cfg.copyWith(model: v));
                     },
                   ),
+                  if (cfg.model == NaiModel.v5Full) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Text(
+                          zh ? 'V5 精细度 (Effort)' : 'V5 Effort',
+                          style: textTheme.labelSmall,
+                        ),
+                        const Spacer(),
+                        Text(
+                          cfg.isV5Medium
+                              ? (zh ? '14 步 · 省 ~42% 额度' : '14 steps · -42%')
+                              : (zh ? '完整推理 · 自由步数' : 'Full · Custom steps'),
+                          style: textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: cfg.isV5Medium
+                                ? const Color(0xFFF59E0B)
+                                : palette.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    StudioSegment<V5Effort>(
+                      compact: true,
+                      items: [
+                        (
+                          value: V5Effort.high,
+                          label: zh ? 'High 高精度' : 'High',
+                          icon: null,
+                        ),
+                        (
+                          value: V5Effort.medium,
+                          label: zh ? 'Medium 快速省额度' : 'Medium',
+                          icon: null,
+                        ),
+                      ],
+                      selected: cfg.v5Effort,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(v5Effort: v)),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Text(
                     zh ? '画幅尺寸' : 'Aspect Ratio',
@@ -1137,57 +1212,91 @@ class _StudioPageState extends State<StudioPage> {
                   const SizedBox(height: 10),
                   Container(height: 1, color: palette.hairline),
                   const SizedBox(height: 10),
-                  _ParamSlider(
-                    label: zh ? '步数 (Steps)' : 'Steps',
-                    valueText: '${cfg.steps}',
-                    value: cfg.steps.toDouble(),
-                    min: 10,
-                    max: 50,
-                    divisions: 40,
-                    onChanged: (v) =>
-                        c.updateConfig(cfg.copyWith(steps: v.round())),
-                  ),
-                  _ParamSlider(
-                    label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
-                    valueText: cfg.scale.toStringAsFixed(1),
-                    value: cfg.scale,
-                    min: 1.0,
-                    max: 10.0,
-                    divisions: 90,
-                    onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
-                  ),
-                  _ParamSlider(
-                    label: zh ? 'CFG 重缩放' : 'CFG Rescale',
-                    valueText: cfg.cfgRescale.toStringAsFixed(2),
-                    value: cfg.cfgRescale,
-                    min: 0.0,
-                    max: 1.0,
-                    divisions: 20,
-                    onChanged: (v) =>
-                        c.updateConfig(cfg.copyWith(cfgRescale: v)),
-                  ),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<NaiSampler>(
-                    initialValue: cfg.sampler,
-                    isExpanded: true,
-                    decoration: InputDecoration(
-                      labelText: zh ? '采样器' : 'Sampler',
+                  if (cfg.isV5Medium) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 7,
+                      ),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0x18F59E0B),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0x55F59E0B)),
+                      ),
+                      child: Text(
+                        zh
+                            ? 'V5 Medium 蒸馏档位已自动锁定：14 步 · Euler Ancestral 采样器（更快且省约 42% 额度/Anlas）'
+                            : 'V5 Medium locks 14 steps & Euler Ancestral (~42% lower quota/Anlas)',
+                        style: textTheme.labelSmall?.copyWith(
+                          fontSize: 10.5,
+                          height: 1.35,
+                          color: const Color(0xFFF59E0B),
+                        ),
+                      ),
                     ),
-                    items: NaiSampler.values
-                        .map(
-                          (s) => DropdownMenuItem(
-                            value: s,
-                            child: Text(
-                              s.label,
-                              style: const TextStyle(fontSize: 12),
+                    _ParamSlider(
+                      label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
+                      valueText: cfg.scale.toStringAsFixed(1),
+                      value: cfg.scale,
+                      min: 1.0,
+                      max: 10.0,
+                      divisions: 90,
+                      onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
+                    ),
+                  ] else ...[
+                    _ParamSlider(
+                      label: zh ? '步数 (Steps)' : 'Steps',
+                      valueText: '${cfg.steps}',
+                      value: cfg.steps.toDouble(),
+                      min: 10,
+                      max: 50,
+                      divisions: 40,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(steps: v.round())),
+                    ),
+                    _ParamSlider(
+                      label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
+                      valueText: cfg.scale.toStringAsFixed(1),
+                      value: cfg.scale,
+                      min: 1.0,
+                      max: 10.0,
+                      divisions: 90,
+                      onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
+                    ),
+                    _ParamSlider(
+                      label: zh ? 'CFG 重缩放' : 'CFG Rescale',
+                      valueText: cfg.cfgRescale.toStringAsFixed(2),
+                      value: cfg.cfgRescale,
+                      min: 0.0,
+                      max: 1.0,
+                      divisions: 20,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(cfgRescale: v)),
+                    ),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<NaiSampler>(
+                      initialValue: cfg.sampler,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: zh ? '采样器' : 'Sampler',
+                      ),
+                      items: NaiSampler.values
+                          .map(
+                            (s) => DropdownMenuItem(
+                              value: s,
+                              child: Text(
+                                s.label,
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) c.updateConfig(cfg.copyWith(sampler: v));
-                    },
-                  ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) c.updateConfig(cfg.copyWith(sampler: v));
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   DropdownButtonFormField<NaiNoiseSchedule>(
                     initialValue: cfg.noiseSchedule,
@@ -1264,6 +1373,48 @@ class _StudioPageState extends State<StudioPage> {
                         ),
                     ],
                   ),
+                  if (cfg.nSamples > 1) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Text(
+                          zh ? '批量方式' : 'Batch Mode',
+                          style: textTheme.labelSmall,
+                        ),
+                        const Spacer(),
+                        Text(
+                          billing.usesClientQueueBatch
+                              ? (zh ? 'Opus 免费连出生效' : 'Free queue active')
+                              : (zh ? '自动原生并发' : 'Auto native'),
+                          style: textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: billing.usesClientQueueBatch
+                                ? const Color(0xFF56C9A8)
+                                : palette.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    StudioSegment<BatchGenerationMode>(
+                      compact: true,
+                      items: [
+                        (
+                          value: BatchGenerationMode.clientFreeFirst,
+                          label: zh ? '免费连出 (自动)' : 'Free Queue',
+                          icon: null,
+                        ),
+                        (
+                          value: BatchGenerationMode.native,
+                          label: zh ? '原生批量' : 'Native',
+                          icon: null,
+                        ),
+                      ],
+                      selected: cfg.batchMode,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(batchMode: v)),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -1300,11 +1451,58 @@ class _StudioPageState extends State<StudioPage> {
                       ),
                     ],
                   ),
+                  if (cfg.nSamples > 1) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Text(
+                          zh ? '批量方式' : 'Batch Mode',
+                          style: textTheme.labelSmall,
+                        ),
+                        const Spacer(),
+                        Text(
+                          billing.usesClientQueueBatch
+                              ? (zh ? 'Opus 免费连出生效' : 'Free queue active')
+                              : (zh ? '自动原生并发' : 'Auto native'),
+                          style: textTheme.labelSmall?.copyWith(
+                            fontSize: 10,
+                            color: billing.usesClientQueueBatch
+                                ? const Color(0xFF56C9A8)
+                                : palette.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    StudioSegment<BatchGenerationMode>(
+                      compact: true,
+                      items: [
+                        (
+                          value: BatchGenerationMode.clientFreeFirst,
+                          label: zh ? '免费连出 (自动)' : 'Free Queue',
+                          icon: null,
+                        ),
+                        (
+                          value: BatchGenerationMode.native,
+                          label: zh ? '原生批量' : 'Native',
+                          icon: null,
+                        ),
+                      ],
+                      selected: cfg.batchMode,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(batchMode: v)),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Container(height: 1, color: palette.hairline),
                   const SizedBox(height: 4),
                   StudioSwitchRow(
-                    label: zh ? '自动质量标签' : 'Quality Tags',
+                    label: zh
+                        ? '追加官方质量词 (Add Quality Tags)'
+                        : 'Add Quality Tags',
+                    subtitle: zh
+                        ? '自动在末尾附带 masterpiece 等画质词（与 V5 High/Medium 无关）'
+                        : 'Appends official quality tags (separate from V5 Effort)',
                     value: cfg.qualityToggle,
                     onChanged: (v) =>
                         c.updateConfig(cfg.copyWith(qualityToggle: v)),
@@ -1386,16 +1584,72 @@ class _StudioPageState extends State<StudioPage> {
                     ),
                   ),
                 ],
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      Icon(
+                        switch (billing.kind) {
+                          GenerationBillingKind.opusUnlimitedFree =>
+                            Icons.all_inclusive_rounded,
+                          GenerationBillingKind.opusQuotaFree =>
+                            Icons.battery_charging_full_rounded,
+                          GenerationBillingKind.paidAnlas =>
+                            Icons.toll_outlined,
+                        },
+                        size: 13,
+                        color: switch (billing.kind) {
+                          GenerationBillingKind.opusUnlimitedFree =>
+                            const Color(0xFF56C9A8),
+                          GenerationBillingKind.opusQuotaFree => const Color(
+                            0xFFF59E0B,
+                          ),
+                          GenerationBillingKind.paidAnlas => palette.mutedText,
+                        },
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          billing.note(zh),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.labelSmall?.copyWith(
+                            fontSize: 10.5,
+                            height: 1.3,
+                            color: switch (billing.kind) {
+                              GenerationBillingKind.opusUnlimitedFree =>
+                                const Color(0xFF56C9A8),
+                              GenerationBillingKind.opusQuotaFree =>
+                                const Color(0xFFF59E0B),
+                              GenerationBillingKind.paidAnlas =>
+                                palette.mutedText,
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 StudioGenerateButton(
-                  label: c.isGenerating
-                      ? (zh ? '正在生成...' : 'Generating...')
-                      : (zh ? '立即生图' : 'Generate'),
-                  costBadge: estCost == 0
-                      ? (zh ? 'Opus 免费' : 'Opus Free')
-                      : '~$estCost Anlas',
+                  label: c.isClientQueueBatchRunning
+                      ? (zh
+                            ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
+                            : 'Queue ${c.batchProgressCurrent}/${c.batchProgressTotal}...')
+                      : (c.isGenerating
+                            ? (zh ? '正在生成...' : 'Generating...')
+                            : (zh ? '立即生图' : 'Generate')),
+                  costBadge: billing.badge(zh),
                   loading: c.isGenerating,
                   onTap: _onGenerate,
                 ),
+                if (c.isClientQueueBatchRunning) ...[
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    onPressed: c.cancelBatchGeneration,
+                    icon: const Icon(Icons.stop_circle_outlined, size: 14),
+                    label: Text(zh ? '停止剩余队列（保留已出图）' : 'Stop Remaining Queue'),
+                  ),
+                ],
               ],
             ),
           ),

@@ -4,14 +4,17 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
+import '../../core/models/account_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'story_markdown_view.dart';
 
 class StoryStudioPage extends StatefulWidget {
   const StoryStudioPage({super.key, required this.controller});
@@ -30,12 +33,20 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   final TextEditingController _guidanceCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _editorScrollCtrl = ScrollController();
+  final ScrollController _previewScrollCtrl = ScrollController();
 
   String _boundStoryId = '';
   int _boundContentVersion = -1;
   int _inspectorTab = 0; // 0: Context, 1: Lorebook, 2: Model & Params
   bool _showBeginnerGuide = true;
   bool _syncingControllers = false;
+  bool _hasUncommittedEdits = false;
+  Timer? _editDebounceTimer;
+  String _selectedPreviewText = '';
+
+  // Cached assembled context so hover/minor UI rebuilds don't re-scan prose.
+  String _cachedAssembleKey = '';
+  AssembledStoryContext? _cachedAssembled;
 
   @override
   void initState() {
@@ -46,6 +57,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   @override
   void dispose() {
+    _editDebounceTimer?.cancel();
+    if (_hasUncommittedEdits) {
+      _commitStoryEdits(notify: false, immediatePersist: true);
+    }
     widget.controller.removeListener(_onControllerChanged);
     _titleCtrl.dispose();
     _contentCtrl.dispose();
@@ -54,6 +69,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     _guidanceCtrl.dispose();
     _searchCtrl.dispose();
     _editorScrollCtrl.dispose();
+    _previewScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -71,6 +87,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     _syncingControllers = true;
     try {
       if (switchedStory) {
+        _editDebounceTimer?.cancel();
+        _hasUncommittedEdits = false;
+        _selectedPreviewText = '';
         _boundStoryId = doc.id;
         _titleCtrl.text = doc.title;
         _memoryCtrl.text = doc.memory;
@@ -83,15 +102,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             text: doc.content,
             selection: TextSelection.collapsed(offset: doc.content.length),
           );
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_editorScrollCtrl.hasClients) {
-              _editorScrollCtrl.animateTo(
-                _editorScrollCtrl.position.maxScrollExtent,
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOut,
-              );
-            }
-          });
+          _scrollReadersToBottom();
         }
       }
     } finally {
@@ -99,25 +110,97 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     }
   }
 
-  void _commitStoryEdits() {
+  void _scrollReadersToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_editorScrollCtrl.hasClients) {
+        _editorScrollCtrl.animateTo(
+          _editorScrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+        );
+      }
+      if (_previewScrollCtrl.hasClients) {
+        _previewScrollCtrl.animateTo(
+          _previewScrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  /// Debounced edit commit that respects CJK IME composition so typing in
+  /// Core Memory, Author's Note, Title, or Story Body never lags or stutters.
+  void _scheduleStoryCommit(TextEditingController source) {
     if (_syncingControllers) return;
+    _hasUncommittedEdits = true;
+    // Do not disrupt active IME pinyin/kana composition mid-stroke.
+    if (source.value.composing.isValid && !source.value.composing.isCollapsed) {
+      return;
+    }
+    _editDebounceTimer?.cancel();
+    _editDebounceTimer = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      _commitStoryEdits();
+    });
+  }
+
+  void _flushPendingEdits({bool immediatePersist = false}) {
+    _editDebounceTimer?.cancel();
+    if (_hasUncommittedEdits) {
+      _commitStoryEdits(immediatePersist: immediatePersist);
+    }
+  }
+
+  void _commitStoryEdits({bool notify = true, bool immediatePersist = false}) {
+    if (_syncingControllers) return;
+    _hasUncommittedEdits = false;
     final c = widget.controller;
     final doc = c.activeStory;
+    final nextTitle = _titleCtrl.text.trim().isEmpty
+        ? (c.strings.zh ? '未命名故事' : 'Untitled Story')
+        : _titleCtrl.text;
+    if (doc.title == nextTitle &&
+        doc.content == _contentCtrl.text &&
+        doc.memory == _memoryCtrl.text &&
+        doc.authorsNote == _authorsNoteCtrl.text) {
+      return;
+    }
     c.updateActiveStory(
       doc.copyWith(
-        title: _titleCtrl.text.trim().isEmpty
-            ? (c.strings.zh ? '未命名故事' : 'Untitled Story')
-            : _titleCtrl.text,
+        title: nextTitle,
         content: _contentCtrl.text,
         memory: _memoryCtrl.text,
         authorsNote: _authorsNoteCtrl.text,
       ),
+      notify: notify,
+      immediatePersist: immediatePersist,
     );
+  }
+
+  AssembledStoryContext _resolveAssembled(AppController c, StoryDocument doc) {
+    final key =
+        '${doc.id}|${doc.updatedAtMs}|${doc.content.length}|${doc.memory.length}|'
+        '${doc.authorsNote.length}|${doc.lorebook.length}|${doc.adventureMode}|'
+        '${c.storyConfig.model.id}|${_guidanceCtrl.text.length}';
+    if (_cachedAssembled != null && _cachedAssembleKey == key) {
+      return _cachedAssembled!;
+    }
+    final built = StoryContextBuilder.assemble(
+      doc,
+      guidance: _guidanceCtrl.text,
+      maxChars: c.storyConfig.model.maxContextChars,
+    );
+    _cachedAssembleKey = key;
+    _cachedAssembled = built;
+    return built;
   }
 
   Future<void> _triggerContinue() async {
     final c = widget.controller;
     if (c.isGeneratingStory) return;
+    _flushPendingEdits();
     final guidance = _guidanceCtrl.text.trim();
     if (guidance.isNotEmpty) {
       _guidanceCtrl.clear();
@@ -125,7 +208,104 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     await c.continueStory(guidance: guidance);
   }
 
+  void _applyMarkdownFormat({
+    required String prefix,
+    String suffix = '',
+    bool lineStart = false,
+    String placeholder = '',
+  }) {
+    final c = widget.controller;
+    if (c.isGeneratingStory) return;
+    final val = _contentCtrl.value;
+    final text = val.text;
+    final sel = val.selection;
+    final start = sel.isValid ? sel.start.clamp(0, text.length) : text.length;
+    final end = sel.isValid ? sel.end.clamp(0, text.length) : text.length;
+
+    if (lineStart) {
+      // Insert at beginning of current line or as a clean standalone line
+      final before = text.substring(0, start);
+      final after = text.substring(end);
+      final selected = text.substring(start, end);
+      final needsLeadingNewline = before.isNotEmpty && !before.endsWith('\n');
+      final inserted =
+          '${needsLeadingNewline ? '\n' : ''}$prefix${selected.isEmpty ? placeholder : selected}$suffix';
+      final nextText = '$before$inserted$after';
+      final caret = (before.length + inserted.length).clamp(0, nextText.length);
+      _contentCtrl.value = TextEditingValue(
+        text: nextText,
+        selection: TextSelection.collapsed(offset: caret),
+      );
+    } else {
+      final before = text.substring(0, start);
+      final selected = text.substring(start, end);
+      final after = text.substring(end);
+      final inner = selected.isEmpty ? placeholder : selected;
+      final nextText = '$before$prefix$inner$suffix$after';
+      final selStart = before.length + prefix.length;
+      final selEnd = selStart + inner.length;
+      _contentCtrl.value = TextEditingValue(
+        text: nextText,
+        selection: selected.isEmpty
+            ? TextSelection(baseOffset: selStart, extentOffset: selEnd)
+            : TextSelection.collapsed(offset: selEnd + suffix.length),
+      );
+    }
+    _scheduleStoryCommit(_contentCtrl);
+  }
+
+  Future<void> _copyStoryText() async {
+    _flushPendingEdits();
+    final zh = widget.controller.strings.zh;
+    final doc = widget.controller.activeStory;
+    await Clipboard.setData(ClipboardData(text: doc.content));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          zh ? '已复制故事正文（Markdown）到剪贴板' : 'Copied story text to clipboard',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _importStoryFromFile() async {
+    _flushPendingEdits();
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Markdown / Text', extensions: ['md', 'txt']),
+      ],
+    );
+    if (file == null) return;
+    try {
+      final raw = await File(file.path).readAsString();
+      var title = p.basenameWithoutExtension(file.path);
+      var content = raw.replaceAll('\r\n', '\n').trimLeft();
+      // If file begins with `# Title`, extract it cleanly as story title.
+      final h1 = RegExp(r'^#\s+(.+?)\s*\n+').firstMatch(content);
+      if (h1 != null) {
+        title = h1.group(1)!.trim();
+        content = content.substring(h1.end);
+      }
+      c.importStoryText(title: title, content: content);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(zh ? '已导入故事「$title」' : 'Imported story "$title"'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(zh ? '导入失败：$e' : 'Import failed: $e')),
+      );
+    }
+  }
+
   Future<void> _exportStory() async {
+    _flushPendingEdits(immediatePersist: true);
     final c = widget.controller;
     final zh = c.strings.zh;
     final doc = c.activeStory;
@@ -155,13 +335,43 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
-  void _illustrateCurrentScene() {
+  void _deleteStoryWithUndo(StoryDocument story) {
+    _flushPendingEdits();
     final c = widget.controller;
     final zh = c.strings.zh;
-    final sel = _contentCtrl.selection;
+    final removed = c.deleteStory(story.id);
+    if (removed == null || !mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          zh ? '已删除故事「${removed.title}」' : 'Deleted "${removed.title}"',
+        ),
+        action: SnackBarAction(
+          label: zh ? '撤销' : 'Undo',
+          onPressed: () => c.restoreStory(removed),
+        ),
+      ),
+    );
+  }
+
+  void _illustrateCurrentScene() {
+    _flushPendingEdits();
+    final c = widget.controller;
+    final zh = c.strings.zh;
     String excerpt = '';
-    if (sel.isValid && !sel.isCollapsed) {
-      excerpt = _contentCtrl.text.substring(sel.start, sel.end).trim();
+    if (c.storyConfig.viewMode == StoryViewMode.preview &&
+        _selectedPreviewText.trim().isNotEmpty) {
+      excerpt = _selectedPreviewText.trim();
+    } else {
+      final sel = _contentCtrl.selection;
+      if (sel.isValid && !sel.isCollapsed) {
+        final s = sel.start.clamp(0, _contentCtrl.text.length);
+        final e = sel.end.clamp(0, _contentCtrl.text.length);
+        if (e > s) {
+          excerpt = _contentCtrl.text.substring(s, e).trim();
+        }
+      }
     }
     if (excerpt.isEmpty) {
       final full = _contentCtrl.text.trim();
@@ -198,12 +408,143 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
-  void _showContextPreviewDialog(
-    BuildContext context,
-    AssembledStoryContext assembled,
-    bool zh,
-  ) {
+  void _showTypographyDialog(BuildContext context, AppController c, bool zh) {
     final palette = StudioPalette.of(context);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => ListenableBuilder(
+        listenable: c,
+        builder: (ctx, _) {
+          final cfg = c.storyConfig;
+          return AlertDialog(
+            title: Text(zh ? '阅读与写作排版设置' : 'Typography Settings'),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    zh ? '正文字体' : 'Story Font',
+                    style: Theme.of(ctx).textTheme.labelMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  for (final preset in StoryFontPreset.values)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: GestureDetector(
+                        onTap: () => c.updateStoryConfig(
+                          cfg.copyWith(fontPreset: preset),
+                        ),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: cfg.fontPreset == preset
+                                  ? palette.accentSoft
+                                  : palette.elevatedBg,
+                              borderRadius: BorderRadius.circular(9),
+                              border: Border.all(
+                                color: cfg.fontPreset == preset
+                                    ? Theme.of(ctx).colorScheme.primary
+                                    : palette.hairline,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        preset.label(zh),
+                                        style: Theme.of(ctx)
+                                            .textTheme
+                                            .labelLarge,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        zh ? '「晚霞铺满天台，橘子汽水冒出细密气泡。」123 ABC' : '"Sunset filled the rooftop with warm light." 123',
+                                        style: StudioFonts.storyStyle(
+                                          preset: preset,
+                                          size: 13.5,
+                                          height: 1.5,
+                                          color: palette.mutedText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (cfg.fontPreset == preset)
+                                  Icon(
+                                    Icons.check_circle_rounded,
+                                    size: 18,
+                                    color: Theme.of(ctx).colorScheme.primary,
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  _ParamSliderRow(
+                    label: zh ? '正文字号' : 'Font Size',
+                    valueLabel: '${cfg.editorFontSize.round()} px',
+                    value: cfg.editorFontSize.clamp(14.0, 22.0),
+                    min: 14.0,
+                    max: 22.0,
+                    divisions: 8,
+                    onChanged: (v) =>
+                        c.updateStoryConfig(cfg.copyWith(editorFontSize: v)),
+                  ),
+                  _ParamSliderRow(
+                    label: zh ? '行间距' : 'Line Height',
+                    valueLabel: cfg.editorLineHeight.toStringAsFixed(2),
+                    value: cfg.editorLineHeight.clamp(1.5, 2.2),
+                    min: 1.5,
+                    max: 2.2,
+                    divisions: 14,
+                    onChanged: (v) =>
+                        c.updateStoryConfig(cfg.copyWith(editorLineHeight: v)),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => c.updateStoryConfig(
+                  cfg.copyWith(
+                    fontPreset: StoryFontPreset.systemSans,
+                    editorFontSize: 16.0,
+                    editorLineHeight: 1.85,
+                  ),
+                ),
+                child: Text(zh ? '恢复默认' : 'Reset'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(zh ? '完成' : 'Done'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  void _showContextPreviewDialog(BuildContext context, bool zh) {
+    _flushPendingEdits();
+    final c = widget.controller;
+    final assembled = _resolveAssembled(c, c.activeStory);
+    final palette = StudioPalette.of(context);
+    final fg = Theme.of(context).colorScheme.onSurface;
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -233,10 +574,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   child: SingleChildScrollView(
                     child: SelectableText(
                       assembled.promptText,
-                      style: const TextStyle(
-                        fontFamily: 'JetBrainsMono',
-                        fontSize: 12.5,
+                      style: StudioFonts.monoStyle(
+                        size: 12.5,
                         height: 1.55,
+                        color: fg,
                       ),
                     ),
                   ),
@@ -256,6 +597,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   }
 
   Future<void> _openLorebookEditor({LorebookEntry? existing}) async {
+    _flushPendingEdits();
     final zh = widget.controller.strings.zh;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final keysCtrl = TextEditingController(
@@ -376,11 +718,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     final palette = StudioPalette.of(context);
     final isMac = DesktopPlatform.isMacOS;
     final doc = c.activeStory;
-    final assembled = StoryContextBuilder.assemble(
-      doc,
-      guidance: _guidanceCtrl.text,
-      maxChars: c.storyConfig.model.maxContextChars,
-    );
+    final assembled = _resolveAssembled(c, doc);
 
     return CallbackShortcuts(
       bindings: {
@@ -407,7 +745,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           if (c.showStoryInspectorPane) ...[
             Container(width: 1, color: palette.hairline),
             SizedBox(
-              width: 320,
+              width: 324,
               child: _buildInspectorColumn(
                 context,
                 c,
@@ -450,8 +788,24 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const Spacer(),
+                Tooltip(
+                  message: zh ? '导入 .md / .txt 文件' : 'Import .md / .txt',
+                  child: IconButton(
+                    icon: const Icon(Icons.file_upload_outlined, size: 17),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    onPressed: _importStoryFromFile,
+                  ),
+                ),
+                const SizedBox(width: 2),
                 FilledButton.tonalIcon(
-                  onPressed: () => c.createBlankStory(),
+                  onPressed: () {
+                    _flushPendingEdits();
+                    c.createBlankStory();
+                  },
                   icon: const Icon(Icons.add_rounded, size: 15),
                   label: Text(zh ? '新建' : 'New'),
                   style: FilledButton.styleFrom(
@@ -471,7 +825,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             child: TextField(
               controller: _searchCtrl,
               onChanged: (_) => setState(() {}),
-              style: const TextStyle(fontSize: 12.5),
+              style: Theme.of(context).textTheme.bodyMedium,
               decoration: InputDecoration(
                 isDense: true,
                 prefixIcon: const Icon(Icons.search_rounded, size: 16),
@@ -492,9 +846,15 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     story: story,
                     selected: story.id == c.activeStory.id,
                     zh: zh,
-                    onTap: () => c.selectStory(story.id),
-                    onDuplicate: () => c.duplicateStory(story.id),
-                    onDelete: () => c.deleteStory(story.id),
+                    onTap: () {
+                      _flushPendingEdits();
+                      c.selectStory(story.id);
+                    },
+                    onDuplicate: () {
+                      _flushPendingEdits();
+                      c.duplicateStory(story.id);
+                    },
+                    onDelete: () => _deleteStoryWithUndo(story),
                   ),
                 const SizedBox(height: 12),
                 Divider(height: 1, color: palette.hairline),
@@ -534,6 +894,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     template: tpl,
                     zh: zh,
                     onTap: () {
+                      _flushPendingEdits();
                       c.createStoryFromTemplate(tpl);
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -563,8 +924,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     StudioPalette palette,
   ) {
     final primary = Theme.of(context).colorScheme.primary;
+    final fg = Theme.of(context).colorScheme.onSurface;
     final mod = DesktopPlatform.primaryModifierLabel;
-    final charCount = doc.content.trim().length;
+    final cfg = c.storyConfig;
+    final metrics = StoryTextMetrics.analyze(doc.content);
 
     return Container(
       color: palette.canvasBg,
@@ -573,7 +936,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         children: [
           // Top editorial header
           Container(
-            padding: const EdgeInsets.fromLTRB(20, 10, 16, 10),
+            padding: const EdgeInsets.fromLTRB(18, 9, 12, 9),
             decoration: BoxDecoration(
               color: palette.panelBg,
               border: Border(bottom: BorderSide(color: palette.hairline)),
@@ -583,9 +946,14 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 Expanded(
                   child: TextField(
                     controller: _titleCtrl,
-                    onChanged: (_) => _commitStoryEdits(),
-                    style: Theme.of(context).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
+                    onChanged: (_) => _scheduleStoryCommit(_titleCtrl),
+                    style: StudioFonts.storyStyle(
+                      preset: cfg.fontPreset,
+                      size: 16,
+                      height: 1.3,
+                      weight: FontWeight.w700,
+                      color: fg,
+                    ),
                     decoration: InputDecoration(
                       isDense: true,
                       border: InputBorder.none,
@@ -598,39 +966,63 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
+                // Write / Split / Read Markdown mode switcher
+                SizedBox(
+                  width: 174,
+                  child: StudioSegment<StoryViewMode>(
+                    items: StoryViewMode.values
+                        .map((m) => (value: m, icon: null, label: m.label(zh)))
+                        .toList(),
+                    selected: cfg.viewMode,
+                    onChanged: (mode) {
+                      _flushPendingEdits();
+                      c.updateStoryConfig(cfg.copyWith(viewMode: mode));
+                    },
                   ),
-                  decoration: BoxDecoration(
-                    color: palette.elevatedBg,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: palette.hairline),
-                  ),
-                  child: Text(
-                    zh
-                        ? '$charCount 字 · 约 ${assembled.estimatedTokens} tokens · 触发 ${assembled.triggeredLorebook.length} 设定'
-                        : '$charCount chars · ~${assembled.estimatedTokens} tok · ${assembled.triggeredLorebook.length} lore',
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      fontFamily: 'JetBrainsMono',
-                      color: palette.mutedText,
+                ),
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: zh ? '字体、字号与行距排版设置' : 'Typography Settings',
+                  child: OutlinedButton(
+                    onPressed: () => _showTypographyDialog(context, c, zh),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(0, 28),
+                    ),
+                    child: Text(
+                      'Aa',
+                      style: StudioFonts.storyStyle(
+                        preset: cfg.fontPreset,
+                        size: 12.5,
+                        height: 1.1,
+                        weight: FontWeight.w700,
+                        color: fg,
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Tooltip(
-                  message: zh ? '查看发给 AI 的完整上下文' : 'Preview context',
+                  message: zh ? '复制全文 Markdown' : 'Copy Story',
                   child: IconButton(
-                    icon: const Icon(Icons.visibility_outlined, size: 18),
-                    onPressed: () =>
-                        _showContextPreviewDialog(context, assembled, zh),
+                    icon: const Icon(Icons.copy_all_outlined, size: 17),
+                    onPressed: _copyStoryText,
+                  ),
+                ),
+                Tooltip(
+                  message: zh ? '查看发给 AI 的完整上下文' : 'Preview Context',
+                  child: IconButton(
+                    icon: const Icon(Icons.visibility_outlined, size: 17),
+                    onPressed: () => _showContextPreviewDialog(context, zh),
                   ),
                 ),
                 Tooltip(
                   message: zh ? '导出为 Markdown / TXT' : 'Export Story',
                   child: IconButton(
-                    icon: const Icon(Icons.download_outlined, size: 18),
+                    icon: const Icon(Icons.download_outlined, size: 17),
                     onPressed: _exportStory,
                   ),
                 ),
@@ -641,7 +1033,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                       _showBeginnerGuide
                           ? Icons.lightbulb_rounded
                           : Icons.lightbulb_outline_rounded,
-                      size: 18,
+                      size: 17,
                       color: _showBeginnerGuide ? primary : null,
                     ),
                     onPressed: () => setState(
@@ -653,21 +1045,105 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             ),
           ),
 
+          // Compact Markdown formatting bar & live metrics strip
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 5),
+            decoration: BoxDecoration(
+              color: palette.sidebarBg,
+              border: Border(bottom: BorderSide(color: palette.hairline)),
+            ),
+            child: Row(
+              children: [
+                if (cfg.viewMode != StoryViewMode.preview) ...[
+                  _MdToolbarButton(
+                    label: 'H2',
+                    tooltip: zh ? '插入章节标题 (## 标题)' : 'Chapter Heading',
+                    onTap: () => _applyMarkdownFormat(
+                      prefix: '## ',
+                      lineStart: true,
+                      placeholder: zh ? '章节标题' : 'Chapter Title',
+                    ),
+                  ),
+                  _MdToolbarButton(
+                    label: 'B',
+                    bold: true,
+                    tooltip: zh ? '加粗 (**文本**)' : 'Bold',
+                    onTap: () => _applyMarkdownFormat(
+                      prefix: '**',
+                      suffix: '**',
+                      placeholder: zh ? '强调文本' : 'bold',
+                    ),
+                  ),
+                  _MdToolbarButton(
+                    label: 'I',
+                    italic: true,
+                    tooltip: zh ? '斜体 / 内心独白 (*文本*)' : 'Italic',
+                    onTap: () => _applyMarkdownFormat(
+                      prefix: '*',
+                      suffix: '*',
+                      placeholder: zh ? '心理描写' : 'italic',
+                    ),
+                  ),
+                  _MdToolbarButton(
+                    label: '❝',
+                    tooltip: zh ? '引用 / 行动 (> 文本)' : 'Blockquote',
+                    onTap: () => _applyMarkdownFormat(
+                      prefix: '> ',
+                      lineStart: true,
+                      placeholder: zh ? '引用或行动' : 'quote',
+                    ),
+                  ),
+                  _MdToolbarButton(
+                    label: '—',
+                    tooltip: zh ? '插入场景分隔线 (---)' : 'Scene Divider',
+                    onTap: () => _applyMarkdownFormat(
+                      prefix: '\n---\n\n',
+                      lineStart: true,
+                    ),
+                  ),
+                ] else
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.menu_book_rounded, size: 13.5, color: primary),
+                      const SizedBox(width: 6),
+                      Text(
+                        zh ? 'Markdown 沉浸阅读模式 · 划选段落可直接配图' : 'Markdown Reader · Select any paragraph to illustrate',
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: palette.mutedText),
+                      ),
+                    ],
+                  ),
+                const Spacer(),
+                Text(
+                  zh
+                      ? '${metrics.effectiveChars} 字 · ${metrics.paragraphs} 段 · 约 ${assembled.estimatedTokens} tok · 触发 ${assembled.triggeredLorebook.length} 设定'
+                      : '${metrics.effectiveChars} chars · ${metrics.paragraphs} paras · ~${assembled.estimatedTokens} tok · ${assembled.triggeredLorebook.length} lore',
+                  style: StudioFonts.monoStyle(
+                    size: 10.8,
+                    color: palette.mutedText,
+                    height: 1.2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           // Dismissible Beginner Guide Banner
           if (_showBeginnerGuide)
             Container(
-              margin: const EdgeInsets.fromLTRB(20, 12, 20, 0),
-              padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+              margin: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+              padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
               decoration: BoxDecoration(
                 color: palette.accentSoft,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(9),
                 border: Border.all(color: primary.withValues(alpha: 0.28)),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(Icons.auto_awesome_rounded, size: 17, color: primary),
-                  const SizedBox(width: 10),
+                  Icon(Icons.auto_awesome_rounded, size: 16, color: primary),
+                  const SizedBox(width: 9),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -679,15 +1155,11 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           style: Theme.of(context).textTheme.labelLarge
                               ?.copyWith(fontWeight: FontWeight.w600),
                         ),
-                        const SizedBox(height: 3),
+                        const SizedBox(height: 2),
                         Text(
                           zh
-                              ? '1. 它是「续写引擎」：在正文写几句开头（或点左侧一键开篇模板），直接点下方「续写故事」就会顺着文风往下写；\n'
-                                    '2. 想控制走向：在底部输入一句大白话剧情引导（不满意随时点「重写上段」或「撤回」）；\n'
-                                    '3. 防止吃设定：右侧可填「核心记忆」「作者注」与按关键词自动生效的「设定集」。没有 NovelAI 文本月卡也能在右侧切换「自定义 AI 接口」直接写！'
-                              : '1. NovelAI continues your prose directly — write an opening or pick a template on the left and press Continue;\n'
-                                    '2. Steer the plot anytime using the guidance bar below, or click Retry / Undo;\n'
-                                    '3. Use Memory, Author\'s Note, and keyword-triggered Lorebook on the right to keep characters consistent.',
+                              ? '1. 写几句开头（或点左侧一键模板）→ 点下方「续写故事」；2. 支持 Markdown（点右上「双栏 / 阅读」即时排版，点「Aa」切换黑体/宋体/字号）；3. 右侧可填核心记忆、作者注、设定集，也支持切换自定义 AI 流式续写。'
+                              : '1. Write an opening or pick a template and click Continue; 2. Full Markdown Write/Split/Read modes + Aa typography; 3. Use Memory, Author\'s Note, Lorebook, or switch to streaming Custom AI on the right.',
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(height: 1.45),
                         ),
@@ -695,11 +1167,11 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close_rounded, size: 16),
+                    icon: const Icon(Icons.close_rounded, size: 15),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(
-                      minWidth: 26,
-                      minHeight: 26,
+                      minWidth: 24,
+                      minHeight: 24,
                     ),
                     onPressed: () => setState(() => _showBeginnerGuide = false),
                   ),
@@ -710,8 +1182,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           // Error / Subscription hint banner
           if (c.storyError != null)
             Container(
-              margin: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              margin: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
               decoration: BoxDecoration(
                 color: const Color(0x22EF4444),
                 borderRadius: BorderRadius.circular(9),
@@ -757,59 +1229,17 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               ),
             ),
 
-          // Main Story Editor
+          // Main Story Canvas (Write / Split / Read)
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: palette.panelBg,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: palette.hairline),
-                ),
-                child: Scrollbar(
-                  controller: _editorScrollCtrl,
-                  child: SingleChildScrollView(
-                    controller: _editorScrollCtrl,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 26,
-                      vertical: 22,
-                    ),
-                    child: TextField(
-                      controller: _contentCtrl,
-                      onChanged: (_) => _commitStoryEdits(),
-                      maxLines: null,
-                      minLines: 18,
-                      readOnly: c.isGeneratingStory,
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        fontSize: 15.5,
-                        height: 1.82,
-                        letterSpacing: 0.2,
-                      ),
-                      decoration: InputDecoration(
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        contentPadding: EdgeInsets.zero,
-                        hintText: zh
-                            ? '在这里开始写你的故事开头（或者直接点击左侧「新手一键开篇模板」体验）…\n\n小提示：选中正文中的任意一段，再点下方「为本段配图」，可以直接把剧情转成生图提示词！'
-                            : 'Begin writing your story here, or pick a quick-start template on the left…',
-                        hintStyle: TextStyle(
-                          color: palette.mutedText,
-                          height: 1.7,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
+              child: _buildStoryCanvas(context, c, doc, cfg, zh, palette),
             ),
           ),
 
           // Bottom Action & Guidance Dock
           Container(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+            padding: const EdgeInsets.fromLTRB(18, 10, 18, 13),
             decoration: BoxDecoration(
               color: palette.panelBg,
               border: Border(top: BorderSide(color: palette.hairline)),
@@ -821,7 +1251,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   controller: _guidanceCtrl,
                   enabled: !c.isGeneratingStory,
                   onSubmitted: (_) => unawaited(_triggerContinue()),
-                  style: const TextStyle(fontSize: 13),
+                  style: StudioFonts.storyStyle(
+                    preset: StoryFontPreset.systemSans,
+                    size: 13,
+                    height: 1.45,
+                    color: fg,
+                  ),
                   decoration: InputDecoration(
                     isDense: true,
                     prefixIcon: Icon(
@@ -839,7 +1274,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                               : 'Optional plot guidance (leave blank to continue freely)...'),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 9),
                 Row(
                   children: [
                     OutlinedButton.icon(
@@ -853,7 +1288,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     OutlinedButton.icon(
                       onPressed: c.isGeneratingStory || !c.canUndoStory
                           ? null
-                          : () => unawaited(c.retryLastStoryContinuation()),
+                          : () {
+                              _flushPendingEdits();
+                              unawaited(c.retryLastStoryContinuation());
+                            },
                       icon: const Icon(Icons.refresh_rounded, size: 15),
                       label: Text(zh ? '重写上段' : 'Retry'),
                     ),
@@ -902,6 +1340,115 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  Widget _buildStoryCanvas(
+    BuildContext context,
+    AppController c,
+    StoryDocument doc,
+    StoryGenerationConfig cfg,
+    bool zh,
+    StudioPalette palette,
+  ) {
+    final fg = Theme.of(context).colorScheme.onSurface;
+    final proseStyle = StudioFonts.storyStyle(
+      preset: cfg.fontPreset,
+      size: cfg.editorFontSize,
+      height: cfg.editorLineHeight,
+      color: fg,
+    );
+    final strut = StudioFonts.storyStrut(
+      preset: cfg.fontPreset,
+      size: cfg.editorFontSize,
+      height: cfg.editorLineHeight,
+    );
+
+    Widget buildWritePane({required bool centered}) {
+      final editorField = TextField(
+        controller: _contentCtrl,
+        scrollController: _editorScrollCtrl,
+        onChanged: (_) => _scheduleStoryCommit(_contentCtrl),
+        expands: true,
+        maxLines: null,
+        minLines: null,
+        textAlignVertical: TextAlignVertical.top,
+        readOnly: c.isGeneratingStory,
+        style: proseStyle,
+        strutStyle: strut,
+        scrollPadding: const EdgeInsets.symmetric(vertical: 40),
+        decoration: InputDecoration(
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          filled: false,
+          contentPadding: EdgeInsets.symmetric(
+            horizontal: centered ? 28 : 20,
+            vertical: 22,
+          ),
+          hintText: zh
+              ? '在这里开始写你的故事（支持 Markdown：# 标题、**加粗**、*斜体*、> 引用、--- 分隔线）…\n\n小提示：点上方「双栏 / 阅读」可即时预览排版效果，选中段落点「为本段配图」可直接生成插图提示词！'
+              : 'Begin writing your story (Markdown supported: # Heading, **bold**, *italic*, > quote, --- divider)…',
+          hintStyle: proseStyle.copyWith(color: palette.mutedText),
+        ),
+      );
+
+      return Container(
+        decoration: BoxDecoration(
+          color: palette.panelBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: palette.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: centered
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: Scrollbar(
+                    controller: _editorScrollCtrl,
+                    child: editorField,
+                  ),
+                ),
+              )
+            : Scrollbar(controller: _editorScrollCtrl, child: editorField),
+      );
+    }
+
+    Widget buildMarkdownPane() {
+      return Container(
+        decoration: BoxDecoration(
+          color: palette.panelBg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: palette.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _contentCtrl,
+          builder: (ctx, val, _) => StoryMarkdownView(
+            content: val.text,
+            fontPreset: cfg.fontPreset,
+            fontSize: cfg.editorFontSize,
+            lineHeight: cfg.editorLineHeight,
+            adventureMode: doc.adventureMode,
+            zh: zh,
+            scrollController: _previewScrollCtrl,
+            isStreaming: c.isGeneratingStory,
+            onSelectionChanged: (text) => _selectedPreviewText = text,
+          ),
+        ),
+      );
+    }
+
+    return switch (cfg.viewMode) {
+      StoryViewMode.edit => buildWritePane(centered: true),
+      StoryViewMode.preview => buildMarkdownPane(),
+      StoryViewMode.split => Row(
+        children: [
+          Expanded(child: buildWritePane(centered: false)),
+          const SizedBox(width: 10),
+          Expanded(child: buildMarkdownPane()),
+        ],
+      ),
+    };
+  }
+
   Widget _buildInspectorColumn(
     BuildContext context,
     AppController c,
@@ -932,7 +1479,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 (value: 2, icon: null, label: zh ? '模型参数' : 'Model'),
               ],
               selected: _inspectorTab,
-              onChanged: (v) => setState(() => _inspectorTab = v),
+              onChanged: (v) {
+                _flushPendingEdits();
+                setState(() => _inspectorTab = v);
+              },
             ),
           ),
           Divider(height: 1, color: palette.hairline),
@@ -962,6 +1512,19 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     bool zh,
     StudioPalette palette,
   ) {
+    final fg = Theme.of(context).colorScheme.onSurface;
+    final fieldStyle = StudioFonts.storyStyle(
+      preset: StoryFontPreset.systemSans,
+      size: 13,
+      height: 1.55,
+      color: fg,
+    );
+    final fieldStrut = StudioFonts.storyStrut(
+      preset: StoryFontPreset.systemSans,
+      size: 13,
+      height: 1.55,
+    );
+
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
@@ -971,7 +1534,13 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               ? '开启后底部变为「行动输入」，AI 自动扮演主持人演绎结果'
               : 'Turns guidance bar into player actions (> Action)',
           value: doc.adventureMode,
-          onChanged: (v) => c.updateActiveStory(doc.copyWith(adventureMode: v)),
+          onChanged: (v) {
+            _flushPendingEdits();
+            c.updateActiveStory(
+              c.activeStory.copyWith(adventureMode: v),
+              immediatePersist: true,
+            );
+          },
         ),
         const SizedBox(height: 14),
         Text(
@@ -983,14 +1552,17 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         Text(
           zh ? '放在上下文最顶部，写故事背景、主角身份、当前主线目标——防止 AI 写着写着忘掉设定。' : 'Pinned at the top of context: world, protagonist, and current goal.',
           style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: palette.mutedText),
+              ?.copyWith(color: palette.mutedText, height: 1.4),
         ),
         const SizedBox(height: 8),
         TextField(
           controller: _memoryCtrl,
-          onChanged: (_) => _commitStoryEdits(),
-          maxLines: 5,
-          style: const TextStyle(fontSize: 12.5, height: 1.5),
+          onChanged: (_) => _scheduleStoryCommit(_memoryCtrl),
+          onTapOutside: (_) => _flushPendingEdits(),
+          minLines: 4,
+          maxLines: 8,
+          style: fieldStyle,
+          strutStyle: fieldStrut,
           decoration: InputDecoration(
             hintText: zh
                 ? '[ 题材: 奇幻轻小说; 主角: ...; 背景: ... ]'
@@ -1007,7 +1579,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         Text(
           zh ? '紧贴最新剧情插入，最适合控制当下的氛围、语气和节奏。点下方标签即可一键套用：' : 'Injected near the bottom of your story to strongly steer tone & pacing:',
           style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: palette.mutedText),
+              ?.copyWith(color: palette.mutedText, height: 1.4),
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -1018,7 +1590,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               ActionChip(
                 label: Text(
                   zh ? chip.zh : chip.en,
-                  style: const TextStyle(fontSize: 11.5),
+                  style: Theme.of(context).textTheme.labelSmall,
                 ),
                 onPressed: () {
                   _authorsNoteCtrl.text = chip.snippet;
@@ -1030,9 +1602,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         const SizedBox(height: 8),
         TextField(
           controller: _authorsNoteCtrl,
-          onChanged: (_) => _commitStoryEdits(),
-          maxLines: 4,
-          style: const TextStyle(fontSize: 12.5, height: 1.5),
+          onChanged: (_) => _scheduleStoryCommit(_authorsNoteCtrl),
+          onTapOutside: (_) => _flushPendingEdits(),
+          minLines: 3,
+          maxLines: 6,
+          style: fieldStyle,
+          strutStyle: fieldStrut,
           decoration: InputDecoration(
             hintText: zh
                 ? '[ 文风: 画面感强、对话自然生动、氛围温馨 ]'
@@ -1133,6 +1708,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                         ? (zh ? '常驻' : 'Always')
                                         : (zh ? '已触发' : 'Active'),
                                     style: const TextStyle(
+                                      fontFamily: StudioFonts.ui,
+                                      fontFamilyFallback:
+                                          StudioFonts.cjkFallback,
                                       fontSize: 10.5,
                                       color: Color(0xFF4ADE80),
                                       fontWeight: FontWeight.w600,
@@ -1178,7 +1756,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(height: 1.4),
+                                ?.copyWith(height: 1.45),
                           ),
                         ],
                       ),
@@ -1199,6 +1777,15 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     final cfg = c.storyConfig;
     final primary = Theme.of(context).colorScheme.primary;
     final activeProfile = c.activeAiProfile;
+    final sub = c.subscription;
+
+    bool isModelUnlocked(NaiTextModel model) {
+      if (sub == null || !sub.active) return false;
+      if (model.tierHint == 'Opus') {
+        return sub.tier == SubscriptionTier.opus;
+      }
+      return sub.tier != SubscriptionTier.paper;
+    }
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -1269,15 +1856,26 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                 vertical: 2,
                               ),
                               decoration: BoxDecoration(
-                                color: palette.panelBg,
+                                color: isModelUnlocked(model)
+                                    ? const Color(0x224ADE80)
+                                    : palette.panelBg,
                                 borderRadius: BorderRadius.circular(5),
-                                border: Border.all(color: palette.hairline),
+                                border: Border.all(
+                                  color: isModelUnlocked(model)
+                                      ? const Color(0x884ADE80)
+                                      : palette.hairline,
+                                ),
                               ),
                               child: Text(
-                                model.tierHint,
-                                style: const TextStyle(
-                                  fontSize: 10,
-                                  fontFamily: 'JetBrainsMono',
+                                isModelUnlocked(model)
+                                    ? (zh ? '✓ 可用' : '✓ Ready')
+                                    : model.tierHint,
+                                style: StudioFonts.monoStyle(
+                                  size: 10,
+                                  color: isModelUnlocked(model)
+                                      ? const Color(0xFF4ADE80)
+                                      : palette.mutedText,
+                                  height: 1.2,
                                 ),
                               ),
                             ),
@@ -1325,18 +1923,73 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     ],
                   )
                 : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        '${zh ? "当前启用：" : "Active: "}${activeProfile.name}',
-                        style: Theme.of(context).textTheme.labelLarge
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                      Row(
+                        children: [
+                          Text(
+                            zh ? '当前接口（支持流式输出）' : 'Active Provider (Streaming)',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(color: palette.mutedText),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () =>
+                                c.selectDestination(AppDestination.settings),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(zh ? '管理' : 'Manage'),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 3),
+                      const SizedBox(height: 6),
+                      if (c.aiProfiles.length > 1)
+                        DropdownButtonFormField<String>(
+                          initialValue: activeProfile.id,
+                          isExpanded: true,
+                          decoration: const InputDecoration(isDense: true),
+                          items: [
+                            for (final p in c.aiProfiles)
+                              DropdownMenuItem(
+                                value: p.id,
+                                child: Text(
+                                  '${p.name} · ${p.model}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (id) {
+                            if (id != null) c.selectAiProfile(id);
+                          },
+                        )
+                      else ...[
+                        Text(
+                          activeProfile.name,
+                          style: Theme.of(context).textTheme.labelLarge
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${activeProfile.model} · ${activeProfile.protocol.name.toUpperCase()}',
+                          style: StudioFonts.monoStyle(
+                            size: 11,
+                            color: palette.mutedText,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 6),
                       Text(
-                        '${activeProfile.model} · ${activeProfile.baseUrl}',
+                        zh
+                            ? '已自动过滤思考型模型（Gemini / DeepSeek R1 / Claude）的内心推理内容，仅向正文写入纯故事文本。'
+                            : 'Reasoning/thinking blocks are automatically stripped so only story prose enters your document.',
                         style: Theme.of(context).textTheme.labelSmall
-                            ?.copyWith(color: palette.mutedText),
+                            ?.copyWith(color: palette.mutedText, height: 1.35),
                       ),
                     ],
                   ),
@@ -1457,6 +2110,74 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   }
 }
 
+class _MdToolbarButton extends StatefulWidget {
+  const _MdToolbarButton({
+    required this.label,
+    required this.tooltip,
+    required this.onTap,
+    this.bold = false,
+    this.italic = false,
+  });
+
+  final String label;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool bold;
+  final bool italic;
+
+  @override
+  State<_MdToolbarButton> createState() => _MdToolbarButtonState();
+}
+
+class _MdToolbarButtonState extends State<_MdToolbarButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final fg = Theme.of(context).colorScheme.onSurface;
+    return Tooltip(
+      message: widget.tooltip,
+      child: Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: Container(
+              height: 24,
+              constraints: const BoxConstraints(minWidth: 26),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _hovered
+                    ? palette.hoverBg
+                    : palette.hoverBg.withValues(alpha: 0.0),
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                widget.label,
+                style: TextStyle(
+                  fontFamily: StudioFonts.ui,
+                  fontFamilyFallback: StudioFonts.cjkFallback,
+                  fontSize: 11.5,
+                  fontWeight: widget.bold ? FontWeight.w800 : FontWeight.w600,
+                  fontStyle: widget.italic
+                      ? FontStyle.italic
+                      : FontStyle.normal,
+                  color: _hovered ? fg : palette.mutedText,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _StoryShelfTile extends StatefulWidget {
   const _StoryShelfTile({
     required this.story,
@@ -1488,6 +2209,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
     final bg = widget.selected
         ? palette.accentSoft
         : (_hovered ? palette.hoverBg : palette.hoverBg.withValues(alpha: 0.0));
+    final count = StoryTextMetrics.analyze(widget.story.content).effectiveChars;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -1531,6 +2253,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
                               child: Text(
                                 'RPG',
                                 style: TextStyle(
+                                  fontFamily: StudioFonts.ui,
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w700,
                                   color: primary,
@@ -1555,7 +2278,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${widget.story.content.trim().length} ${widget.zh ? "字" : "chars"} · ${widget.story.lorebook.length} ${widget.zh ? "设定" : "lore"}',
+                        '$count ${widget.zh ? "字" : "chars"} · ${widget.story.lorebook.length} ${widget.zh ? "设定" : "lore"}',
                         style: Theme.of(context).textTheme.labelSmall
                             ?.copyWith(color: palette.mutedText, fontSize: 11),
                       ),
@@ -1688,8 +2411,11 @@ class _ParamSliderRow extends StatelessWidget {
             const Spacer(),
             Text(
               valueLabel,
-              style: Theme.of(context).textTheme.labelSmall
-                  ?.copyWith(fontFamily: 'JetBrainsMono'),
+              style: StudioFonts.monoStyle(
+                size: 11,
+                color: Theme.of(context).colorScheme.onSurface,
+                height: 1.2,
+              ),
             ),
           ],
         ),

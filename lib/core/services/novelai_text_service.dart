@@ -129,6 +129,70 @@ abstract final class StoryContextBuilder {
       trimmedPrefix: trimmed,
     );
   }
+
+  /// Builds a GLM-4.6 continuation prefill prompt for NovelAI's
+  /// `/oa/v1/completions` endpoint so the hybrid-thinking model starts ALREADY
+  /// inside the finished assistant prose turn after `</think>`, preventing
+  /// chain-of-thought outlines (`--- 用户希望我续写...`) from leaking into prose.
+  static String formatGlm46ContinuationPrompt(
+    StoryDocument doc,
+    AssembledStoryContext assembled, {
+    String guidance = '',
+  }) {
+    final sys = StringBuffer()
+      ..writeln('你是一位专业小说续写作家。请严格遵循以下设定与文风要求，直接续写故事正文：')
+      ..writeln('- 只输出小说正文，严禁输出任何构思、大纲、分析、方案列表、分隔线点评或“用户希望我续写…”等元评论。')
+      ..writeln('- 紧接正文末尾自然流畅地往下写，不要重复最后一句，保持原有人称、语言与文风。');
+    if (doc.adventureMode) {
+      sys.writeln('- 当前为第二人称互动文字冒险 (RPG) 模式，请作为主持人自然演绎玩家「> 行动」的结果并留出下一步悬念。');
+    }
+    if (doc.memory.trim().isNotEmpty) {
+      sys
+        ..writeln()
+        ..writeln('【核心记忆】')
+        ..writeln(doc.memory.trim());
+    }
+    if (assembled.triggeredLorebook.isNotEmpty) {
+      sys
+        ..writeln()
+        ..writeln('【触发的设定集】');
+      for (final entry in assembled.triggeredLorebook) {
+        sys.writeln('- ${entry.name}：${entry.content.trim()}');
+      }
+    }
+    if (doc.authorsNote.trim().isNotEmpty) {
+      sys
+        ..writeln()
+        ..writeln('【当前文风与作者注】')
+        ..writeln(doc.authorsNote.trim());
+    }
+    if (!doc.adventureMode && guidance.trim().isNotEmpty) {
+      sys
+        ..writeln()
+        ..writeln('【本次剧情引导】')
+        ..writeln(guidance.trim());
+    }
+
+    // Trim story body safely to stay well within GLM-4.6 context window.
+    var body = doc.content;
+    final budget = (NaiTextModel.glm46.maxContextChars - sys.length - 400)
+        .clamp(1200, NaiTextModel.glm46.maxContextChars);
+    if (body.length > budget) {
+      body = body.substring(body.length - budget);
+      final nl = body.indexOf('\n');
+      if (nl > 0 && nl < body.length ~/ 3) {
+        body = body.substring(nl + 1);
+      }
+    }
+
+    return '<|system|>\n'
+        '${sys.toString().trim()}\n'
+        '<|user|>\n'
+        '请紧接下文直接续写下一段小说正文，不要思考分析，直接输出小说正文。\n'
+        '<|assistant|>\n'
+        '<think></think>\n'
+        '$body';
+  }
 }
 
 class NovelAiTextService {
@@ -179,6 +243,7 @@ class NovelAiTextService {
       'temperature': double.parse(config.temperature.toStringAsFixed(2)),
       'top_p': double.parse(config.topP.toStringAsFixed(2)),
       'stream': stream,
+      'stop': const ['<|user|>', '<|endoftext|>', '<|observation|>', '<think>'],
     };
   }
 
@@ -250,16 +315,16 @@ class NovelAiTextService {
     }
   }
 
-  /// Continues a story using any user-configured AI provider (OpenAI / DeepSeek /
-  /// Gemini / Claude) so users without a NovelAI text tier can still enjoy the
-  /// full Memory + Lorebook + Author's Note Storyteller workspace seamlessly.
-  Future<String> generateWithCustomAi({
+  /// Streams continuation text from any user-configured AI provider (OpenAI /
+  /// DeepSeek / Gemini / Claude), automatically falling back to standard JSON
+  /// parsing if the upstream endpoint returns a non-SSE response.
+  Stream<String> generateWithCustomAiStream({
     required AiProfile profile,
     required StoryDocument doc,
     required AssembledStoryContext context,
     required StoryGenerationConfig config,
     String guidance = '',
-  }) async {
+  }) async* {
     final key = profile.apiKey.trim();
     final model = profile.model.trim();
     if (model.isEmpty) {
@@ -269,12 +334,15 @@ class NovelAiTextService {
     final systemPrompt =
         'You are a creative fiction co-writer inside a NovelAI-style storyteller. '
         'Continue the story directly from where the user left off in the SAME language, tense, and prose style. '
-        'Output ONLY the continuation prose (around ${config.maxLength} tokens). '
-        'Do NOT repeat the previous text, do NOT add explanations, markdown headings, or meta commentary.'
+        'Output ONLY the direct story continuation prose (around ${config.maxLength} tokens). '
+        'NEVER output outlines, analysis, planning notes, bullet lists of plot options, meta commentary, or "用户希望我续写..." explanations. '
+        'NEVER repeat the last sentence of the existing story — start seamlessly with the very next words. '
+        'You may use clean paragraph breaks and light Markdown (*thoughts*, **emphasis**, --- scene breaks) only when natural to the narrative.'
         '${doc.adventureMode ? ' Because this is a second-person text adventure, respond as the narrator describing the outcome of the player action and leave room for the next move.' : ''}';
 
     final userPrompt = StringBuffer()
-      ..writeln('以下是当前故事的完整上下文（含记忆设定、触发的设定集词条与作者注），请紧接着最后一句自然续写：')
+      ..writeln('以下是当前故事的完整上下文（含记忆设定、触发的设定集词条与作者注）。')
+      ..writeln('请直接输出紧接最后一句的小说正文续写，不要重复最后一句，不要输出任何构思、大纲、解释或分析：')
       ..writeln()
       ..write(context.promptText);
     if (guidance.trim().isNotEmpty) {
@@ -289,126 +357,241 @@ class NovelAiTextService {
         final uri = Uri.parse(
           base.endsWith('/chat/completions') ? base : '$base/chat/completions',
         );
-        final headers = <String, String>{
-          'Content-Type': 'application/json',
-          if (key.isNotEmpty) 'Authorization': 'Bearer $key',
-        };
+        final req = http.Request('POST', uri)
+          ..headers.addAll({
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream, application/json',
+            if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+          })
+          ..body = jsonEncode({
+            'model': model,
+            'stream': true,
+            'temperature': config.temperature.clamp(0.0, 2.0),
+            'max_tokens': (config.maxLength * 6).clamp(1024, 4096),
+            'messages': [
+              {'role': 'system', 'content': systemPrompt},
+              {'role': 'user', 'content': userPrompt.toString()},
+            ],
+          });
         final resp = await _client
-            .post(
-              uri,
-              headers: headers,
-              body: jsonEncode({
-                'model': model,
-                'temperature': config.temperature.clamp(0.0, 2.0),
-                'max_tokens': (config.maxLength * 2).clamp(120, 1200),
-                'messages': [
-                  {'role': 'system', 'content': systemPrompt},
-                  {'role': 'user', 'content': userPrompt.toString()},
-                ],
-              }),
-            )
+            .send(req)
             .timeout(const Duration(seconds: 60));
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          final body = await resp.stream.bytesToString();
           throw NovelAiTextException(
-            '自定义 AI 续写失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            '自定义 AI 续写失败 (HTTP ${resp.statusCode}): ${_extractError(body)}',
             statusCode: resp.statusCode,
           );
         }
-        final decoded =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        final choices = (decoded['choices'] as List<dynamic>?) ?? const [];
-        if (choices.isEmpty) {
-          throw const NovelAiTextException('自定义 AI 未返回续写内容');
+        final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
+        if (contentType.contains('application/json') &&
+            !contentType.contains('text/event-stream')) {
+          final raw = await resp.stream.bytesToString();
+          final text = extractJsonText(raw);
+          if (text.isNotEmpty) yield text;
+          return;
         }
-        final msg = (choices.first as Map)['message'] as Map?;
-        return (msg?['content'] ?? '').toString();
+        final lines = resp.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          final data = trimmed.substring(5).trim();
+          if (data.isEmpty || data == '[DONE]') continue;
+          final chunk = extractSseChunk(data);
+          if (chunk.isNotEmpty) yield chunk;
+        }
 
       case AiProtocol.gemini:
         final root = base.isEmpty
             ? 'https://generativelanguage.googleapis.com/v1beta'
             : base;
-        final uri = Uri.parse('$root/models/$model:generateContent?key=$key');
-        final resp = await _client
-            .post(
-              uri,
-              headers: const {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'system_instruction': {
-                  'parts': [
-                    {'text': systemPrompt},
-                  ],
-                },
-                'contents': [
-                  {
-                    'role': 'user',
-                    'parts': [
-                      {'text': userPrompt.toString()},
-                    ],
-                  },
+        final uri = Uri.parse(
+          '$root/models/$model:streamGenerateContent?alt=sse&key=$key',
+        );
+        final req = http.Request('POST', uri)
+          ..headers.addAll(const {
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream, application/json',
+          })
+          ..body = jsonEncode({
+            'system_instruction': {
+              'parts': [
+                {'text': systemPrompt},
+              ],
+            },
+            'contents': [
+              {
+                'role': 'user',
+                'parts': [
+                  {'text': userPrompt.toString()},
                 ],
-                'generationConfig': {
-                  'temperature': config.temperature.clamp(0.0, 2.0),
-                  'maxOutputTokens': (config.maxLength * 2).clamp(120, 1200),
-                },
-              }),
-            )
+              },
+            ],
+            'generationConfig': {
+              'temperature': config.temperature.clamp(0.0, 2.0),
+              // Gemini thinking models count thought tokens inside maxOutputTokens;
+              // keep headroom so thinking never starves the actual story output.
+              'maxOutputTokens': (config.maxLength * 8).clamp(2048, 8192),
+            },
+          });
+        final resp = await _client
+            .send(req)
             .timeout(const Duration(seconds: 60));
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          final body = await resp.stream.bytesToString();
           throw NovelAiTextException(
-            'Gemini 续写失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            'Gemini 续写失败 (HTTP ${resp.statusCode}): ${_extractError(body)}',
             statusCode: resp.statusCode,
           );
         }
-        final decoded =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        final candidates =
-            (decoded['candidates'] as List<dynamic>?) ?? const [];
-        final parts =
-            ((candidates.firstOrNull as Map?)?['content'] as Map?)?['parts']
-                as List<dynamic>? ??
-            const [];
-        return parts
-            .whereType<Map>()
-            .map((p) => (p['text'] ?? '').toString())
-            .join();
+        final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
+        if (contentType.contains('application/json') &&
+            !contentType.contains('text/event-stream')) {
+          final raw = await resp.stream.bytesToString();
+          final text = extractGeminiChunk(raw);
+          if (text.isNotEmpty) yield text;
+          return;
+        }
+        final lines = resp.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          final data = trimmed.substring(5).trim();
+          if (data.isEmpty || data == '[DONE]') continue;
+          final chunk = extractGeminiChunk(data);
+          if (chunk.isNotEmpty) yield chunk;
+        }
 
       case AiProtocol.claude:
         final root = base.isEmpty ? 'https://api.anthropic.com/v1' : base;
         final uri = Uri.parse(
           root.endsWith('/messages') ? root : '$root/messages',
         );
+        final req = http.Request('POST', uri)
+          ..headers.addAll({
+            'Content-Type': 'application/json',
+            'Accept': 'text/event-stream, application/json',
+            'x-api-key': key,
+            'anthropic-version': '2023-06-01',
+          })
+          ..body = jsonEncode({
+            'model': model,
+            'stream': true,
+            'max_tokens': (config.maxLength * 6).clamp(1024, 4096),
+            'temperature': config.temperature.clamp(0.0, 1.0),
+            'system': systemPrompt,
+            'messages': [
+              {'role': 'user', 'content': userPrompt.toString()},
+            ],
+          });
         final resp = await _client
-            .post(
-              uri,
-              headers: {
-                'Content-Type': 'application/json',
-                'x-api-key': key,
-                'anthropic-version': '2023-06-01',
-              },
-              body: jsonEncode({
-                'model': model,
-                'max_tokens': (config.maxLength * 2).clamp(120, 1200),
-                'temperature': config.temperature.clamp(0.0, 1.0),
-                'system': systemPrompt,
-                'messages': [
-                  {'role': 'user', 'content': userPrompt.toString()},
-                ],
-              }),
-            )
+            .send(req)
             .timeout(const Duration(seconds: 60));
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          final body = await resp.stream.bytesToString();
           throw NovelAiTextException(
-            'Claude 续写失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            'Claude 续写失败 (HTTP ${resp.statusCode}): ${_extractError(body)}',
             statusCode: resp.statusCode,
           );
         }
-        final decoded =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        final content = (decoded['content'] as List<dynamic>?) ?? const [];
+        final contentType = (resp.headers['content-type'] ?? '').toLowerCase();
+        if (contentType.contains('application/json') &&
+            !contentType.contains('text/event-stream')) {
+          final raw = await resp.stream.bytesToString();
+          final text = extractClaudeChunk(raw);
+          if (text.isNotEmpty) yield text;
+          return;
+        }
+        final lines = resp.stream
+            .transform(utf8.decoder)
+            .transform(const LineSplitter());
+        await for (final line in lines) {
+          final trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          final data = trimmed.substring(5).trim();
+          if (data.isEmpty || data == '[DONE]') continue;
+          final chunk = extractClaudeChunk(data);
+          if (chunk.isNotEmpty) yield chunk;
+        }
+    }
+  }
+
+  /// Convenience non-streaming wrapper over [generateWithCustomAiStream].
+  Future<String> generateWithCustomAi({
+    required AiProfile profile,
+    required StoryDocument doc,
+    required AssembledStoryContext context,
+    required StoryGenerationConfig config,
+    String guidance = '',
+  }) async {
+    final buf = StringBuffer();
+    await for (final chunk in generateWithCustomAiStream(
+      profile: profile,
+      doc: doc,
+      context: context,
+      config: config,
+      guidance: guidance,
+    )) {
+      buf.write(chunk);
+    }
+    return buf.toString();
+  }
+
+  static String extractGeminiChunk(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      final Map? map = decoded is Map
+          ? decoded
+          : (decoded is List && decoded.isNotEmpty && decoded.first is Map
+                ? decoded.first as Map
+                : null);
+      if (map == null) return '';
+      final candidates = (map['candidates'] as List<dynamic>?) ?? const [];
+      final parts =
+          ((candidates.firstOrNull as Map?)?['content'] as Map?)?['parts']
+              as List<dynamic>? ??
+          const [];
+      return parts
+          .whereType<Map>()
+          // Crucial: Gemini 2.5 / 3 thinking models emit chain-of-thought in
+          // parts marked `thought: true`. Never leak those into story prose!
+          .where((p) => p['thought'] != true)
+          .map((p) => (p['text'] ?? '').toString())
+          .join();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static String extractClaudeChunk(String rawJson) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map) return '';
+      final delta = decoded['delta'];
+      if (delta is Map) {
+        final deltaType = delta['type']?.toString();
+        if (deltaType != null && deltaType != 'text_delta') {
+          return '';
+        }
+        if (delta['text'] is String) {
+          return delta['text'] as String;
+        }
+      }
+      final content = decoded['content'];
+      if (content is List) {
         return content
             .whereType<Map>()
+            .where((b) => b['type'] == null || b['type'] == 'text')
             .map((b) => (b['text'] ?? '').toString())
             .join();
+      }
+      return '';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -494,5 +677,201 @@ class NovelAiTextService {
     } catch (_) {}
     final trimmed = body.trim();
     return trimmed.length > 200 ? '${trimmed.substring(0, 200)}...' : trimmed;
+  }
+}
+
+/// Stateful streaming filter that removes leaked AI reasoning tags
+/// (`<think>...</think>`, `<thought>...</thought>`, `<reasoning>...</reasoning>`)
+/// even when split across SSE chunks, and trims accidental echo of the previous
+/// sentence at the start of a continuation.
+class StoryStreamSanitizer {
+  StoryStreamSanitizer({String existingStory = ''})
+    : _tailLine = _extractTailLine(existingStory);
+
+  static final RegExp _openTagRe = RegExp(
+    r'<(think|thought|reasoning|analysis)\b[^>]*>',
+    caseSensitive: false,
+  );
+  static final RegExp _strayControlRe = RegExp(
+    r'</?(?:think|thought|reasoning|analysis)>|<\|(?:assistant|user|system|endoftext|observation)\|>',
+    caseSensitive: false,
+  );
+  static final RegExp _metaAnalysisRe = RegExp(
+    r'(?:^|\n)\s*(?:---+\s*\n+)?\s*(?:用户希望我续写|用户要求我续写|\*\*需要延续的关键元素|\*\*构思续写内容|\*\*分析当前剧情|The user wants me to continue|Key elements to continue)',
+    caseSensitive: false,
+  );
+  static const List<String> _openTagPrefixes = [
+    '<think',
+    '<thought',
+    '<reasoning',
+    '<analysis',
+  ];
+
+  final String _tailLine;
+  String _pending = '';
+  String? _activeCloseTag;
+  bool _dedupDone = false;
+  String _dedupBuffer = '';
+  bool _sawThinking = false;
+  bool _suppressTrailingMeta = false;
+  String _emittedTailWindow = '';
+
+  bool get isCurrentlyThinking => _activeCloseTag != null;
+  bool get sawThinking => _sawThinking;
+
+  static String _extractTailLine(String story) {
+    final trimmed = story.trimRight();
+    if (trimmed.isEmpty) return '';
+    final lines = trimmed.split('\n');
+    for (var i = lines.length - 1; i >= 0; i--) {
+      final line = lines[i].trim();
+      if (line.isNotEmpty) {
+        return line.length >= 6 && line.length <= 160 ? line : '';
+      }
+    }
+    return '';
+  }
+
+  String addChunk(String chunk) {
+    if (chunk.isEmpty || _suppressTrailingMeta) return '';
+    _pending += chunk;
+    final clean = _drainPending(finalFlush: false);
+    final deduped = _applyLeadingDedup(clean, finalFlush: false);
+    return _guardMetaAnalysis(deduped);
+  }
+
+  String finish() {
+    if (_suppressTrailingMeta) return '';
+    final clean = _drainPending(finalFlush: true);
+    final deduped = _applyLeadingDedup(clean, finalFlush: true);
+    return _guardMetaAnalysis(deduped);
+  }
+
+  String _guardMetaAnalysis(String text) {
+    if (text.isEmpty || _suppressTrailingMeta) return '';
+    final cleaned = text.replaceAll(_strayControlRe, '');
+    if (cleaned.isEmpty) return '';
+    final combined = '$_emittedTailWindow$cleaned';
+    final match = _metaAnalysisRe.firstMatch(combined);
+    if (match != null) {
+      _sawThinking = true;
+      _suppressTrailingMeta = true;
+      final cutInCleaned = match.start - _emittedTailWindow.length;
+      if (cutInCleaned <= 0) return '';
+      return cleaned.substring(0, cutInCleaned).trimRight();
+    }
+    _emittedTailWindow = combined.length > 64
+        ? combined.substring(combined.length - 64)
+        : combined;
+    return cleaned;
+  }
+
+  String _drainPending({required bool finalFlush}) {
+    final out = StringBuffer();
+
+    while (_pending.isNotEmpty) {
+      if (_activeCloseTag != null) {
+        final closeTag = _activeCloseTag!;
+        final lower = _pending.toLowerCase();
+        final idx = lower.indexOf(closeTag);
+        if (idx >= 0) {
+          _pending = _pending.substring(idx + closeTag.length);
+          // Trim stray blank lines immediately following </think>
+          _pending = _pending.replaceFirst(RegExp(r'^[ \t]*\r?\n+'), '');
+          _activeCloseTag = null;
+          continue;
+        }
+        if (finalFlush) {
+          _pending = '';
+          break;
+        }
+        // Keep only a short tail in case the closing tag spans chunks.
+        final keep = closeTag.length - 1;
+        if (_pending.length > keep) {
+          _pending = _pending.substring(_pending.length - keep);
+        }
+        break;
+      }
+
+      final match = _openTagRe.firstMatch(_pending);
+      if (match != null) {
+        if (match.start > 0) {
+          out.write(_pending.substring(0, match.start));
+        }
+        final tagName = match.group(1)!.toLowerCase();
+        _activeCloseTag = '</$tagName>';
+        _sawThinking = true;
+        _pending = _pending.substring(match.end);
+        continue;
+      }
+
+      if (!finalFlush) {
+        final partialIdx = _findPartialOpenTagStart(_pending);
+        if (partialIdx >= 0) {
+          if (partialIdx > 0) {
+            out.write(_pending.substring(0, partialIdx));
+            _pending = _pending.substring(partialIdx);
+          }
+          break;
+        }
+      }
+
+      out.write(_pending);
+      _pending = '';
+    }
+
+    return out.toString();
+  }
+
+  int _findPartialOpenTagStart(String text) {
+    final lt = text.lastIndexOf('<');
+    if (lt < 0) return -1;
+    final tail = text.substring(lt).toLowerCase();
+    if (tail.contains('>')) return -1;
+    for (final prefix in _openTagPrefixes) {
+      if (prefix.startsWith(tail) || tail.startsWith(prefix)) {
+        return lt;
+      }
+    }
+    return -1;
+  }
+
+  String _applyLeadingDedup(String chunk, {required bool finalFlush}) {
+    if (_dedupDone) return chunk;
+    if (_tailLine.isEmpty) {
+      _dedupDone = true;
+      return chunk;
+    }
+
+    _dedupBuffer += chunk;
+    final trimmedLeft = _dedupBuffer.trimLeft();
+    if (trimmedLeft.isEmpty) {
+      if (finalFlush) {
+        _dedupDone = true;
+        final res = _dedupBuffer;
+        _dedupBuffer = '';
+        return res;
+      }
+      return '';
+    }
+
+    if (trimmedLeft.startsWith(_tailLine)) {
+      _dedupDone = true;
+      final rest = trimmedLeft
+          .substring(_tailLine.length)
+          .replaceFirst(RegExp(r'^[ \t]*\r?\n+'), '');
+      _dedupBuffer = '';
+      return rest.isEmpty ? '' : '\n$rest';
+    }
+
+    if (!finalFlush && _tailLine.startsWith(trimmedLeft)) {
+      // Wait for more characters to see if the model is echoing _tailLine.
+      return '';
+    }
+
+    _dedupDone = true;
+    final res = _dedupBuffer;
+    _dedupBuffer = '';
+    return res;
   }
 }

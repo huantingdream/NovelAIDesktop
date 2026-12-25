@@ -538,8 +538,8 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
               final forecastCard = SectionCard(
                 title: zh ? '可生成张数预测' : 'Remaining Capacity Forecast',
                 subtitle: zh
-                    ? 'Opus 下 ≤1024² 且 ≤28 步单张免费，高分辨率/多张按当前 Anlas 余额估算'
-                    : 'Opus free ≤1024² @ ≤28 steps; paid capacity by cost tier',
+                    ? 'Opus 下 V4.5/V4/V3 标准图（≤1024² · ≤28 步单张）无限免费，V5 享自动恢复免费额度（用尽后扣 Anlas）；超限/多张按余额估算'
+                    : 'Opus: V4.5 & older unlimited free, V5 uses recharging free quota (≤1024² @ ≤28 steps)',
                 trailing: SizedBox(
                   width: 112,
                   child: TextField(
@@ -694,17 +694,25 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                           ),
                           const SizedBox(width: 8),
                           SizedBox(
-                            width: 72,
+                            width: 86,
                             child: Text(
                               (e.cost ?? 0) == 0
-                                  ? (zh ? 'Opus 免费' : 'Free')
+                                  ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
+                                                .opusFreePolicy ==
+                                            OpusFreePolicy.rechargingQuota
+                                        ? (zh ? 'V5 免费额度' : 'V5 Quota')
+                                        : (zh ? 'Opus 无限免费' : 'Opus Free'))
                                   : '-${e.cost} Anlas',
                               textAlign: TextAlign.right,
                               style: StudioFonts.monoStyle(
                                 size: 11,
                                 weight: FontWeight.w600,
                                 color: (e.cost ?? 0) == 0
-                                    ? const Color(0xFF56C9A8)
+                                    ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
+                                                  .opusFreePolicy ==
+                                              OpusFreePolicy.rechargingQuota
+                                          ? const Color(0xFFF59E0B)
+                                          : const Color(0xFF56C9A8))
                                     : colorScheme.primary,
                               ),
                             ),

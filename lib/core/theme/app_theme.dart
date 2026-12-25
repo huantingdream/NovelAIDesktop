@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/story_models.dart';
+
 enum AppThemePreset {
   obsidian(
     zhLabel: 'Obsidian 曜黑',
@@ -75,9 +77,22 @@ abstract final class StudioFonts {
   static const List<String> cjkFallback = [
     'PingFang SC',
     'Hiragino Sans GB',
+    'Heiti SC',
     'Microsoft YaHei UI',
+    'Microsoft YaHei',
     'Noto Sans CJK SC',
+    'Noto Sans SC',
     'sans-serif',
+  ];
+
+  static const List<String> cjkSerifFallback = [
+    'Songti SC',
+    'STSong',
+    'SimSun',
+    'Noto Serif CJK SC',
+    'Noto Serif SC',
+    'Georgia',
+    'serif',
   ];
 
   static TextStyle monoStyle({
@@ -94,6 +109,81 @@ abstract final class StudioFonts {
       color: color,
       height: height,
       fontFeatures: const [FontFeature.tabularFigures()],
+    );
+  }
+
+  /// CJK-friendly reading/editing prose style that avoids Inter/CJK baseline
+  /// and punctuation clashes in long-form Chinese & bilingual writing.
+  static TextStyle storyStyle({
+    required StoryFontPreset preset,
+    double size = 16.0,
+    double height = 1.85,
+    FontWeight weight = FontWeight.w400,
+    FontStyle fontStyle = FontStyle.normal,
+    Color? color,
+    double? letterSpacing,
+  }) {
+    return switch (preset) {
+      StoryFontPreset.systemSans => TextStyle(
+        fontFamily: 'PingFang SC',
+        fontFamilyFallback: const [
+          'Hiragino Sans GB',
+          'Microsoft YaHei UI',
+          'Microsoft YaHei',
+          'Noto Sans CJK SC',
+          'Noto Sans SC',
+          ui,
+          'sans-serif',
+        ],
+        fontSize: size,
+        height: height,
+        fontWeight: weight,
+        fontStyle: fontStyle,
+        color: color,
+        letterSpacing: letterSpacing ?? 0.15,
+      ),
+      StoryFontPreset.bookSerif => TextStyle(
+        fontFamily: 'Songti SC',
+        fontFamilyFallback: const [
+          'STSong',
+          'SimSun',
+          'Noto Serif CJK SC',
+          'Noto Serif SC',
+          'Georgia',
+          ...cjkFallback,
+        ],
+        fontSize: size,
+        height: height,
+        fontWeight: weight,
+        fontStyle: fontStyle,
+        color: color,
+        letterSpacing: letterSpacing ?? 0.2,
+      ),
+      StoryFontPreset.modernInter => TextStyle(
+        fontFamily: ui,
+        fontFamilyFallback: cjkFallback,
+        fontSize: size,
+        height: height,
+        fontWeight: weight,
+        fontStyle: fontStyle,
+        color: color,
+        letterSpacing: letterSpacing ?? 0.1,
+      ),
+    };
+  }
+
+  static StrutStyle storyStrut({
+    required StoryFontPreset preset,
+    double size = 16.0,
+    double height = 1.85,
+  }) {
+    final s = storyStyle(preset: preset, size: size, height: height);
+    return StrutStyle(
+      fontFamily: s.fontFamily,
+      fontFamilyFallback: s.fontFamilyFallback,
+      fontSize: size,
+      height: height,
+      leadingDistribution: TextLeadingDistribution.even,
     );
   }
 }

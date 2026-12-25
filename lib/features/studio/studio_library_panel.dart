@@ -132,6 +132,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   bool _compactView = false;
   bool _composerMode = false;
   bool _replaceMode = false;
+  bool _reorderMode = false;
 
   static const String _ungroupedSentinel = '__ungrouped__';
 
@@ -644,44 +645,153 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         ],
                       ),
                       const SizedBox(height: 14),
-                      Text(
-                        zh
-                            ? '现有分类 (${cats.length})'
-                            : 'Categories (${cats.length})',
-                        style: Theme.of(ctx).textTheme.labelLarge,
+                      Row(
+                        children: [
+                          Text(
+                            zh
+                                ? '现有分类 (${cats.length})'
+                                : 'Categories (${cats.length})',
+                            style: Theme.of(ctx).textTheme.labelLarge,
+                          ),
+                          const Spacer(),
+                          Text(
+                            zh ? '拖拽手柄或点 ↑↓ 自定义排序' : 'Drag or tap ↑↓ to sort',
+                            style: Theme.of(ctx).textTheme.labelSmall?.copyWith(
+                              color: StudioPalette.of(ctx).mutedText,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: cats.map((cat) {
-                          final meta = _snippetTargetStyle(cat.target, zh);
-                          return InputChip(
-                            avatar: Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: meta.color,
-                                shape: BoxShape.circle,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 240),
+                        child: ReorderableListView.builder(
+                          shrinkWrap: true,
+                          buildDefaultDragHandles: false,
+                          itemCount: cats.length,
+                          onReorderItem: (oldIndex, newIndex) {
+                            c.reorderCategories(oldIndex, newIndex);
+                            setS(() {});
+                          },
+                          itemBuilder: (_, idx) {
+                            final cat = cats[idx];
+                            final meta = _snippetTargetStyle(cat.target, zh);
+                            final pal = StudioPalette.of(ctx);
+                            return Container(
+                              key: ValueKey('cat-sort-${cat.name}'),
+                              margin: const EdgeInsets.only(bottom: 5),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
                               ),
-                            ),
-                            label: Text(
-                              cat.subgroups.isEmpty
-                                  ? cat.name
-                                  : '${cat.name} (${cat.subgroups.length})',
-                            ),
-                            onDeleted: () {
-                              c.deleteCategory(cat.name);
-                              if (_selectedCat == cat.name) {
-                                setState(() {
-                                  _selectedCat = '';
-                                  _selectedSubgroup = '';
-                                });
-                              }
-                              setS(() {});
-                            },
-                          );
-                        }).toList(),
+                              decoration: BoxDecoration(
+                                color: pal.elevatedBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: pal.hairline),
+                              ),
+                              child: Row(
+                                children: [
+                                  ReorderableDragStartListener(
+                                    index: idx,
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.grab,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(
+                                          right: 6,
+                                        ),
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 16,
+                                          color: pal.mutedText,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(
+                                      color: meta.color,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      cat.subgroups.isEmpty
+                                          ? cat.name
+                                          : '${cat.name} (${cat.subgroups.length})',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.arrow_upward_rounded,
+                                      size: 14,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 24,
+                                      minHeight: 24,
+                                    ),
+                                    tooltip: zh ? '上移' : 'Move Up',
+                                    onPressed: idx == 0
+                                        ? null
+                                        : () {
+                                            c.reorderCategories(idx, idx - 1);
+                                            setS(() {});
+                                          },
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.arrow_downward_rounded,
+                                      size: 14,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 24,
+                                      minHeight: 24,
+                                    ),
+                                    tooltip: zh ? '下移' : 'Move Down',
+                                    onPressed: idx == cats.length - 1
+                                        ? null
+                                        : () {
+                                            c.reorderCategories(idx, idx + 1);
+                                            setS(() {});
+                                          },
+                                  ),
+                                  IconButton(
+                                    icon: Icon(
+                                      Icons.close_rounded,
+                                      size: 14,
+                                      color: pal.mutedText,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 24,
+                                      minHeight: 24,
+                                    ),
+                                    tooltip: zh ? '删除分类' : 'Delete',
+                                    onPressed: () {
+                                      c.deleteCategory(cat.name);
+                                      if (_selectedCat == cat.name) {
+                                        setState(() {
+                                          _selectedCat = '';
+                                          _selectedSubgroup = '';
+                                        });
+                                      }
+                                      setS(() {});
+                                    },
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ],
                   ],
@@ -725,36 +835,32 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             cats,
           );
 
-    final visibleRoots =
-        tree.roots.where((root) {
-          if (_selectedCat.isNotEmpty && root.category != _selectedCat) {
-            return false;
-          }
-          if (_selectedCat.isNotEmpty && _selectedSubgroup.isNotEmpty) {
-            if (_selectedSubgroup == _ungroupedSentinel) {
-              if ((root.subgroup ?? '').isNotEmpty) return false;
-            } else if (root.subgroup != _selectedSubgroup) {
-              return false;
-            }
-          }
-          if (q.isEmpty) return true;
-          if (root.name.toLowerCase().contains(q) ||
-              root.content.toLowerCase().contains(q) ||
-              root.category.toLowerCase().contains(q) ||
-              (root.subgroup?.toLowerCase().contains(q) ?? false)) {
-            return true;
-          }
-          final children = tree.childrenByParent[root.id] ?? const [];
-          return children.any(
-            (ch) =>
-                ch.name.toLowerCase().contains(q) ||
-                ch.content.toLowerCase().contains(q) ||
-                (ch.branchGroup?.toLowerCase().contains(q) ?? false),
-          );
-        }).toList()..sort((a, b) {
-          if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
-        });
+    final visibleRoots = tree.roots.where((root) {
+      if (_selectedCat.isNotEmpty && root.category != _selectedCat) {
+        return false;
+      }
+      if (_selectedCat.isNotEmpty && _selectedSubgroup.isNotEmpty) {
+        if (_selectedSubgroup == _ungroupedSentinel) {
+          if ((root.subgroup ?? '').isNotEmpty) return false;
+        } else if (root.subgroup != _selectedSubgroup) {
+          return false;
+        }
+      }
+      if (q.isEmpty) return true;
+      if (root.name.toLowerCase().contains(q) ||
+          root.content.toLowerCase().contains(q) ||
+          root.category.toLowerCase().contains(q) ||
+          (root.subgroup?.toLowerCase().contains(q) ?? false)) {
+        return true;
+      }
+      final children = tree.childrenByParent[root.id] ?? const [];
+      return children.any(
+        (ch) =>
+            ch.name.toLowerCase().contains(q) ||
+            ch.content.toLowerCase().contains(q) ||
+            (ch.branchGroup?.toLowerCase().contains(q) ?? false),
+      );
+    }).toList()..sort(Snippet.compareCustomOrder);
 
     final byId = {for (final s in c.snippets) s.id: s};
     final pickedComposer = _composerIds
@@ -851,6 +957,14 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     : (zh ? '追加' : 'Append'),
                 active: _replaceMode,
                 onTap: () => setState(() => _replaceMode = !_replaceMode),
+              ),
+              const SizedBox(width: 4),
+              _MiniToggleChip(
+                label: _reorderMode
+                    ? (zh ? '完成排序' : 'Done')
+                    : (zh ? '排序' : 'Sort'),
+                active: _reorderMode,
+                onTap: () => setState(() => _reorderMode = !_reorderMode),
               ),
               const Spacer(),
               StudioTopPill(
@@ -1224,7 +1338,31 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
         ),
         const SizedBox(height: 7),
         Container(height: 1, color: palette.hairline),
-        // Snippets list (click OR drag straight into Prompt/Character dock!)
+        if (_reorderMode && visibleRoots.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            color: palette.accentSoft,
+            child: Row(
+              children: [
+                Icon(Icons.drag_indicator_rounded, size: 14, color: primary),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    zh
+                        ? '拖拽手柄或点 ↑↓ 自定义词块顺序（自动保存）'
+                        : 'Drag handles or tap ↑↓ to reorder snippets',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        // Snippets list (click OR drag straight into Prompt/Character dock,
+        // or drag-reorder when Sort mode is active!)
         Expanded(
           child: visibleRoots.isEmpty
               ? Center(
@@ -1235,6 +1373,128 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
+                )
+              : _reorderMode
+              ? ReorderableListView.builder(
+                  padding: const EdgeInsets.all(9),
+                  buildDefaultDragHandles: false,
+                  itemCount: visibleRoots.length,
+                  proxyDecorator: (child, index, animation) => Material(
+                    color: Colors.transparent,
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(9),
+                    child: child,
+                  ),
+                  onReorderItem: (oldIndex, newIndex) {
+                    c.reorderSnippets(
+                      visibleRoots.map((e) => e.id).toList(),
+                      oldIndex,
+                      newIndex,
+                    );
+                  },
+                  itemBuilder: (ctx, idx) {
+                    final root = visibleRoots[idx];
+                    final meta = _snippetTargetStyle(root.target, zh);
+                    final ids = visibleRoots.map((e) => e.id).toList();
+                    return Padding(
+                      key: ValueKey('sort-${root.id}'),
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.elevatedBg,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.hairline),
+                        ),
+                        child: Row(
+                          children: [
+                            ReorderableDragStartListener(
+                              index: idx,
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.grab,
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.drag_indicator_rounded,
+                                    size: 16,
+                                    color: palette.mutedText,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Container(
+                              width: 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: meta.color,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    root.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  Text(
+                                    root.content,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: StudioFonts.monoStyle(
+                                      size: 10.5,
+                                      color: palette.mutedText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.arrow_upward_rounded,
+                                size: 14,
+                              ),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 24,
+                                minHeight: 24,
+                              ),
+                              tooltip: zh ? '上移' : 'Move Up',
+                              onPressed: idx == 0
+                                  ? null
+                                  : () => c.reorderSnippets(ids, idx, idx - 1),
+                            ),
+                            IconButton(
+                              icon: const Icon(
+                                Icons.arrow_downward_rounded,
+                                size: 14,
+                              ),
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                minWidth: 24,
+                                minHeight: 24,
+                              ),
+                              tooltip: zh ? '下移' : 'Move Down',
+                              onPressed: idx == visibleRoots.length - 1
+                                  ? null
+                                  : () => c.reorderSnippets(ids, idx, idx + 1),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 )
               : ListView.separated(
                   padding: const EdgeInsets.all(9),

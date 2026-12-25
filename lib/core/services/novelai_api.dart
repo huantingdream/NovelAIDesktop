@@ -17,6 +17,40 @@ class NovelAiApiException implements Exception {
   String toString() => message;
 }
 
+enum GenerationBillingKind {
+  /// Opus on V4.5 / V4 / V3 within standard size & steps: unlimited free.
+  opusUnlimitedFree,
+
+  /// Opus on V5 within standard size & steps: consumes recharging free quota (falls back to Anlas if depleted).
+  opusQuotaFree,
+
+  /// Consumes Anlas directly (non-Opus, or exceeds standard size/steps/samples/SMEA).
+  paidAnlas,
+}
+
+class GenerationBillingEstimate {
+  const GenerationBillingEstimate({
+    required this.kind,
+    required this.anlasCost,
+    required this.zhBadge,
+    required this.enBadge,
+    required this.zhNote,
+    required this.enNote,
+    this.usesClientQueueBatch = false,
+  });
+
+  final GenerationBillingKind kind;
+  final int anlasCost;
+  final String zhBadge;
+  final String enBadge;
+  final String zhNote;
+  final String enNote;
+  final bool usesClientQueueBatch;
+
+  String badge(bool zh) => zh ? zhBadge : enBadge;
+  String note(bool zh) => zh ? zhNote : enNote;
+}
+
 class NovelAiImageService {
   NovelAiImageService({
     http.Client? client,
@@ -44,8 +78,8 @@ class NovelAiImageService {
       'width': config.width,
       'height': config.height,
       'scale': double.parse(config.scale.toStringAsFixed(2)),
-      'sampler': config.sampler.id,
-      'steps': config.steps,
+      'sampler': config.effectiveSampler.id,
+      'steps': config.effectiveSteps,
       'n_samples': config.nSamples,
       'ucPreset': config.ucPreset,
       'qualityToggle': config.qualityToggle,
@@ -55,7 +89,9 @@ class NovelAiImageService {
       'controlnet_strength': 1.0,
       'legacy': false,
       'add_original_image': true,
-      'cfg_rescale': double.parse(config.cfgRescale.toStringAsFixed(2)),
+      'cfg_rescale': config.isV5Medium
+          ? 0.0
+          : double.parse(config.cfgRescale.toStringAsFixed(2)),
       'noise_schedule': config.noiseSchedule.id,
       'negative_prompt': cleanNegative,
     };
@@ -136,7 +172,7 @@ class NovelAiImageService {
 
     return {
       'input': cleanPrompt,
-      'model': model.id,
+      'model': config.resolvedApiModelId,
       'action': 'generate',
       'parameters': params,
     };
@@ -244,24 +280,137 @@ class NovelAiImageService {
     return const [];
   }
 
+  /// Estimates Anlas cost and model-specific Opus free policy for UI preview.
+  static GenerationBillingEstimate estimateBilling(
+    GenerationConfig config, {
+    required bool isOpus,
+  }) {
+    final pixels = config.width * config.height;
+    final baseSteps = config.effectiveSteps;
+    final effortFactor = config.isV5Medium ? 0.58 : 1.0;
+    final perImage = max(
+      2,
+      ((pixels / (832 * 1216)) * (baseSteps / 28.0) * 17 * effortFactor)
+          .round(),
+    );
+    final rawAnlas = perImage * config.nSamples;
+
+    final smeaBlocking =
+        !config.model.isV4Family && (config.smea || config.smeaDyn);
+
+    // 1. Multi-image client queue batch (Opus unlimited-free models only!)
+    if (config.usesClientQueueBatch(isOpus: isOpus)) {
+      return GenerationBillingEstimate(
+        kind: GenerationBillingKind.opusUnlimitedFree,
+        anlasCost: 0,
+        usesClientQueueBatch: true,
+        zhBadge: 'Opus 免费连出 ×${config.nSamples}',
+        enBadge: 'Opus Free ×${config.nSamples}',
+        zhNote: '客户端逐张连出 ${config.nSamples} 张（每张单发），全程 Opus 无限免费（0 Anlas）',
+        enNote:
+            'Client sequential queue (${config.nSamples}×1): unlimited free on Opus (0 Anlas)',
+      );
+    }
+
+    // 2. Single-image Opus standard generation
+    if (isOpus &&
+        config.nSamples == 1 &&
+        config.isSingleImageOpusStandardEligible) {
+      if (config.model.opusFreePolicy == OpusFreePolicy.rechargingQuota) {
+        return GenerationBillingEstimate(
+          kind: GenerationBillingKind.opusQuotaFree,
+          anlasCost: 0,
+          zhBadge: config.isV5Medium ? 'V5 Medium 额度' : 'V5 免费额度',
+          enBadge: config.isV5Medium ? 'V5 Med Quota' : 'V5 Quota',
+          zhNote: config.isV5Medium
+              ? 'V5 Medium（14 步蒸馏）优先消耗 Opus 自动恢复额度（约省 42%），用尽后扣 Anlas'
+              : 'V5 High 标准图优先消耗 Opus 自动恢复免费额度，用尽后按 Anlas 计费',
+          enNote: config.isV5Medium
+              ? 'V5 Medium (14 steps) uses ~42% less Opus recharging quota; Anlas if depleted'
+              : 'Uses Opus recharging V5 free quota first; Anlas if depleted',
+        );
+      }
+      return const GenerationBillingEstimate(
+        kind: GenerationBillingKind.opusUnlimitedFree,
+        anlasCost: 0,
+        zhBadge: 'Opus 无限免费',
+        enBadge: 'Opus Unlimited',
+        zhNote: '当前模型在 ≤1024² · ≤28 步单张下享 Opus 无限免费',
+        enNote: 'Unlimited free on Opus (<=1024x1024, <=28 steps, 1 image)',
+      );
+    }
+
+    // 3. Paid Anlas (including automatic native batch fallback)
+    final isBatch = config.nSamples > 1;
+    final reasonsZh = <String>[];
+    final reasonsEn = <String>[];
+    if (isOpus) {
+      if (isBatch &&
+          config.model.opusFreePolicy == OpusFreePolicy.rechargingQuota) {
+        reasonsZh.add('V5 需消耗额度/积分');
+        reasonsEn.add('V5 uses quota/Anlas');
+      }
+      if (pixels > 1024 * 1024) {
+        reasonsZh.add('分辨率超 1024²');
+        reasonsEn.add('>1024²');
+      }
+      if (baseSteps > 28) {
+        reasonsZh.add('步数 >28');
+        reasonsEn.add('>28 steps');
+      }
+      if (smeaBlocking) {
+        reasonsZh.add('开启 SMEA');
+        reasonsEn.add('SMEA on');
+      }
+      if (isBatch &&
+          config.batchMode == BatchGenerationMode.native &&
+          reasonsZh.isEmpty) {
+        reasonsZh.add('已选原生批量');
+        reasonsEn.add('native batch');
+      }
+    }
+
+    final zhBadge = isBatch ? '原生批量 · ~$rawAnlas Anlas' : '~$rawAnlas Anlas';
+    final enBadge = isBatch ? 'Native · ~$rawAnlas Anlas' : '~$rawAnlas Anlas';
+    final String zhNote;
+    final String enNote;
+    if (isBatch) {
+      if (!isOpus) {
+        zhNote = '当前订阅批量生图自动使用原生并发，预计消耗约 $rawAnlas Anlas';
+        enNote = 'Native batch (~$rawAnlas Anlas on current subscription)';
+      } else if (config.batchMode == BatchGenerationMode.native &&
+          config.isSingleImageOpusUnlimitedEligible) {
+        zhNote = '已切换原生并发批量（速度更快），预计消耗约 $rawAnlas Anlas';
+        enNote = 'Native parallel batch selected (~$rawAnlas Anlas)';
+      } else {
+        zhNote = '因${reasonsZh.join(" / ")}，批量已自动调用原生并发（约 $rawAnlas Anlas）';
+        enNote =
+            'Auto native batch (${reasonsEn.join(", ")}) · ~$rawAnlas Anlas';
+      }
+    } else {
+      zhNote = isOpus && reasonsZh.isNotEmpty
+          ? '因${reasonsZh.join(" / ")}，本次将消耗约 $rawAnlas Anlas'
+          : '预计消耗约 $rawAnlas Anlas（实际以 NovelAI 结算为准）';
+      enNote = isOpus && reasonsEn.isNotEmpty
+          ? 'Charges ~$rawAnlas Anlas (${reasonsEn.join(", ")})'
+          : 'Estimated ~$rawAnlas Anlas';
+    }
+
+    return GenerationBillingEstimate(
+      kind: GenerationBillingKind.paidAnlas,
+      anlasCost: rawAnlas,
+      zhBadge: zhBadge,
+      enBadge: enBadge,
+      zhNote: zhNote,
+      enNote: enNote,
+    );
+  }
+
   /// Estimates Anlas cost for UI preview (exact billing is decided by NovelAI).
   static int estimateAnlasCost(
     GenerationConfig config, {
     required bool isOpus,
-  }) {
-    if (isOpus &&
-        config.isOpusFreeEligible &&
-        !config.smea &&
-        !config.smeaDyn) {
-      return 0;
-    }
-    final pixels = config.width * config.height;
-    final perImage = max(
-      2,
-      ((pixels / (832 * 1216)) * (config.steps / 28.0) * 17).round(),
-    );
-    return perImage * config.nSamples;
-  }
+  }) => estimateBilling(config, isOpus: isOpus).anlasCost;
 
   static String _extractError(String body) {
     try {

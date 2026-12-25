@@ -85,6 +85,7 @@ class StorageService {
 
   final String? customFilePath;
   static const Uuid _uuid = Uuid();
+  Future<void> _saveQueue = Future<void>.value();
 
   Future<File> _stateFile() async {
     if (customFilePath != null) {
@@ -194,11 +195,7 @@ class StorageService {
     }
   }
 
-  Future<void> save(AppPersistedState state) async {
-    final file = await _stateFile();
-    if (!await file.parent.exists()) {
-      await file.parent.create(recursive: true);
-    }
+  Future<void> save(AppPersistedState state) {
     final payload = <String, dynamic>{
       'version': 1,
       'themePreset': state.themePreset.name,
@@ -227,10 +224,24 @@ class StorageService {
       'activeStoryId': state.activeStoryId,
       'storyConfig': state.storyConfig.toJson(),
     };
-    await file.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(payload),
-      flush: true,
-    );
+    final encoded = jsonEncode(payload);
+    _saveQueue = _saveQueue.catchError((_) {}).then((_) async {
+      final file = await _stateFile();
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(encoded);
+      try {
+        await tmp.rename(file.path);
+      } catch (_) {
+        await file.writeAsString(encoded);
+        if (await tmp.exists()) {
+          await tmp.delete();
+        }
+      }
+    });
+    return _saveQueue;
   }
 
   /// Exports a portable JSON backup strictly excluding NovelAI tokens and AI API keys.

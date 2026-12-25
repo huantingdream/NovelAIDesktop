@@ -248,9 +248,67 @@ void main() {
     expect(find.text('Opus ★ · 10500 Anlas'), findsOneWidget);
     expect(find.text('Opus 尊享会员'), findsOneWidget);
     expect(find.text('旗舰尊享'), findsOneWidget);
-    expect(find.text('标准生图无限免费'), findsOneWidget);
+    expect(find.text('V4.5及以下无限免费'), findsOneWidget);
+    expect(find.text('V5 享自动恢复免费额度'), findsOneWidget);
     expect(find.text('Scroll 高级会员'), findsOneWidget);
     expect(find.text('Tablet 进阶会员'), findsOneWidget);
     expect(find.text('Paper 免费版'), findsOneWidget);
+  });
+
+  test('Custom snippet reordering persists deterministic sortOrder', () {
+    final controller = AppController();
+    addTearDown(controller.dispose);
+    controller.upsertSnippet(
+      const Snippet(
+        id: 'a',
+        name: 'A',
+        category: '画风',
+        target: SnippetTarget.positive,
+        content: 'tag_a',
+        updatedAt: 100,
+      ),
+    );
+    controller.upsertSnippet(
+      const Snippet(
+        id: 'b',
+        name: 'B',
+        category: '画风',
+        target: SnippetTarget.positive,
+        content: 'tag_b',
+        updatedAt: 200,
+      ),
+    );
+    controller.upsertSnippet(
+      const Snippet(
+        id: 'c',
+        name: 'C',
+        category: '画风',
+        target: SnippetTarget.positive,
+        content: 'tag_c',
+        updatedAt: 300,
+      ),
+    );
+
+    final before = List<Snippet>.from(controller.snippetTree.roots)
+      ..sort(Snippet.compareCustomOrder);
+    expect(before.map((e) => e.id).toList(), ['c', 'b', 'a']);
+
+    // Move 'a' (index 2) to top (index 0)
+    controller.reorderSnippets(['c', 'b', 'a'], 2, 0);
+    final after = List<Snippet>.from(controller.snippetTree.roots)
+      ..sort(Snippet.compareCustomOrder);
+    expect(after.map((e) => e.id).toList(), ['a', 'c', 'b']);
+
+    // JSON roundtrip preserves sortOrder
+    final decoded = Snippet.fromJson(after.first.toJson());
+    expect(decoded.sortOrder, 0);
+
+    // Custom category reordering persists exact order
+    final initialCats = controller.categories.map((e) => e.name).toList();
+    expect(initialCats.length, greaterThanOrEqualTo(3));
+    final thirdCat = initialCats[2];
+    controller.reorderCategories(2, 0);
+    final reorderedCats = controller.categories.map((e) => e.name).toList();
+    expect(reorderedCats.first, thirdCat);
   });
 }

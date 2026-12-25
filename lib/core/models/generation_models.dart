@@ -1,5 +1,14 @@
 import 'dart:typed_data';
 
+/// Opus free generation tier policy per image model.
+enum OpusFreePolicy {
+  /// V4.5 / V4 / V3: truly unlimited free under standard size (<=1024x1024, <=28 steps, 1 sample, no SMEA).
+  unlimited,
+
+  /// V5: draws from Opus's auto-recharging free quota pool under standard params; falls back to Anlas once depleted.
+  rechargingQuota,
+}
+
 enum NaiModel {
   v5Full(
     id: 'nai-diffusion-5-full',
@@ -7,6 +16,7 @@ enum NaiModel {
     shortLabel: 'V5 Full',
     isV4Family: true,
     paramsVersion: 4,
+    opusFreePolicy: OpusFreePolicy.rechargingQuota,
   ),
   v45Full(
     id: 'nai-diffusion-4-5-full',
@@ -14,6 +24,7 @@ enum NaiModel {
     shortLabel: 'V4.5 Full',
     isV4Family: true,
     paramsVersion: 3,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   ),
   v45Curated(
     id: 'nai-diffusion-4-5-curated',
@@ -21,6 +32,7 @@ enum NaiModel {
     shortLabel: 'V4.5 Curated',
     isV4Family: true,
     paramsVersion: 3,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   ),
   v4Full(
     id: 'nai-diffusion-4-full',
@@ -28,6 +40,7 @@ enum NaiModel {
     shortLabel: 'V4 Full',
     isV4Family: true,
     paramsVersion: 3,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   ),
   v4Curated(
     id: 'nai-diffusion-4-curated-preview',
@@ -35,6 +48,7 @@ enum NaiModel {
     shortLabel: 'V4 Curated',
     isV4Family: true,
     paramsVersion: 3,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   ),
   v3Anime(
     id: 'nai-diffusion-3',
@@ -42,6 +56,7 @@ enum NaiModel {
     shortLabel: 'Anime V3',
     isV4Family: false,
     paramsVersion: 1,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   ),
   v3Furry(
     id: 'nai-diffusion-furry-3',
@@ -49,6 +64,7 @@ enum NaiModel {
     shortLabel: 'Furry V3',
     isV4Family: false,
     paramsVersion: 1,
+    opusFreePolicy: OpusFreePolicy.unlimited,
   );
 
   const NaiModel({
@@ -57,6 +73,7 @@ enum NaiModel {
     required this.shortLabel,
     required this.isV4Family,
     required this.paramsVersion,
+    required this.opusFreePolicy,
   });
 
   final String id;
@@ -64,6 +81,7 @@ enum NaiModel {
   final String shortLabel;
   final bool isV4Family;
   final int paramsVersion;
+  final OpusFreePolicy opusFreePolicy;
 
   static NaiModel fromIdOrLabel(String raw) {
     final lower = raw.trim().toLowerCase();
@@ -235,11 +253,28 @@ class CharacterPrompt {
   }
 }
 
+/// Strategy when generating multiple images (`nSamples > 1`).
+enum BatchGenerationMode {
+  /// Uses sequential single-image requests when the current subscription &
+  /// model qualify for Opus unlimited free generation (0 Anlas); automatically
+  /// falls back to native batch whenever credits/quota would be consumed.
+  clientFreeFirst,
+
+  /// Always sends a single native batch request (`n_samples: N`), faster but
+  /// always consumes Anlas when `N > 1`.
+  native,
+}
+
+/// Inference effort level for NovelAI Diffusion V5 (`High` = full model,
+/// `Medium` = distilled 14-step faster model saving ~42% quota/Anlas).
+enum V5Effort { high, medium }
+
 class GenerationConfig {
   const GenerationConfig({
     this.prompt = '',
     this.negativePrompt = 'lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, worst quality, low quality, jpeg artifacts, signature, watermark, username, blurry',
     this.model = NaiModel.v45Full,
+    this.v5Effort = V5Effort.high,
     this.width = 832,
     this.height = 1216,
     this.steps = 28,
@@ -248,6 +283,7 @@ class GenerationConfig {
     this.sampler = NaiSampler.eulerAncestral,
     this.noiseSchedule = NaiNoiseSchedule.karras,
     this.nSamples = 1,
+    this.batchMode = BatchGenerationMode.clientFreeFirst,
     this.seed,
     this.qualityToggle = true,
     this.ucPreset = 0,
@@ -261,6 +297,7 @@ class GenerationConfig {
   final String prompt;
   final String negativePrompt;
   final NaiModel model;
+  final V5Effort v5Effort;
   final int width;
   final int height;
   final int steps;
@@ -269,6 +306,7 @@ class GenerationConfig {
   final NaiSampler sampler;
   final NaiNoiseSchedule noiseSchedule;
   final int nSamples;
+  final BatchGenerationMode batchMode;
 
   /// null means random seed
   final int? seed;
@@ -280,13 +318,54 @@ class GenerationConfig {
   final bool useCoords;
   final List<CharacterPrompt> characters;
 
+  bool get isV5Medium =>
+      model == NaiModel.v5Full && v5Effort == V5Effort.medium;
+
+  /// Exact model ID sent to `/ai/generate-image`.
+  String get resolvedApiModelId =>
+      isV5Medium ? 'nai-diffusion-5-full-medium' : model.id;
+
+  /// Effective step count (V5 Medium is fixed at 14 steps by NovelAI).
+  int get effectiveSteps => isV5Medium ? 14 : steps;
+
+  /// Effective sampler (V5 Medium is fixed to Euler Ancestral by NovelAI).
+  NaiSampler get effectiveSampler =>
+      isV5Medium ? NaiSampler.eulerAncestral : sampler;
+
+  bool get _smeaBlockingFree => !model.isV4Family && (smea || smeaDyn);
+
+  /// Whether a single image with current size/steps/SMEA qualifies for Opus
+  /// standard generation (either unlimited on V4.5/V4/V3 or quota on V5).
+  bool get isSingleImageOpusStandardEligible =>
+      width * height <= 1024 * 1024 &&
+      effectiveSteps <= 28 &&
+      !_smeaBlockingFree;
+
+  /// Whether a single image qualifies specifically for Opus UNLIMITED free
+  /// (0 Anlas & 0 quota — i.e. V4.5 / V4 / V3 standard generation).
+  bool get isSingleImageOpusUnlimitedEligible =>
+      model.opusFreePolicy == OpusFreePolicy.unlimited &&
+      isSingleImageOpusStandardEligible;
+
   bool get isOpusFreeEligible =>
-      width * height <= 1024 * 1024 && steps <= 28 && nSamples == 1;
+      width * height <= 1024 * 1024 && effectiveSteps <= 28 && nSamples == 1;
+
+  /// True when a multi-image batch should execute as sequential client-side
+  /// single-image calls to keep every image Opus unlimited free (0 Anlas).
+  /// Whenever any credits or free quota would be spent (V5, non-Opus, >1024²,
+  /// >28 steps, SMEA, or user explicitly picked native), returns false so the
+  /// app automatically uses native batch generation.
+  bool usesClientQueueBatch({required bool isOpus}) =>
+      nSamples > 1 &&
+      batchMode == BatchGenerationMode.clientFreeFirst &&
+      isOpus &&
+      isSingleImageOpusUnlimitedEligible;
 
   GenerationConfig copyWith({
     String? prompt,
     String? negativePrompt,
     NaiModel? model,
+    V5Effort? v5Effort,
     int? width,
     int? height,
     int? steps,
@@ -295,6 +374,7 @@ class GenerationConfig {
     NaiSampler? sampler,
     NaiNoiseSchedule? noiseSchedule,
     int? nSamples,
+    BatchGenerationMode? batchMode,
     int? seed,
     bool clearSeed = false,
     bool? qualityToggle,
@@ -309,6 +389,7 @@ class GenerationConfig {
       prompt: prompt ?? this.prompt,
       negativePrompt: negativePrompt ?? this.negativePrompt,
       model: model ?? this.model,
+      v5Effort: v5Effort ?? this.v5Effort,
       width: width ?? this.width,
       height: height ?? this.height,
       steps: steps ?? this.steps,
@@ -317,6 +398,7 @@ class GenerationConfig {
       sampler: sampler ?? this.sampler,
       noiseSchedule: noiseSchedule ?? this.noiseSchedule,
       nSamples: nSamples ?? this.nSamples,
+      batchMode: batchMode ?? this.batchMode,
       seed: clearSeed ? null : (seed ?? this.seed),
       qualityToggle: qualityToggle ?? this.qualityToggle,
       ucPreset: ucPreset ?? this.ucPreset,
