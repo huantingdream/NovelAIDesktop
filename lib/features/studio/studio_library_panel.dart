@@ -1740,7 +1740,28 @@ class _InlineAiViewState extends State<_InlineAiView> {
   String? _error;
 
   @override
+  void initState() {
+    super.initState();
+    _syncPendingStoryExcerpt();
+    widget.controller.addListener(_syncPendingStoryExcerpt);
+  }
+
+  void _syncPendingStoryExcerpt() {
+    final pending = widget.controller.consumePendingAiSourceText();
+    if (pending != null && pending.isNotEmpty) {
+      _inputCtrl.text = pending;
+      if (mounted) {
+        setState(() {
+          _mode = AiConvertMode.generate;
+          _error = null;
+        });
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeListener(_syncPendingStoryExcerpt);
     _inputCtrl.dispose();
     super.dispose();
   }

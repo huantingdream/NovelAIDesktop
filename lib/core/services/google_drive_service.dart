@@ -600,6 +600,36 @@ class GoogleDriveService {
     return (bytes: resp.bodyBytes, updatedConfig: tok.updatedConfig);
   }
 
+  /// Moves a file to Google Drive Trash (default, recoverable) or permanently
+  /// deletes it when [permanent] is true.
+  Future<GoogleDriveConfig> deleteFile({
+    required GoogleDriveConfig config,
+    required String fileId,
+    bool permanent = false,
+  }) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    final tok = await ensureValidToken(config);
+    if (permanent) {
+      final resp = await _client
+          .delete(
+            Uri.parse('$_apiBase/drive/v3/files/$fileId'),
+            headers: {'Authorization': 'Bearer ${tok.accessToken}'},
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '永久删除 Google Drive 文件失败 (${resp.statusCode})：${_extractErr(resp.body)}',
+          statusCode: resp.statusCode,
+        );
+      }
+    } else {
+      await _trashFile(tok.accessToken, fileId);
+    }
+    return tok.updatedConfig;
+  }
+
   Future<({String displayName, String email})> _fetchAboutUser(
     String token,
   ) async {

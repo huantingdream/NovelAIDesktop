@@ -314,4 +314,24 @@ void main() {
       ),
     );
   });
+
+  test('deleteFile supports both Drive Trash and permanent deletion', () async {
+    final calls = <String>[];
+    final service = GoogleDriveService(
+      client: MockClient((r) async {
+        calls.add('${r.method} ${r.url.path}');
+        if (r.method == 'PATCH') {
+          expect(jsonDecode(r.body)['trashed'], isTrue);
+        }
+        return http.Response('{}', 200);
+      }),
+    );
+    final cfg = previous.copyWith(owner: '', rootFolderId: 'root-main');
+    await service.deleteFile(config: cfg, fileId: 'img-1');
+    await service.deleteFile(config: cfg, fileId: 'img-2', permanent: true);
+    expect(calls, [
+      'PATCH /drive/v3/files/img-1',
+      'DELETE /drive/v3/files/img-2',
+    ]);
+  });
 }

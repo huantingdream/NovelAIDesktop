@@ -63,6 +63,18 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
             ? '快捷键：$mod+Enter 立即生图 · $mod+1~5 切页面 · $mod+B 开关词块栏'
             : 'Shortcuts: $mod+Enter Generate · $mod+1..5 Switch Views · $mod+B Toggle Library',
       ),
+      (
+        icon: Icons.auto_stories_outlined,
+        title: zh
+            ? '写文工作台：一键开篇、设定集与联动配图'
+            : 'Storyteller: Templates, Lorebook & Illustrate',
+        desc: zh
+            ? '点击创作页顶栏「写文」即可进入 NovelAI 小说续写工作台（支持 GLM-4.6 / Erato / Kayra / Clio 及自定义 AI 接口）。左侧内置 4 套开篇模板，右侧可视化管理核心记忆、作者注与按关键词自动触发的设定集，还支持选中任意段落一键「为本段配图」！'
+            : 'Switch to Story in the Studio top bar for NovelAI text generation (GLM-4.6, Erato, Kayra, Clio, or Custom AI) with starter templates, Memory, Author\'s Note, keyword-triggered Lorebook, and 1-click Illustrate.',
+        tip: zh
+            ? '快捷键：$mod+Enter 立即续写故事 · 支持随时「重写上段」与「撤回」。'
+            : 'Shortcut: $mod+Enter Continue Story · Retry or Undo any AI chunk.',
+      ),
     ];
 
     final current = steps[_step];

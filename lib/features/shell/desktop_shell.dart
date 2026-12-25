@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
+import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/window_chrome.dart';
@@ -19,6 +20,7 @@ import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
 import '../library/library_manager_page.dart';
 import '../settings/settings_page.dart';
+import '../story/story_studio_page.dart';
 import '../studio/studio_page.dart';
 
 class DesktopShell extends StatefulWidget {
@@ -60,8 +62,9 @@ class _DesktopShellState extends State<DesktopShell>
 
   bool _draggingOsFile = false;
 
-  /// True lazy mounting for all 4 destinations.
+  /// True lazy mounting for all destinations & story studio.
   final Set<int> _mountedPages = {0};
+  bool _mountedStoryStudio = false;
 
   Future<void> _handleOsDrop(DropDoneDetails details) async {
     setState(() => _draggingOsFile = false);
@@ -120,12 +123,37 @@ class _DesktopShellState extends State<DesktopShell>
   Widget _buildPageByIndex(int index) {
     final c = widget.controller;
     return switch (index) {
-      0 => StudioPage(controller: c),
+      0 => _buildCreationHub(c),
       1 => LibraryManagerPage(controller: c),
       2 => GalleryPage(controller: c),
       3 => AccountUsagePage(controller: c),
       _ => SettingsPage(controller: c),
     };
+  }
+
+  Widget _buildCreationHub(AppController c) {
+    final isStory = c.studioMode == StudioWorkspaceMode.story;
+    if (isStory) _mountedStoryStudio = true;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Offstage(
+          offstage: isStory,
+          child: TickerMode(
+            enabled: !isStory,
+            child: StudioPage(controller: c),
+          ),
+        ),
+        if (_mountedStoryStudio)
+          Offstage(
+            offstage: !isStory,
+            child: TickerMode(
+              enabled: isStory,
+              child: StoryStudioPage(controller: c),
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -591,27 +619,74 @@ class _FramelessTopBar extends StatelessWidget {
           const SizedBox(width: 12),
           if (dest == AppDestination.studio) ...[
             StudioTopPill(
-              icon: Icons.view_sidebar_outlined,
-              label: zh ? '词块与预设' : 'Library',
-              tooltip: '$mod+B',
-              active: controller.showLibraryPane,
-              onTap: controller.toggleLibraryPane,
+              icon: Icons.palette_outlined,
+              label: zh ? '生图' : 'Image',
+              active: controller.studioMode == StudioWorkspaceMode.image,
+              accent: controller.studioMode == StudioWorkspaceMode.image,
+              onTap: () => controller.setStudioMode(StudioWorkspaceMode.image),
             ),
-            const SizedBox(width: 5),
+            const SizedBox(width: 4),
             StudioTopPill(
-              icon: Icons.tune_rounded,
-              label: zh ? '参数栏' : 'Inspector',
-              active: controller.showParamsPane,
-              onTap: controller.toggleParamsPane,
+              icon: Icons.auto_stories_outlined,
+              label: zh ? '写文' : 'Story',
+              active: controller.studioMode == StudioWorkspaceMode.story,
+              accent: controller.studioMode == StudioWorkspaceMode.story,
+              onTap: () => controller.setStudioMode(StudioWorkspaceMode.story),
             ),
-            if (controller.canUndoStudio) ...[
-              const SizedBox(width: 8),
+            Container(
+              width: 1,
+              height: 16,
+              margin: const EdgeInsets.symmetric(horizontal: 8),
+              color: palette.hairline,
+            ),
+            if (controller.studioMode == StudioWorkspaceMode.image) ...[
               StudioTopPill(
-                icon: Icons.undo_rounded,
-                label: zh ? '撤回' : 'Undo',
-                accent: true,
-                onTap: controller.undoStudioChange,
+                icon: Icons.view_sidebar_outlined,
+                label: zh ? '词块与预设' : 'Library',
+                tooltip: '$mod+B',
+                active: controller.showLibraryPane,
+                onTap: controller.toggleLibraryPane,
               ),
+              const SizedBox(width: 5),
+              StudioTopPill(
+                icon: Icons.tune_rounded,
+                label: zh ? '参数栏' : 'Inspector',
+                active: controller.showParamsPane,
+                onTap: controller.toggleParamsPane,
+              ),
+              if (controller.canUndoStudio) ...[
+                const SizedBox(width: 8),
+                StudioTopPill(
+                  icon: Icons.undo_rounded,
+                  label: zh ? '撤回' : 'Undo',
+                  accent: true,
+                  onTap: controller.undoStudioChange,
+                ),
+              ],
+            ] else ...[
+              StudioTopPill(
+                icon: Icons.menu_book_outlined,
+                label: zh ? '故事书架' : 'Stories',
+                tooltip: '$mod+B',
+                active: controller.showStoryShelfPane,
+                onTap: controller.toggleStoryShelfPane,
+              ),
+              const SizedBox(width: 5),
+              StudioTopPill(
+                icon: Icons.tune_rounded,
+                label: zh ? '设定与参数' : 'Inspector',
+                active: controller.showStoryInspectorPane,
+                onTap: controller.toggleStoryInspectorPane,
+              ),
+              if (controller.canUndoStory) ...[
+                const SizedBox(width: 8),
+                StudioTopPill(
+                  icon: Icons.undo_rounded,
+                  label: zh ? '撤回续写' : 'Undo',
+                  accent: true,
+                  onTap: controller.undoLastStoryContinuation,
+                ),
+              ],
             ],
           ] else ...[
             Text(dest.label(zh), style: Theme.of(context).textTheme.titleSmall),

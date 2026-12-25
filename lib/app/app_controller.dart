@@ -14,6 +14,7 @@ import '../core/models/drive_models.dart';
 import '../core/models/gallery_models.dart';
 import '../core/models/generation_models.dart';
 import '../core/models/prompt_models.dart';
+import '../core/models/story_models.dart';
 import '../core/services/ai_prompt_service.dart';
 import '../core/services/drive_sync.dart';
 import '../core/services/google_drive_service.dart';
@@ -21,6 +22,7 @@ import '../core/services/image_archive.dart';
 import '../core/services/network_proxy.dart';
 import '../core/services/novelai_api.dart';
 import '../core/services/novelai_auth.dart';
+import '../core/services/novelai_text_service.dart';
 import '../core/services/png_metadata.dart';
 import '../core/services/prompt_tools.dart';
 import '../core/services/snippet_tree.dart';
@@ -50,12 +52,14 @@ class AppController extends ChangeNotifier {
     GoogleDriveService? driveService,
     NovelAiAuthService? authService,
     NovelAiImageService? imageService,
+    NovelAiTextService? textService,
   }) : _storage = storage ?? StorageService(),
        _archiveService = archiveService ?? ImageArchiveService(),
        _aiService = aiService ?? AiPromptService(),
        _driveService = driveService ?? GoogleDriveService(),
        _customAuthService = authService,
-       _customImageService = imageService;
+       _customImageService = imageService,
+       _customTextService = textService;
 
   static const Uuid _uuid = Uuid();
 
@@ -65,6 +69,7 @@ class AppController extends ChangeNotifier {
   final GoogleDriveService _driveService;
   final NovelAiAuthService? _customAuthService;
   final NovelAiImageService? _customImageService;
+  final NovelAiTextService? _customTextService;
   Timer? _driveAutoSyncTimer;
 
   // Navigation & UI preferences
@@ -75,8 +80,11 @@ class AppController extends ChangeNotifier {
   bool _initialized = false;
 
   // Studio chrome layout toggles
+  StudioWorkspaceMode _studioMode = StudioWorkspaceMode.image;
   bool _showLibraryPane = true;
   bool _showParamsPane = true;
+  bool _showStoryShelfPane = true;
+  bool _showStoryInspectorPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
   int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
 
@@ -84,6 +92,7 @@ class AppController extends ChangeNotifier {
   String _novelAiToken = '';
   String _apiBaseUrl = NovelAiAuthService.defaultApiBaseUrl;
   String _imageBaseUrl = NovelAiImageService.defaultImageBaseUrl;
+  String _textBaseUrl = NovelAiTextService.defaultTextBaseUrl;
   AccountSubscription? _subscription;
   bool _isAuthenticating = false;
   String? _authError;
@@ -123,6 +132,19 @@ class AppController extends ChangeNotifier {
   String? _activeAiProfileId;
   final List<AiConvertResult> _aiHistory = [];
   bool _isConvertingAi = false;
+  String? _pendingAiSourceText;
+
+  // Storyteller (Text Generation) state
+  List<StoryDocument> _stories = StorageService.defaultStarterStories();
+  String? _activeStoryId;
+  StoryGenerationConfig _storyConfig = const StoryGenerationConfig();
+  bool _isGeneratingStory = false;
+  bool _cancelStoryRequested = false;
+  String? _storyError;
+  bool _storyNeedsSubscriptionHint = false;
+  String? _lastStoryUndoContent;
+  String _lastStoryGuidance = '';
+  int _storyContentVersion = 0;
 
   // Archive, Google Drive, proxy, gallery & usage
   ArchiveConfig _archive = const ArchiveConfig();
@@ -155,8 +177,11 @@ class AppController extends ChangeNotifier {
   AppLanguage get language => _language;
   S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
+  StudioWorkspaceMode get studioMode => _studioMode;
   bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
+  bool get showStoryShelfPane => _showStoryShelfPane;
+  bool get showStoryInspectorPane => _showStoryInspectorPane;
   int get libraryTabIndex => _libraryTabIndex;
   int get managerTabIndex => _managerTabIndex;
 
@@ -164,6 +189,7 @@ class AppController extends ChangeNotifier {
   bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
   String get apiBaseUrl => _apiBaseUrl;
   String get imageBaseUrl => _imageBaseUrl;
+  String get textBaseUrl => _textBaseUrl;
   AccountSubscription? get subscription => _subscription;
   bool get isAuthenticating => _isAuthenticating;
   String? get authError => _authError;
@@ -210,6 +236,29 @@ class AppController extends ChangeNotifier {
 
   List<AiConvertResult> get aiHistory => List.unmodifiable(_aiHistory);
   bool get isConvertingAi => _isConvertingAi;
+  String? consumePendingAiSourceText() {
+    final text = _pendingAiSourceText;
+    _pendingAiSourceText = null;
+    return text;
+  }
+
+  List<StoryDocument> get stories => List.unmodifiable(_stories);
+  StoryDocument get activeStory {
+    if (_stories.isEmpty) {
+      _stories = StorageService.defaultStarterStories();
+    }
+    for (final s in _stories) {
+      if (s.id == _activeStoryId) return s;
+    }
+    return _stories.first;
+  }
+
+  StoryGenerationConfig get storyConfig => _storyConfig;
+  bool get isGeneratingStory => _isGeneratingStory;
+  String? get storyError => _storyError;
+  bool get storyNeedsSubscriptionHint => _storyNeedsSubscriptionHint;
+  bool get canUndoStory => _lastStoryUndoContent != null;
+  int get storyContentVersion => _storyContentVersion;
 
   ArchiveConfig get archive => _archive;
   GoogleDriveConfig get drive => _drive;
@@ -244,6 +293,9 @@ class AppController extends ChangeNotifier {
   NovelAiImageService get _imageService =>
       _customImageService ?? NovelAiImageService(imageBaseUrl: _imageBaseUrl);
 
+  NovelAiTextService get _textService =>
+      _customTextService ?? NovelAiTextService(textBaseUrl: _textBaseUrl);
+
   Future<void> initialize() async {
     final state = await _storage.load();
     _themePreset = state.themePreset;
@@ -252,6 +304,7 @@ class AppController extends ChangeNotifier {
     _novelAiToken = state.novelAiToken;
     _apiBaseUrl = state.apiBaseUrl;
     _imageBaseUrl = state.imageBaseUrl;
+    _textBaseUrl = state.textBaseUrl;
     _subscription = state.subscription;
     _archive = state.archive;
     _drive = state.drive;
@@ -266,6 +319,12 @@ class AppController extends ChangeNotifier {
     _usageEvents = List<UsageEvent>.from(state.usageEvents);
     _favoriteImagePaths = Set<String>.from(state.favoriteImagePaths);
     _customEstimateCost = state.customEstimateCost;
+    _stories = state.stories.isEmpty
+        ? StorageService.defaultStarterStories()
+        : List<StoryDocument>.from(state.stories);
+    _activeStoryId = state.activeStoryId ?? _stories.first.id;
+    _storyConfig = state.storyConfig;
+    _storyContentVersion++;
 
     try {
       _resolvedSaveRootDir = await _archiveService.resolveDefaultRootDir();
@@ -307,6 +366,7 @@ class AppController extends ChangeNotifier {
           novelAiToken: _novelAiToken,
           apiBaseUrl: _apiBaseUrl,
           imageBaseUrl: _imageBaseUrl,
+          textBaseUrl: _textBaseUrl,
           subscription: _subscription,
           archive: _archive,
           drive: _drive,
@@ -319,6 +379,9 @@ class AppController extends ChangeNotifier {
           usageEvents: _usageEvents,
           favoriteImagePaths: _favoriteImagePaths,
           customEstimateCost: _customEstimateCost,
+          stories: _stories,
+          activeStoryId: _activeStoryId,
+          storyConfig: _storyConfig,
         ),
       );
     } catch (_) {
@@ -374,8 +437,28 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  void setStudioMode(StudioWorkspaceMode mode) {
+    if (_studioMode == mode) return;
+    _studioMode = mode;
+    notifyListeners();
+  }
+
   void toggleLibraryPane() {
-    _showLibraryPane = !_showLibraryPane;
+    if (_studioMode == StudioWorkspaceMode.story) {
+      _showStoryShelfPane = !_showStoryShelfPane;
+    } else {
+      _showLibraryPane = !_showLibraryPane;
+    }
+    notifyListeners();
+  }
+
+  void toggleStoryShelfPane() {
+    _showStoryShelfPane = !_showStoryShelfPane;
+    notifyListeners();
+  }
+
+  void toggleStoryInspectorPane() {
+    _showStoryInspectorPane = !_showStoryInspectorPane;
     notifyListeners();
   }
 
@@ -492,15 +575,315 @@ class AppController extends ChangeNotifier {
     await _persist();
   }
 
-  void updateEndpoints({required String apiUrl, required String imageUrl}) {
+  void updateEndpoints({
+    required String apiUrl,
+    required String imageUrl,
+    String? textUrl,
+  }) {
     _apiBaseUrl = apiUrl.trim().isEmpty
         ? NovelAiAuthService.defaultApiBaseUrl
         : apiUrl.trim();
     _imageBaseUrl = imageUrl.trim().isEmpty
         ? NovelAiImageService.defaultImageBaseUrl
         : imageUrl.trim();
+    if (textUrl != null) {
+      _textBaseUrl = textUrl.trim().isEmpty
+          ? NovelAiTextService.defaultTextBaseUrl
+          : textUrl.trim();
+    }
     notifyListeners();
     unawaited(_persist());
+  }
+
+  // ---- Storyteller (Text Generation) ----
+
+  void selectStory(String id) {
+    if (_activeStoryId == id) return;
+    _activeStoryId = id;
+    _lastStoryUndoContent = null;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  StoryDocument createBlankStory({String? title}) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final doc = StoryDocument(
+      id: _uuid.v4(),
+      title: title ?? (strings.zh ? '未命名故事' : 'Untitled Story'),
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    _stories = [doc, ..._stories];
+    _activeStoryId = doc.id;
+    _lastStoryUndoContent = null;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+    return doc;
+  }
+
+  StoryDocument createStoryFromTemplate(StoryStarterTemplate tpl) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final doc = StoryDocument(
+      id: _uuid.v4(),
+      title: tpl.title,
+      content: tpl.opening,
+      memory: tpl.memory,
+      authorsNote: tpl.authorsNote,
+      lorebook: tpl.lorebook
+          .map((e) => e.copyWith(id: _uuid.v4()))
+          .toList(growable: false),
+      adventureMode: tpl.adventureMode,
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    _stories = [doc, ..._stories];
+    _activeStoryId = doc.id;
+    _lastStoryUndoContent = null;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+    return doc;
+  }
+
+  void duplicateStory(String id) {
+    final idx = _stories.indexWhere((s) => s.id == id);
+    if (idx < 0) return;
+    final src = _stories[idx];
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final copy = src.copyWith(
+      id: _uuid.v4(),
+      title: '${src.title} (${strings.zh ? "副本" : "Copy"})',
+      createdAtMs: now,
+      updatedAtMs: now,
+    );
+    _stories = [copy, ..._stories];
+    _activeStoryId = copy.id;
+    _lastStoryUndoContent = null;
+    _storyContentVersion++;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void deleteStory(String id) {
+    _stories = _stories.where((s) => s.id != id).toList();
+    if (_stories.isEmpty) {
+      _stories = StorageService.defaultStarterStories();
+    }
+    if (_activeStoryId == id) {
+      _activeStoryId = _stories.first.id;
+      _lastStoryUndoContent = null;
+      _storyContentVersion++;
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void updateActiveStory(
+    StoryDocument next, {
+    bool bumpContentVersion = false,
+  }) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final stamped = next.copyWith(updatedAtMs: now);
+    final idx = _stories.indexWhere((s) => s.id == stamped.id);
+    if (idx >= 0) {
+      final list = List<StoryDocument>.from(_stories);
+      list[idx] = stamped;
+      _stories = list;
+    } else {
+      _stories = [stamped, ..._stories];
+    }
+    _activeStoryId = stamped.id;
+    if (bumpContentVersion) {
+      _storyContentVersion++;
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void upsertLorebookEntry(LorebookEntry entry) {
+    final cur = activeStory;
+    final resolved = entry.id.isEmpty ? entry.copyWith(id: _uuid.v4()) : entry;
+    final list = List<LorebookEntry>.from(cur.lorebook);
+    final idx = list.indexWhere((e) => e.id == resolved.id);
+    if (idx >= 0) {
+      list[idx] = resolved;
+    } else {
+      list.add(resolved);
+    }
+    updateActiveStory(cur.copyWith(lorebook: list));
+  }
+
+  void deleteLorebookEntry(String entryId) {
+    final cur = activeStory;
+    updateActiveStory(
+      cur.copyWith(
+        lorebook: cur.lorebook.where((e) => e.id != entryId).toList(),
+      ),
+    );
+  }
+
+  void updateStoryConfig(StoryGenerationConfig next) {
+    _storyConfig = next;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void stopStoryGeneration() {
+    if (_isGeneratingStory) {
+      _cancelStoryRequested = true;
+      notifyListeners();
+    }
+  }
+
+  void undoLastStoryContinuation() {
+    final prev = _lastStoryUndoContent;
+    if (prev == null || _isGeneratingStory) return;
+    _lastStoryUndoContent = null;
+    updateActiveStory(
+      activeStory.copyWith(content: prev),
+      bumpContentVersion: true,
+    );
+  }
+
+  Future<void> retryLastStoryContinuation() async {
+    final prev = _lastStoryUndoContent;
+    if (prev == null || _isGeneratingStory) return;
+    updateActiveStory(
+      activeStory.copyWith(content: prev),
+      bumpContentVersion: true,
+    );
+    await continueStory(guidance: _lastStoryGuidance);
+  }
+
+  Future<void> continueStory({String guidance = ''}) async {
+    if (_isGeneratingStory) return;
+    final current = activeStory;
+    final cleanGuidance = guidance.trim();
+    if (current.content.trim().isEmpty && cleanGuidance.isEmpty) {
+      _storyError = strings.zh
+          ? '请先写几句故事开头，或在左侧点击一个开篇模板试试。'
+          : 'Write an opening paragraph or pick a starter template first.';
+      notifyListeners();
+      return;
+    }
+
+    _isGeneratingStory = true;
+    _cancelStoryRequested = false;
+    _storyError = null;
+    _storyNeedsSubscriptionHint = false;
+    _lastStoryUndoContent = current.content;
+    _lastStoryGuidance = cleanGuidance;
+
+    // In Text Adventure mode, append the player's action cleanly into the story
+    // so it reads like a natural interactive RPG transcript.
+    var workingDoc = current;
+    if (workingDoc.adventureMode && cleanGuidance.isNotEmpty) {
+      final sep =
+          workingDoc.content.isEmpty || workingDoc.content.endsWith('\n')
+          ? ''
+          : '\n\n';
+      workingDoc = workingDoc.copyWith(
+        content: '${workingDoc.content}$sep> $cleanGuidance\n\n',
+      );
+      updateActiveStory(workingDoc, bumpContentVersion: true);
+    }
+
+    final assembled = StoryContextBuilder.assemble(
+      workingDoc,
+      guidance: workingDoc.adventureMode ? '' : cleanGuidance,
+      maxChars: _storyConfig.model.maxContextChars,
+    );
+    notifyListeners();
+
+    try {
+      if (_storyConfig.backend == StoryEngineBackend.customAi) {
+        final profile = activeAiProfile;
+        if (profile == null) {
+          throw const NovelAiTextException(
+            '尚未配置自定义 AI 接口，请先在「设置 → AI 接口」中添加（支持 DeepSeek / OpenAI / Gemini / Claude）。',
+          );
+        }
+        final generated = await _textService.generateWithCustomAi(
+          profile: profile,
+          doc: workingDoc,
+          context: assembled,
+          config: _storyConfig,
+          guidance: workingDoc.adventureMode ? '' : cleanGuidance,
+        );
+        if (_cancelStoryRequested) return;
+        if (generated.isNotEmpty) {
+          final merged = _appendStoryChunk(workingDoc.content, generated);
+          updateActiveStory(
+            workingDoc.copyWith(content: merged),
+            bumpContentVersion: true,
+          );
+        }
+      } else {
+        final stream = _textService.generateStream(
+          token: _novelAiToken,
+          input: assembled.promptText,
+          config: _storyConfig,
+        );
+        var buffer = workingDoc.content;
+        var receivedAny = false;
+        await for (final chunk in stream) {
+          if (_cancelStoryRequested) break;
+          if (chunk.isEmpty) continue;
+          receivedAny = true;
+          buffer = '$buffer$chunk';
+          updateActiveStory(
+            workingDoc.copyWith(content: buffer),
+            bumpContentVersion: true,
+          );
+        }
+        if (!receivedAny && !_cancelStoryRequested) {
+          _storyError = strings.zh
+              ? '模型未返回新文本，可以换一个引导句或重试。'
+              : 'Model returned empty output. Try retrying.';
+        }
+      }
+    } on NovelAiTextException catch (e) {
+      _storyError = e.message;
+      _storyNeedsSubscriptionHint = e.needsSubscription;
+    } catch (e) {
+      _storyError = e.toString();
+    } finally {
+      _isGeneratingStory = false;
+      _cancelStoryRequested = false;
+      notifyListeners();
+      unawaited(_persist());
+    }
+  }
+
+  static String _appendStoryChunk(String existing, String addition) {
+    if (existing.isEmpty) return addition.trimLeft();
+    if (existing.endsWith('\n') || addition.startsWith('\n')) {
+      return '$existing$addition';
+    }
+    return '$existing$addition';
+  }
+
+  /// Sends a story excerpt to Image Studio's AI Prompt Converter so the user
+  /// can illustrate any scene from their story in one click.
+  void sendStoryExcerptToImageStudio(String excerpt) {
+    final trimmed = excerpt.trim();
+    if (trimmed.isEmpty) return;
+    _pendingAiSourceText = trimmed;
+    _destination = AppDestination.studio;
+    _studioMode = StudioWorkspaceMode.image;
+    _showLibraryPane = true;
+    _libraryTabIndex = 1; // AI Converter tab
+    notifyListeners();
   }
 
   void updateProxyConfig(NetworkProxyConfig next) {
@@ -1910,6 +2293,28 @@ class AppController extends ChangeNotifier {
     await targetFile.writeAsBytes(bytes, flush: true);
     unawaited(refreshGallery());
     return targetFile.path;
+  }
+
+  Future<void> deleteCloudImage(
+    DriveCloudImage img, {
+    bool permanent = false,
+  }) async {
+    if (!_drive.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    final updated = await _driveService.deleteFile(
+      config: _drive,
+      fileId: img.id,
+      permanent: permanent,
+    );
+    _acceptDriveToken(updated);
+    _cloudImages = _cloudImages.where((e) => e.id != img.id).toList();
+    _cloudImageCache.remove(img.id);
+    _driveStatusMessage = permanent
+        ? '已从 Google Drive 永久删除：${img.name}'
+        : '已将云端图片移入 Google Drive 回收站：${img.name}';
+    notifyListeners();
+    await _persist();
   }
 
   Future<int> syncCloudImagesToLocal({int limit = 40}) async {

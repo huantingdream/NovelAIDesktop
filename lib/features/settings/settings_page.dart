@@ -36,6 +36,7 @@ class _SettingsPageState extends State<SettingsPage> {
   late final TextEditingController _driveFolderCtrl;
   late final TextEditingController _apiBaseCtrl;
   late final TextEditingController _imageBaseCtrl;
+  late final TextEditingController _textBaseCtrl;
   late final TextEditingController _proxyUrlCtrl;
   late final TextEditingController _proxyBypassCtrl;
   bool _testingProxy = false;
@@ -52,6 +53,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _driveFolderCtrl = TextEditingController(text: c.drive.rootFolderName);
     _apiBaseCtrl = TextEditingController(text: c.apiBaseUrl);
     _imageBaseCtrl = TextEditingController(text: c.imageBaseUrl);
+    _textBaseCtrl = TextEditingController(text: c.textBaseUrl);
     _proxyUrlCtrl = TextEditingController(text: c.proxy.customUrl);
     _proxyBypassCtrl = TextEditingController(text: c.proxy.bypassHosts);
   }
@@ -65,6 +67,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _driveFolderCtrl.dispose();
     _apiBaseCtrl.dispose();
     _imageBaseCtrl.dispose();
+    _textBaseCtrl.dispose();
     _proxyUrlCtrl.dispose();
     _proxyBypassCtrl.dispose();
     super.dispose();
@@ -1705,6 +1708,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   labelText: 'Image Generation API Base URL',
                 ),
               ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _textBaseCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Text Generation API Base URL',
+                ),
+              ),
               const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerRight,
@@ -1713,6 +1723,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     c.updateEndpoints(
                       apiUrl: _apiBaseCtrl.text,
                       imageUrl: _imageBaseCtrl.text,
+                      textUrl: _textBaseCtrl.text,
                     );
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(

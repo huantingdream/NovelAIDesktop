@@ -133,6 +133,118 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
+  Future<bool> _confirmDeleteCloud(DriveCloudImage item) async {
+    final zh = widget.controller.strings.zh;
+    var permanent = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: Text(zh ? '删除 Google Drive 云端图片？' : 'Delete Cloud Image?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                zh ? '将删除云端文件：${item.name}' : 'Delete Drive file: ${item.name}',
+              ),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                value: permanent,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
+                title: Text(
+                  zh
+                      ? '彻底永久删除（不勾选则移入 Drive 回收站，可随时还原）'
+                      : 'Permanently delete (unchecked moves to Drive Trash)',
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+                onChanged: (v) => setS(() => permanent = v ?? false),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(zh ? '取消' : 'Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(
+                permanent
+                    ? (zh ? '永久删除' : 'Delete Forever')
+                    : (zh ? '移入回收站' : 'Move to Trash'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return false;
+    try {
+      await widget.controller.deleteCloudImage(item, permanent: permanent);
+      if (_selectedCloudId == item.id && mounted) {
+        setState(() => _selectedCloudId = null);
+      }
+      if (!mounted) return true;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            permanent
+                ? (zh ? '已永久删除云端图片：${item.name}' : 'Deleted ${item.name}')
+                : (zh
+                      ? '已移入 Google Drive 回收站：${item.name}'
+                      : 'Moved ${item.name} to Drive Trash'),
+          ),
+        ),
+      );
+      return true;
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+      return false;
+    }
+  }
+
+  void _openLocalLightbox(List<GalleryItem> list, int initialIndex) {
+    if (list.isEmpty) return;
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.90),
+      builder: (_) => _LocalImageLightbox(
+        controller: widget.controller,
+        items: list,
+        initialIndex: initialIndex.clamp(0, list.length - 1),
+        onDelete: (item) async {
+          await _confirmDelete(item);
+          return !widget.controller.galleryItems.any(
+            (e) => e.path == item.path,
+          );
+        },
+      ),
+    );
+  }
+
+  void _openCloudLightbox(List<DriveCloudImage> list, int initialIndex) {
+    if (list.isEmpty) return;
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.90),
+      builder: (_) => _CloudImageLightbox(
+        controller: widget.controller,
+        items: list,
+        initialIndex: initialIndex.clamp(0, list.length - 1),
+        onDelete: _confirmDeleteCloud,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -428,6 +540,10 @@ class _GalleryPageState extends State<GalleryPage> {
               item: item,
               active: active,
               onTap: () => _selectLocalItem(item),
+              onDoubleTap: () {
+                _selectLocalItem(item);
+                _openLocalLightbox(filtered, idx);
+              },
               onToggleFavorite: () => c.toggleFavoriteImage(item.path),
             );
           },
@@ -437,6 +553,9 @@ class _GalleryPageState extends State<GalleryPage> {
           return grid;
         }
 
+        final selectedIdx = filtered.indexWhere(
+          (e) => e.path == selectedItem.path,
+        );
         return Row(
           children: [
             Expanded(child: grid),
@@ -445,7 +564,15 @@ class _GalleryPageState extends State<GalleryPage> {
               width: 350,
               child: Material(
                 color: palette.panelBg,
-                child: _buildLocalInspector(context, selectedItem, zh),
+                child: _buildLocalInspector(
+                  context,
+                  selectedItem,
+                  zh,
+                  onZoom: () => _openLocalLightbox(
+                    filtered,
+                    selectedIdx < 0 ? 0 : selectedIdx,
+                  ),
+                ),
               ),
             ),
           ],
@@ -638,6 +765,10 @@ class _GalleryPageState extends State<GalleryPage> {
               accessToken: c.drive.accessToken,
               active: active,
               onTap: () => _selectCloudItem(img),
+              onDoubleTap: () {
+                _selectCloudItem(img);
+                _openCloudLightbox(filtered, idx);
+              },
             );
           },
         );
@@ -646,6 +777,9 @@ class _GalleryPageState extends State<GalleryPage> {
           return grid;
         }
 
+        final selectedCloudIdx = filtered.indexWhere(
+          (e) => e.id == selectedCloud.id,
+        );
         return Row(
           children: [
             Expanded(child: grid),
@@ -654,7 +788,15 @@ class _GalleryPageState extends State<GalleryPage> {
               width: 350,
               child: Material(
                 color: palette.panelBg,
-                child: _buildCloudInspector(context, selectedCloud, zh),
+                child: _buildCloudInspector(
+                  context,
+                  selectedCloud,
+                  zh,
+                  onZoom: () => _openCloudLightbox(
+                    filtered,
+                    selectedCloudIdx < 0 ? 0 : selectedCloudIdx,
+                  ),
+                ),
               ),
             ),
           ],
@@ -663,7 +805,12 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
-  Widget _buildLocalInspector(BuildContext context, GalleryItem item, bool zh) {
+  Widget _buildLocalInspector(
+    BuildContext context,
+    GalleryItem item,
+    bool zh, {
+    required VoidCallback onZoom,
+  }) {
     final c = widget.controller;
     final meta = item.meta;
     final palette = StudioPalette.of(context);
@@ -683,21 +830,37 @@ class _GalleryPageState extends State<GalleryPage> {
               border: Border.all(color: palette.hairline),
             ),
             clipBehavior: Clip.antiAlias,
-            child: InteractiveViewer(
-              maxScale: 4,
-              child: Image.file(
-                File(item.path),
-                fit: BoxFit.contain,
-                filterQuality: FilterQuality.medium,
-                frameBuilder: (ctx, child, frame, wasSync) {
-                  if (wasSync) return child;
-                  return AnimatedOpacity(
-                    opacity: frame == null ? 0 : 1,
-                    duration: const Duration(milliseconds: 160),
-                    child: child,
-                  );
-                },
-              ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                GestureDetector(
+                  onDoubleTap: onZoom,
+                  child: InteractiveViewer(
+                    maxScale: 4,
+                    child: Image.file(
+                      File(item.path),
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.medium,
+                      frameBuilder: (ctx, child, frame, wasSync) {
+                        if (wasSync) return child;
+                        return AnimatedOpacity(
+                          opacity: frame == null ? 0 : 1,
+                          duration: const Duration(milliseconds: 160),
+                          child: child,
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                Positioned(
+                  right: 8,
+                  bottom: 8,
+                  child: _PreviewZoomBadge(
+                    label: zh ? '放大查看' : 'Zoom',
+                    onTap: onZoom,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(height: 10),
@@ -719,6 +882,12 @@ class _GalleryPageState extends State<GalleryPage> {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: zh ? '全屏放大查看' : 'Fullscreen zoom',
+                onPressed: onZoom,
+                icon: const Icon(Icons.zoom_in_rounded, size: 18),
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
@@ -765,13 +934,19 @@ class _GalleryPageState extends State<GalleryPage> {
   Widget _buildCloudInspector(
     BuildContext context,
     DriveCloudImage item,
-    bool zh,
-  ) {
+    bool zh, {
+    required VoidCallback onZoom,
+  }) {
     final c = widget.controller;
     final palette = StudioPalette.of(context);
+    final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final bytes = c.cachedCloudImageBytes(item.id);
     final loading = c.isLoadingCloudImage(item.id);
+    final hiResThumb = item.thumbnailLink?.replaceFirst(
+      RegExp(r'=s\d+$'),
+      '=s1200',
+    );
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -786,16 +961,42 @@ class _GalleryPageState extends State<GalleryPage> {
               border: Border.all(color: palette.hairline),
             ),
             clipBehavior: Clip.antiAlias,
-            child: bytes != null
-                ? InteractiveViewer(
-                    maxScale: 4,
-                    child: Image.memory(
-                      bytes,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.medium,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (bytes != null)
+                  GestureDetector(
+                    onDoubleTap: onZoom,
+                    child: InteractiveViewer(
+                      maxScale: 4,
+                      child: Image.memory(
+                        bytes,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                      ),
                     ),
                   )
-                : Center(
+                else if (hiResThumb != null && hiResThumb.isNotEmpty)
+                  GestureDetector(
+                    onDoubleTap: onZoom,
+                    child: Image.network(
+                      hiResThumb,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.medium,
+                      headers: c.drive.accessToken.isNotEmpty
+                          ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
+                          : null,
+                      errorBuilder: (_, _, _) => Center(
+                        child: Icon(
+                          Icons.cloud_download_outlined,
+                          size: 32,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  Center(
                     child: loading
                         ? const CircularProgressIndicator(strokeWidth: 2)
                         : Icon(
@@ -804,6 +1005,16 @@ class _GalleryPageState extends State<GalleryPage> {
                             color: palette.mutedText,
                           ),
                   ),
+                Positioned(
+                  right: 8,
+                  bottom: 8,
+                  child: _PreviewZoomBadge(
+                    label: zh ? '放大查看' : 'Zoom',
+                    onTap: onZoom,
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           Row(
@@ -826,6 +1037,12 @@ class _GalleryPageState extends State<GalleryPage> {
                     ),
                   ],
                 ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: zh ? '全屏放大查看' : 'Fullscreen zoom',
+                onPressed: onZoom,
+                icon: const Icon(Icons.zoom_in_rounded, size: 18),
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
@@ -856,6 +1073,16 @@ class _GalleryPageState extends State<GalleryPage> {
                   onPressed: () => PlatformOpener.openUrl(item.webViewLink!),
                   icon: const Icon(Icons.open_in_new_rounded, size: 16),
                 ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: zh ? '删除云端图片' : 'Delete cloud image',
+                onPressed: () => unawaited(_confirmDeleteCloud(item)),
+                icon: Icon(
+                  Icons.delete_outline,
+                  size: 17,
+                  color: colorScheme.error,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1076,12 +1303,14 @@ class _GalleryThumbCard extends StatefulWidget {
     required this.item,
     required this.active,
     required this.onTap,
+    required this.onDoubleTap,
     required this.onToggleFavorite,
   });
 
   final GalleryItem item;
   final bool active;
   final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
   final VoidCallback onToggleFavorite;
 
   @override
@@ -1103,6 +1332,7 @@ class _GalleryThumbCardState extends State<_GalleryThumbCard> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        onDoubleTap: widget.onDoubleTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           decoration: BoxDecoration(
@@ -1214,6 +1444,7 @@ class _CloudThumbCard extends StatefulWidget {
     required this.accessToken,
     required this.active,
     required this.onTap,
+    required this.onDoubleTap,
   });
 
   final DriveCloudImage image;
@@ -1221,6 +1452,7 @@ class _CloudThumbCard extends StatefulWidget {
   final String accessToken;
   final bool active;
   final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
 
   @override
   State<_CloudThumbCard> createState() => _CloudThumbCardState();
@@ -1245,6 +1477,7 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        onDoubleTap: widget.onDoubleTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
           decoration: BoxDecoration(
@@ -1405,6 +1638,633 @@ class _MetaTextBox extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PreviewZoomBadge extends StatelessWidget {
+  const _PreviewZoomBadge({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.zoom_in_rounded, size: 14, color: Colors.white),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LightboxShell extends StatefulWidget {
+  const _LightboxShell({
+    required this.title,
+    required this.subtitle,
+    required this.index,
+    required this.total,
+    required this.zh,
+    required this.imageChild,
+    required this.actions,
+    required this.onPrev,
+    required this.onNext,
+  });
+
+  final String title;
+  final String subtitle;
+  final int index;
+  final int total;
+  final bool zh;
+  final Widget imageChild;
+  final List<Widget> actions;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
+
+  @override
+  State<_LightboxShell> createState() => _LightboxShellState();
+}
+
+class _LightboxShellState extends State<_LightboxShell> {
+  final TransformationController _transformCtrl = TransformationController();
+  double _scale = 1.0;
+
+  @override
+  void didUpdateWidget(covariant _LightboxShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index || oldWidget.title != widget.title) {
+      _resetZoom();
+    }
+  }
+
+  @override
+  void dispose() {
+    _transformCtrl.dispose();
+    super.dispose();
+  }
+
+  void _setScale(double next) {
+    final clamped = next.clamp(0.5, 8.0);
+    _transformCtrl.value = Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    setState(() => _scale = clamped);
+  }
+
+  void _resetZoom() {
+    _transformCtrl.value = Matrix4.identity();
+    setState(() => _scale = 1.0);
+  }
+
+  void _toggleDoubleTapZoom() {
+    if (_scale > 1.2) {
+      _resetZoom();
+    } else {
+      _setScale(2.5);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = widget.zh;
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () =>
+            Navigator.of(context).pop(),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+            widget.onPrev?.call(),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+            widget.onNext?.call(),
+        const SingleActivator(LogicalKeyboardKey.equal): () =>
+            _setScale(_scale * 1.25),
+        const SingleActivator(LogicalKeyboardKey.minus): () =>
+            _setScale(_scale / 1.25),
+        const SingleActivator(LogicalKeyboardKey.digit0): _resetZoom,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Material(
+          color: Colors.transparent,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                onDoubleTap: _toggleDoubleTapZoom,
+                child: InteractiveViewer(
+                  transformationController: _transformCtrl,
+                  minScale: 0.5,
+                  maxScale: 8.0,
+                  boundaryMargin: const EdgeInsets.all(double.infinity),
+                  onInteractionUpdate: (_) {
+                    final s = _transformCtrl.value.getMaxScaleOnAxis();
+                    if ((s - _scale).abs() > 0.01) {
+                      setState(() => _scale = s);
+                    }
+                  },
+                  child: Center(child: widget.imageChild),
+                ),
+              ),
+              // Top bar
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.78),
+                        Colors.black.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              '${widget.index + 1} / ${widget.total} · ${widget.subtitle}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.72),
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      _LightboxIconBtn(
+                        icon: Icons.zoom_out_rounded,
+                        tooltip: zh ? '缩小 (-)' : 'Zoom out (-)',
+                        onTap: () => _setScale(_scale / 1.25),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: GestureDetector(
+                          onTap: _resetZoom,
+                          child: Text(
+                            '${(_scale * 100).round()}%',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontFamily: 'JetBrainsMono',
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                      _LightboxIconBtn(
+                        icon: Icons.zoom_in_rounded,
+                        tooltip: zh ? '放大 (+)' : 'Zoom in (+)',
+                        onTap: () => _setScale(_scale * 1.25),
+                      ),
+                      _LightboxIconBtn(
+                        icon: Icons.fit_screen_rounded,
+                        tooltip: zh ? '适应窗口 (0)' : 'Reset zoom (0)',
+                        onTap: _resetZoom,
+                      ),
+                      const SizedBox(width: 8),
+                      ...widget.actions,
+                      const SizedBox(width: 6),
+                      _LightboxIconBtn(
+                        icon: Icons.close_rounded,
+                        tooltip: zh ? '关闭 (Esc)' : 'Close (Esc)',
+                        onTap: () => Navigator.of(context).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // Prev / Next arrows
+              if (widget.onPrev != null)
+                Positioned(
+                  left: 16,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: _LightboxNavArrow(
+                      icon: Icons.chevron_left_rounded,
+                      onTap: widget.onPrev!,
+                    ),
+                  ),
+                ),
+              if (widget.onNext != null)
+                Positioned(
+                  right: 16,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: _LightboxNavArrow(
+                      icon: Icons.chevron_right_rounded,
+                      onTap: widget.onNext!,
+                    ),
+                  ),
+                ),
+              // Bottom tip
+              Positioned(
+                bottom: 14,
+                left: 0,
+                right: 0,
+                child: IgnorePointer(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        zh ? '滚轮缩放 · 拖拽平移 · 双击切换 2.5× · ←/→ 切图 · Esc 关闭' : 'Scroll to zoom · Drag to pan · Double-click 2.5× · ←/→ navigate · Esc close',
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.8),
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LightboxIconBtn extends StatelessWidget {
+  const _LightboxIconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.color,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: IconButton(
+        onPressed: onTap,
+        icon: Icon(icon, size: 19, color: color ?? Colors.white),
+      ),
+    );
+  }
+}
+
+class _LightboxNavArrow extends StatelessWidget {
+  const _LightboxNavArrow({required this.icon, required this.onTap});
+
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.52),
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+          ),
+          child: Icon(icon, size: 26, color: Colors.white),
+        ),
+      ),
+    );
+  }
+}
+
+class _LocalImageLightbox extends StatefulWidget {
+  const _LocalImageLightbox({
+    required this.controller,
+    required this.items,
+    required this.initialIndex,
+    required this.onDelete,
+  });
+
+  final AppController controller;
+  final List<GalleryItem> items;
+  final int initialIndex;
+  final Future<bool> Function(GalleryItem item) onDelete;
+
+  @override
+  State<_LocalImageLightbox> createState() => _LocalImageLightboxState();
+}
+
+class _LocalImageLightboxState extends State<_LocalImageLightbox> {
+  late List<GalleryItem> _items;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = List<GalleryItem>.from(widget.items);
+    _index = widget.initialIndex.clamp(0, _items.length - 1);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final item = _items[_index];
+    final isFav =
+        c.galleryItems
+            .where((e) => e.path == item.path)
+            .firstOrNull
+            ?.isFavorite ??
+        item.isFavorite;
+
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) => _LightboxShell(
+        title: item.fileName,
+        subtitle: '${item.folderName} · ${(item.fileSize / 1024).round()} KB',
+        index: _index,
+        total: _items.length,
+        zh: zh,
+        imageChild: Image.file(
+          File(item.path),
+          fit: BoxFit.contain,
+          filterQuality: FilterQuality.high,
+        ),
+        onPrev: _index > 0 ? () => setState(() => _index--) : null,
+        onNext: _index < _items.length - 1
+            ? () => setState(() => _index++)
+            : null,
+        actions: [
+          _LightboxIconBtn(
+            icon: isFav
+                ? Icons.favorite_rounded
+                : Icons.favorite_border_rounded,
+            color: isFav ? Colors.pinkAccent : Colors.white,
+            tooltip: zh ? '收藏' : 'Favorite',
+            onTap: () => c.toggleFavoriteImage(item.path),
+          ),
+          _LightboxIconBtn(
+            icon: Icons.folder_open_rounded,
+            tooltip: zh ? '在系统文件夹中显示' : 'Reveal in folder',
+            onTap: () => PlatformOpener.revealFile(item.path),
+          ),
+          _LightboxIconBtn(
+            icon: Icons.delete_outline_rounded,
+            color: const Color(0xFFF87171),
+            tooltip: zh ? '删除本地图片' : 'Delete image',
+            onTap: () async {
+              final deleted = await widget.onDelete(item);
+              if (!deleted || !mounted) return;
+              setState(() {
+                _items.removeAt(_index);
+                if (_items.isEmpty) {
+                  Navigator.of(context).pop();
+                } else if (_index >= _items.length) {
+                  _index = _items.length - 1;
+                }
+              });
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CloudImageLightbox extends StatefulWidget {
+  const _CloudImageLightbox({
+    required this.controller,
+    required this.items,
+    required this.initialIndex,
+    required this.onDelete,
+  });
+
+  final AppController controller;
+  final List<DriveCloudImage> items;
+  final int initialIndex;
+  final Future<bool> Function(DriveCloudImage item) onDelete;
+
+  @override
+  State<_CloudImageLightbox> createState() => _CloudImageLightboxState();
+}
+
+class _CloudImageLightboxState extends State<_CloudImageLightbox> {
+  late List<DriveCloudImage> _items;
+  late int _index;
+
+  @override
+  void initState() {
+    super.initState();
+    _items = List<DriveCloudImage>.from(widget.items);
+    _index = widget.initialIndex.clamp(0, _items.length - 1);
+    _ensureCurrentLoaded();
+  }
+
+  void _ensureCurrentLoaded() {
+    if (_items.isEmpty) return;
+    final current = _items[_index];
+    if (widget.controller.cachedCloudImageBytes(current.id) == null) {
+      unawaited(widget.controller.loadCloudImageBytes(current));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final item = _items[_index];
+
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final bytes = c.cachedCloudImageBytes(item.id);
+        final loading = c.isLoadingCloudImage(item.id);
+        final hiResThumb = item.thumbnailLink?.replaceFirst(
+          RegExp(r'=s\d+$'),
+          '=s1600',
+        );
+
+        Widget imgWidget;
+        if (bytes != null) {
+          imgWidget = Image.memory(
+            bytes,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+          );
+        } else if (hiResThumb != null && hiResThumb.isNotEmpty) {
+          imgWidget = Stack(
+            alignment: Alignment.center,
+            children: [
+              Image.network(
+                hiResThumb,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+                headers: c.drive.accessToken.isNotEmpty
+                    ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
+                    : null,
+              ),
+              if (loading)
+                Positioned(
+                  bottom: 52,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          zh ? '正在加载无损原图…' : 'Loading lossless PNG…',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        } else {
+          imgWidget = const CircularProgressIndicator(color: Colors.white);
+        }
+
+        return _LightboxShell(
+          title: item.name,
+          subtitle:
+              'Drive/${item.folderPath} · ${(item.size / 1024).round()} KB${bytes != null ? (zh ? " · 无损原图" : " · Lossless") : ""}',
+          index: _index,
+          total: _items.length,
+          zh: zh,
+          imageChild: imgWidget,
+          onPrev: _index > 0
+              ? () {
+                  setState(() => _index--);
+                  _ensureCurrentLoaded();
+                }
+              : null,
+          onNext: _index < _items.length - 1
+              ? () {
+                  setState(() => _index++);
+                  _ensureCurrentLoaded();
+                }
+              : null,
+          actions: [
+            _LightboxIconBtn(
+              icon: Icons.download_rounded,
+              tooltip: zh ? '保存到本地画廊' : 'Save to local gallery',
+              onTap: () async {
+                try {
+                  final saved = await c.downloadCloudImageToLocal(item);
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        zh ? '已保存至本地：$saved' : 'Saved locally: $saved',
+                      ),
+                    ),
+                  );
+                } catch (e) {
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text(e.toString())));
+                }
+              },
+            ),
+            if (item.webViewLink != null)
+              _LightboxIconBtn(
+                icon: Icons.open_in_new_rounded,
+                tooltip: zh ? '在 Google Drive 中打开' : 'Open in Drive',
+                onTap: () => PlatformOpener.openUrl(item.webViewLink!),
+              ),
+            _LightboxIconBtn(
+              icon: Icons.delete_outline_rounded,
+              color: const Color(0xFFF87171),
+              tooltip: zh ? '删除云端图片' : 'Delete cloud image',
+              onTap: () async {
+                final deleted = await widget.onDelete(item);
+                if (!deleted || !mounted) return;
+                setState(() {
+                  _items.removeAt(_index);
+                  if (_items.isEmpty) {
+                    Navigator.of(context).pop();
+                  } else if (_index >= _items.length) {
+                    _index = _items.length - 1;
+                    _ensureCurrentLoaded();
+                  } else {
+                    _ensureCurrentLoaded();
+                  }
+                });
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 }

@@ -11,6 +11,7 @@ import '../models/ai_models.dart';
 import '../models/drive_models.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
+import '../models/story_models.dart';
 import '../theme/app_theme.dart';
 import 'network_proxy.dart';
 import 'snippet_tree.dart';
@@ -23,6 +24,7 @@ class AppPersistedState {
     this.novelAiToken = '',
     this.apiBaseUrl = 'https://image.novelai.net',
     this.imageBaseUrl = 'https://image.novelai.net',
+    this.textBaseUrl = 'https://text.novelai.net',
     this.subscription,
     this.archive = const ArchiveConfig(),
     this.drive = const GoogleDriveConfig(),
@@ -35,6 +37,9 @@ class AppPersistedState {
     this.usageEvents = const [],
     this.favoriteImagePaths = const {},
     this.customEstimateCost = 17,
+    this.stories = const [],
+    this.activeStoryId,
+    this.storyConfig = const StoryGenerationConfig(),
   });
 
   final AppThemePreset themePreset;
@@ -43,6 +48,7 @@ class AppPersistedState {
   final String novelAiToken;
   final String apiBaseUrl;
   final String imageBaseUrl;
+  final String textBaseUrl;
   final AccountSubscription? subscription;
   final ArchiveConfig archive;
   final GoogleDriveConfig drive;
@@ -55,6 +61,9 @@ class AppPersistedState {
   final List<UsageEvent> usageEvents;
   final Set<String> favoriteImagePaths;
   final int customEstimateCost;
+  final List<StoryDocument> stories;
+  final String? activeStoryId;
+  final StoryGenerationConfig storyConfig;
 }
 
 class BackupImportSummary {
@@ -126,6 +135,11 @@ class StorageService {
           (json['favoriteImagePaths'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toSet();
+      final stories = (json['stories'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(StoryDocument.fromJson)
+          .where((s) => s.id.isNotEmpty)
+          .toList();
 
       return AppPersistedState(
         themePreset: AppThemePreset.fromString(json['themePreset']?.toString()),
@@ -140,6 +154,8 @@ class StorageService {
           return saved;
         })(),
         imageBaseUrl: (json['imageBaseUrl'] ?? 'https://image.novelai.net')
+            .toString(),
+        textBaseUrl: (json['textBaseUrl'] ?? 'https://text.novelai.net')
             .toString(),
         subscription: json['subscription'] is Map<String, dynamic>
             ? AccountSubscription.fromJson(
@@ -165,6 +181,13 @@ class StorageService {
         usageEvents: usageEvents,
         favoriteImagePaths: favorites,
         customEstimateCost: (json['customEstimateCost'] as num?)?.toInt() ?? 17,
+        stories: stories.isEmpty ? defaultStarterStories() : stories,
+        activeStoryId: json['activeStoryId']?.toString(),
+        storyConfig: json['storyConfig'] is Map<String, dynamic>
+            ? StoryGenerationConfig.fromJson(
+                json['storyConfig'] as Map<String, dynamic>,
+              )
+            : const StoryGenerationConfig(),
       );
     } catch (_) {
       return _defaultInitialState();
@@ -184,6 +207,7 @@ class StorageService {
       'novelAiToken': state.novelAiToken,
       'apiBaseUrl': state.apiBaseUrl,
       'imageBaseUrl': state.imageBaseUrl,
+      'textBaseUrl': state.textBaseUrl,
       if (state.subscription != null)
         'subscription': state.subscription!.toJson(),
       'archive': state.archive.toJson(),
@@ -199,6 +223,9 @@ class StorageService {
       'usageEvents': state.usageEvents.map((e) => e.toJson()).toList(),
       'favoriteImagePaths': state.favoriteImagePaths.toList(),
       'customEstimateCost': state.customEstimateCost,
+      'stories': state.stories.map((e) => e.toJson()).toList(),
+      'activeStoryId': state.activeStoryId,
+      'storyConfig': state.storyConfig.toJson(),
     };
     await file.writeAsString(
       const JsonEncoder.withIndent('  ').convert(payload),
@@ -300,11 +327,32 @@ class StorageService {
     );
   }
 
+  static List<StoryDocument> defaultStarterStories() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final tpl = kStoryStarterTemplates.first;
+    return [
+      StoryDocument(
+        id: 'starter-story-tavern',
+        title: tpl.title,
+        content: tpl.opening,
+        memory: tpl.memory,
+        authorsNote: tpl.authorsNote,
+        lorebook: tpl.lorebook,
+        adventureMode: tpl.adventureMode,
+        createdAtMs: now,
+        updatedAtMs: now,
+      ),
+    ];
+  }
+
   AppPersistedState _defaultInitialState() {
     final now = DateTime.now().millisecondsSinceEpoch;
     final masterCharId = _uuid.v4();
+    final starterStories = defaultStarterStories();
     return AppPersistedState(
       categories: SnippetTreeHelper.defaultCategories,
+      stories: starterStories,
+      activeStoryId: starterStories.first.id,
       snippets: [
         Snippet(
           id: _uuid.v4(),
