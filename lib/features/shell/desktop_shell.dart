@@ -5,10 +5,11 @@ import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
-import '../presets/presets_page.dart';
 import '../settings/settings_page.dart';
-import '../workspace/workspace_page.dart';
+import '../studio/studio_page.dart';
+import '../workshop/workshop_page.dart';
 
 class DesktopShell extends StatelessWidget {
   const DesktopShell({super.key, required this.controller});
@@ -24,21 +25,27 @@ class DesktopShell extends StatelessWidget {
         meta: isMac,
         control: !isMac,
       ): () =>
-          controller.selectDestination(AppDestination.workspace),
+          controller.selectDestination(AppDestination.studio),
       SingleActivator(
         LogicalKeyboardKey.digit2,
         meta: isMac,
         control: !isMac,
       ): () =>
-          controller.selectDestination(AppDestination.gallery),
+          controller.selectDestination(AppDestination.workshop),
       SingleActivator(
         LogicalKeyboardKey.digit3,
         meta: isMac,
         control: !isMac,
       ): () =>
-          controller.selectDestination(AppDestination.presets),
+          controller.selectDestination(AppDestination.gallery),
       SingleActivator(
         LogicalKeyboardKey.digit4,
+        meta: isMac,
+        control: !isMac,
+      ): () =>
+          controller.selectDestination(AppDestination.account),
+      SingleActivator(
+        LogicalKeyboardKey.digit5,
         meta: isMac,
         control: !isMac,
       ): () =>
@@ -58,6 +65,7 @@ class DesktopShell extends StatelessWidget {
             final extended = allowExtended && controller.sidebarExpanded;
             final colorScheme = Theme.of(context).colorScheme;
             final current = controller.destination;
+            final zh = controller.strings.zh;
 
             return Scaffold(
               body: Row(
@@ -66,15 +74,15 @@ class DesktopShell extends StatelessWidget {
                     controller: controller,
                     extended: extended,
                     allowExtended: allowExtended,
+                    zh: zh,
                   ),
                   const VerticalDivider(width: 1),
                   Expanded(
                     child: Column(
                       children: [
                         _DesktopHeaderBar(
+                          controller: controller,
                           destination: current,
-                          themeMode: controller.themeMode,
-                          onCycleTheme: controller.cycleThemeMode,
                           onToggleSidebar: allowExtended
                               ? controller.toggleSidebar
                               : null,
@@ -86,9 +94,10 @@ class DesktopShell extends StatelessWidget {
                             child: IndexedStack(
                               index: current.index,
                               children: [
-                                const WorkspacePage(),
-                                const GalleryPage(),
-                                const PresetsPage(),
+                                StudioPage(controller: controller),
+                                WorkshopPage(controller: controller),
+                                GalleryPage(controller: controller),
+                                AccountUsagePage(controller: controller),
                                 SettingsPage(controller: controller),
                               ],
                             ),
@@ -112,11 +121,13 @@ class _DesktopSidebar extends StatelessWidget {
     required this.controller,
     required this.extended,
     required this.allowExtended,
+    required this.zh,
   });
 
   final AppController controller;
   final bool extended;
   final bool allowExtended;
+  final bool zh;
 
   @override
   Widget build(BuildContext context) {
@@ -125,18 +136,18 @@ class _DesktopSidebar extends StatelessWidget {
 
     return NavigationRail(
       extended: extended,
-      minWidth: 76,
-      minExtendedWidth: 224,
+      minWidth: 74,
+      minExtendedWidth: 212,
       selectedIndex: controller.destination.index,
       onDestinationSelected: (index) {
         controller.selectDestination(AppDestination.values[index]);
       },
       leading: Padding(
         padding: EdgeInsets.fromLTRB(
-          extended ? 16 : 8,
-          16,
-          extended ? 16 : 8,
-          12,
+          extended ? 14 : 8,
+          14,
+          extended ? 14 : 8,
+          10,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -149,13 +160,13 @@ class _DesktopSidebar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(
-                Icons.auto_stories_rounded,
+                Icons.auto_awesome_rounded,
                 color: colorScheme.onPrimaryContainer,
                 size: 20,
               ),
             ),
             if (extended) ...[
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -178,21 +189,23 @@ class _DesktopSidebar extends StatelessWidget {
         ),
       ),
       destinations: [
-        for (final destination in AppDestination.values)
+        for (final d in AppDestination.values)
           NavigationRailDestination(
-            icon: Icon(destination.icon),
-            selectedIcon: Icon(destination.selectedIcon),
-            label: Text(destination.label),
+            icon: Icon(d.icon),
+            selectedIcon: Icon(d.selectedIcon),
+            label: Text(d.label(zh)),
           ),
       ],
       trailing: Expanded(
         child: Align(
           alignment: Alignment.bottomCenter,
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: const EdgeInsets.only(bottom: 14),
             child: allowExtended
                 ? IconButton(
-                    tooltip: extended ? 'Collapse sidebar' : 'Expand sidebar',
+                    tooltip: extended
+                        ? (zh ? '收起侧边栏' : 'Collapse sidebar')
+                        : (zh ? '展开侧边栏' : 'Expand sidebar'),
                     onPressed: controller.toggleSidebar,
                     icon: Icon(
                       extended
@@ -210,42 +223,36 @@ class _DesktopSidebar extends StatelessWidget {
 
 class _DesktopHeaderBar extends StatelessWidget {
   const _DesktopHeaderBar({
+    required this.controller,
     required this.destination,
-    required this.themeMode,
-    required this.onCycleTheme,
     this.onToggleSidebar,
   });
 
+  final AppController controller;
   final AppDestination destination;
-  final ThemeMode themeMode;
-  final VoidCallback onCycleTheme;
   final VoidCallback? onToggleSidebar;
 
   @override
   Widget build(BuildContext context) {
+    final zh = controller.strings.zh;
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
-
-    final (themeIcon, themeLabel) = switch (themeMode) {
-      ThemeMode.system => (Icons.brightness_auto_outlined, 'System'),
-      ThemeMode.light => (Icons.light_mode_outlined, 'Light'),
-      ThemeMode.dark => (Icons.dark_mode_outlined, 'Dark'),
-    };
+    final sub = controller.subscription;
 
     return Container(
-      height: 64,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
+      height: 58,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
       color: colorScheme.surfaceContainerLowest,
       child: Row(
         children: [
           if (onToggleSidebar != null) ...[
             IconButton(
               tooltip:
-                  'Toggle sidebar (${DesktopPlatform.primaryModifierLabel}+B)',
+                  '${zh ? '切换侧边栏' : 'Toggle sidebar'} (${DesktopPlatform.primaryModifierLabel}+B)',
               onPressed: onToggleSidebar,
               icon: const Icon(Icons.menu_rounded),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
           ],
           Expanded(
             child: Column(
@@ -253,13 +260,13 @@ class _DesktopHeaderBar extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  destination.label,
+                  destination.label(zh),
                   style: textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
                 ),
                 Text(
-                  destination.subtitle,
+                  destination.subtitle(zh),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(
@@ -269,25 +276,64 @@ class _DesktopHeaderBar extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: colorScheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(20),
-            ),
-            child: Text(
-              DesktopPlatform.displayName,
-              style: textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
+          const SizedBox(width: 10),
+          // Account & Anlas status capsule (inspired by novelai-chrome-assistant)
+          InkWell(
+            onTap: () => controller.selectDestination(AppDestination.account),
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: controller.isLoggedIn
+                    ? colorScheme.secondaryContainer
+                    : colorScheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: colorScheme.outlineVariant),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    controller.isLoggedIn
+                        ? Icons.verified_user_rounded
+                        : Icons.login_rounded,
+                    size: 14,
+                    color: controller.isLoggedIn
+                        ? colorScheme.onSecondaryContainer
+                        : colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    controller.isLoggedIn
+                        ? '${sub?.tier.enLabel ?? 'NAI'} · ${sub?.totalAnlas ?? 0} Anlas'
+                        : (zh ? '未登录 NovelAI' : 'Not Signed In'),
+                    style: textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: controller.isLoggedIn
+                          ? colorScheme.onSecondaryContainer
+                          : colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
           const SizedBox(width: 8),
           IconButton(
-            tooltip: 'Theme: $themeLabel (click to switch)',
-            onPressed: onCycleTheme,
-            icon: Icon(themeIcon),
+            tooltip: zh ? '切换中 / English' : 'Switch Language',
+            onPressed: controller.toggleLanguage,
+            icon: Text(
+              zh ? '中' : 'EN',
+              style: textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip:
+                '${zh ? '切换主题' : 'Theme'}: ${zh ? controller.themePreset.zhLabel : controller.themePreset.enLabel}',
+            onPressed: controller.cycleThemePreset,
+            icon: const Icon(Icons.palette_outlined, size: 20),
           ),
         ],
       ),

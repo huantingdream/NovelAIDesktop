@@ -1,0 +1,372 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../l10n/app_strings.dart';
+import '../models/account_models.dart';
+import '../models/ai_models.dart';
+import '../models/generation_models.dart';
+import '../models/prompt_models.dart';
+import '../theme/app_theme.dart';
+import 'snippet_tree.dart';
+
+class AppPersistedState {
+  const AppPersistedState({
+    this.themePreset = AppThemePreset.indigoGold,
+    this.language = AppLanguage.zh,
+    this.sidebarExpanded = true,
+    this.novelAiToken = '',
+    this.apiBaseUrl = 'https://api.novelai.net',
+    this.imageBaseUrl = 'https://image.novelai.net',
+    this.subscription,
+    this.archive = const ArchiveConfig(),
+    this.snippets = const [],
+    this.categories = const [],
+    this.presets = const [],
+    this.aiProfiles = const [],
+    this.activeAiProfileId,
+    this.usageEvents = const [],
+    this.favoriteImagePaths = const {},
+    this.customEstimateCost = 17,
+  });
+
+  final AppThemePreset themePreset;
+  final AppLanguage language;
+  final bool sidebarExpanded;
+  final String novelAiToken;
+  final String apiBaseUrl;
+  final String imageBaseUrl;
+  final AccountSubscription? subscription;
+  final ArchiveConfig archive;
+  final List<Snippet> snippets;
+  final List<SnippetCategory> categories;
+  final List<Preset> presets;
+  final List<AiProfile> aiProfiles;
+  final String? activeAiProfileId;
+  final List<UsageEvent> usageEvents;
+  final Set<String> favoriteImagePaths;
+  final int customEstimateCost;
+}
+
+class BackupImportSummary {
+  const BackupImportSummary({
+    required this.importedPresets,
+    required this.importedSnippets,
+    required this.importedEvents,
+    required this.sourceKind,
+  });
+
+  final int importedPresets;
+  final int importedSnippets;
+  final int importedEvents;
+  final String sourceKind;
+}
+
+class StorageService {
+  StorageService({this.customFilePath});
+
+  final String? customFilePath;
+  static const Uuid _uuid = Uuid();
+
+  Future<File> _stateFile() async {
+    if (customFilePath != null) {
+      return File(customFilePath!);
+    }
+    final dir = await getApplicationSupportDirectory();
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return File(p.join(dir.path, 'novelai_desktop_state.json'));
+  }
+
+  Future<AppPersistedState> load() async {
+    try {
+      final file = await _stateFile();
+      if (!await file.exists()) {
+        return _defaultInitialState();
+      }
+      final raw = await file.readAsString();
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+
+      final snippets = (json['snippets'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(Snippet.fromJson)
+          .where((s) => s.id.isNotEmpty)
+          .toList();
+      final categories = (json['categories'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(SnippetCategory.fromJson)
+          .where((c) => c.name.isNotEmpty)
+          .toList();
+      final presets = (json['presets'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(Preset.fromJson)
+          .where((e) => e.id.isNotEmpty)
+          .toList();
+      final aiProfiles = (json['aiProfiles'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(AiProfile.fromJson)
+          .where((e) => e.id.isNotEmpty)
+          .toList();
+      final usageEvents = (json['usageEvents'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(UsageEvent.fromJson)
+          .where((e) => e.id.isNotEmpty)
+          .toList();
+      final favorites =
+          (json['favoriteImagePaths'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toSet();
+
+      return AppPersistedState(
+        themePreset: AppThemePreset.fromString(json['themePreset']?.toString()),
+        language: AppLanguage.fromString(json['language']?.toString()),
+        sidebarExpanded: json['sidebarExpanded'] != false,
+        novelAiToken: (json['novelAiToken'] ?? '').toString(),
+        apiBaseUrl: (json['apiBaseUrl'] ?? 'https://api.novelai.net')
+            .toString(),
+        imageBaseUrl: (json['imageBaseUrl'] ?? 'https://image.novelai.net')
+            .toString(),
+        subscription: json['subscription'] is Map<String, dynamic>
+            ? AccountSubscription.fromJson(
+                json['subscription'] as Map<String, dynamic>,
+              )
+            : null,
+        archive: json['archive'] is Map<String, dynamic>
+            ? ArchiveConfig.fromJson(json['archive'] as Map<String, dynamic>)
+            : const ArchiveConfig(),
+        snippets: snippets,
+        categories: categories.isEmpty
+            ? SnippetTreeHelper.defaultCategories
+            : categories,
+        presets: presets,
+        aiProfiles: aiProfiles,
+        activeAiProfileId: json['activeAiProfileId']?.toString(),
+        usageEvents: usageEvents,
+        favoriteImagePaths: favorites,
+        customEstimateCost: (json['customEstimateCost'] as num?)?.toInt() ?? 17,
+      );
+    } catch (_) {
+      return _defaultInitialState();
+    }
+  }
+
+  Future<void> save(AppPersistedState state) async {
+    final file = await _stateFile();
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
+    }
+    final payload = <String, dynamic>{
+      'version': 1,
+      'themePreset': state.themePreset.name,
+      'language': state.language.name,
+      'sidebarExpanded': state.sidebarExpanded,
+      'novelAiToken': state.novelAiToken,
+      'apiBaseUrl': state.apiBaseUrl,
+      'imageBaseUrl': state.imageBaseUrl,
+      if (state.subscription != null)
+        'subscription': state.subscription!.toJson(),
+      'archive': state.archive.toJson(),
+      'snippets': state.snippets.map((e) => e.toJson()).toList(),
+      'categories': state.categories.map((e) => e.toJson()).toList(),
+      'presets': state.presets.map((e) => e.toJson()).toList(),
+      'aiProfiles': state.aiProfiles
+          .map((e) => e.toJson(includeKey: true))
+          .toList(),
+      'activeAiProfileId': state.activeAiProfileId,
+      'usageEvents': state.usageEvents.map((e) => e.toJson()).toList(),
+      'favoriteImagePaths': state.favoriteImagePaths.toList(),
+      'customEstimateCost': state.customEstimateCost,
+    };
+    await file.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(payload),
+      flush: true,
+    );
+  }
+
+  /// Exports a portable JSON backup strictly excluding NovelAI tokens and AI API keys.
+  /// Compatible with `novelai-chrome-assistant` backup schema (`kind: novelai-assistant`).
+  String buildPortableBackupJson(AppPersistedState state) {
+    final payload = <String, dynamic>{
+      'kind': 'novelai-assistant',
+      'source': 'novelai-desktop',
+      'version': 1,
+      'exportedAt': DateTime.now().millisecondsSinceEpoch,
+      'presets': state.presets.map((e) => e.toJson()).toList(),
+      'snippets': state.snippets.map((e) => e.toJson()).toList(),
+      'prefs': {
+        'archive': {
+          'dir': state.archive.dirTemplate,
+          'file': state.archive.fileTemplate,
+        },
+        'snippetCategories': state.categories.map((e) => e.toJson()).toList(),
+      },
+      'events': state.usageEvents.map((e) => e.toJson()).toList(),
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  /// Imports JSON backup from either NovelAI Desktop or `novelai-chrome-assistant`.
+  ({
+    List<Preset> presets,
+    List<Snippet> snippets,
+    List<SnippetCategory> categories,
+    List<UsageEvent> events,
+    BackupImportSummary summary,
+  })
+  parseBackupJson(String rawJson) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('备份文件格式无效：根节点必须是 JSON 对象');
+    }
+
+    final kind = (decoded['kind'] ?? 'novelai-desktop').toString();
+    final rawPresets = (decoded['presets'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((m) => m['deleted'] != true)
+        .map(Preset.fromJson)
+        .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
+        .toList();
+
+    final rawSnippets = (decoded['snippets'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .where((m) => m['deleted'] != true)
+        .map(Snippet.fromJson)
+        .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
+        .toList();
+
+    final prefsMap = decoded['prefs'] as Map<String, dynamic>?;
+    final rawCategories =
+        ((prefsMap?['snippetCategories'] as List<dynamic>?) ??
+                (decoded['categories'] as List<dynamic>?) ??
+                const [])
+            .whereType<Map<String, dynamic>>()
+            .map(SnippetCategory.fromJson)
+            .where((c) => c.name.isNotEmpty)
+            .toList();
+
+    final rawEvents =
+        ((decoded['events'] as List<dynamic>?) ??
+                (decoded['usageEvents'] as List<dynamic>?) ??
+                const [])
+            .whereType<Map<String, dynamic>>()
+            .map(UsageEvent.fromJson)
+            .where((e) => e.id.isNotEmpty)
+            .toList();
+
+    return (
+      presets: rawPresets,
+      snippets: rawSnippets,
+      categories: rawCategories,
+      events: rawEvents,
+      summary: BackupImportSummary(
+        importedPresets: rawPresets.length,
+        importedSnippets: rawSnippets.length,
+        importedEvents: rawEvents.length,
+        sourceKind: kind,
+      ),
+    );
+  }
+
+  AppPersistedState _defaultInitialState() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final masterCharId = _uuid.v4();
+    return AppPersistedState(
+      categories: SnippetTreeHelper.defaultCategories,
+      snippets: [
+        Snippet(
+          id: _uuid.v4(),
+          name: '清透二次元画风',
+          category: '画风',
+          target: SnippetTarget.positive,
+          content:
+              'anime style, vibrant colors, crisp linework, luminous lighting',
+          pinned: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Snippet(
+          id: _uuid.v4(),
+          name: 'V4.5 高质起手式',
+          category: '质量词',
+          target: SnippetTarget.positive,
+          content: 'masterpiece, best quality, very aesthetic, absurdres',
+          pinned: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Snippet(
+          id: masterCharId,
+          name: '示例角色·银发少女',
+          category: '角色词',
+          target: SnippetTarget.character,
+          content: '1girl, long silver hair, clear blue eyes, gentle smile',
+          pinned: true,
+          branchModes: const {'服装': BranchMode.single, '配饰': BranchMode.multi},
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Snippet(
+          id: _uuid.v4(),
+          name: '学院风制服',
+          category: '角色词',
+          target: SnippetTarget.character,
+          content: 'navy blazer, white shirt, red ribbon, pleated skirt',
+          parentId: masterCharId,
+          branchGroup: '服装',
+          branchDefault: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Snippet(
+          id: _uuid.v4(),
+          name: '星空礼服',
+          category: '角色词',
+          target: SnippetTarget.character,
+          content: 'midnight blue evening dress, starry lace, satin gloves',
+          parentId: masterCharId,
+          branchGroup: '服装',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Snippet(
+          id: _uuid.v4(),
+          name: '银月发饰',
+          category: '角色词',
+          target: SnippetTarget.character,
+          content: 'crescent moon hairpin, delicate earrings',
+          parentId: masterCharId,
+          branchGroup: '配饰',
+          branchDefault: true,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ],
+      presets: [
+        Preset(
+          id: _uuid.v4(),
+          name: 'V4.5 日系插画默认',
+          group: '常用',
+          pinned: true,
+          style: 'anime style, cinematic lighting, soft shading',
+          prompt: '1girl, solo, looking at viewer, outdoor, cherry blossoms',
+          quality: 'masterpiece, best quality, very aesthetic, absurdres',
+          negative: 'lowres, bad anatomy, bad hands, text, error, missing fingers, worst quality, low quality, jpeg artifacts, signature, watermark, blurry',
+          model: NaiModel.v45Full.id,
+          width: 832,
+          height: 1216,
+          steps: 28,
+          guidance: 5.0,
+          sampler: NaiSampler.eulerAncestral.id,
+          qualityToggle: true,
+          ucPreset: 0,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ],
+    );
+  }
+}

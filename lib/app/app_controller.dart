@@ -1,51 +1,1264 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+import 'dart:io';
 
+import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
+
+import '../core/l10n/app_strings.dart';
+import '../core/models/account_models.dart';
+import '../core/models/ai_models.dart';
+import '../core/models/gallery_models.dart';
+import '../core/models/generation_models.dart';
+import '../core/models/prompt_models.dart';
+import '../core/services/ai_prompt_service.dart';
+import '../core/services/image_archive.dart';
+import '../core/services/novelai_api.dart';
+import '../core/services/novelai_auth.dart';
+import '../core/services/prompt_tools.dart';
+import '../core/services/snippet_tree.dart';
+import '../core/services/storage_service.dart';
+import '../core/theme/app_theme.dart';
 import 'app_destinations.dart';
 
-class AppController extends ChangeNotifier {
-  AppDestination _destination = AppDestination.workspace;
-  ThemeMode _themeMode = ThemeMode.system;
-  bool _sidebarExpanded = true;
+class StudioSnapshot {
+  const StudioSnapshot({
+    required this.config,
+    required this.blocks,
+    required this.label,
+  });
 
+  final GenerationConfig config;
+  final List<PromptBlock> blocks;
+  final String label;
+}
+
+class AppController extends ChangeNotifier {
+  AppController({
+    StorageService? storage,
+    ImageArchiveService? archiveService,
+    AiPromptService? aiService,
+    NovelAiAuthService? authService,
+    NovelAiImageService? imageService,
+  }) : _storage = storage ?? StorageService(),
+       _archiveService = archiveService ?? ImageArchiveService(),
+       _aiService = aiService ?? AiPromptService(),
+       _customAuthService = authService,
+       _customImageService = imageService;
+
+  static const Uuid _uuid = Uuid();
+
+  final StorageService _storage;
+  final ImageArchiveService _archiveService;
+  final AiPromptService _aiService;
+  final NovelAiAuthService? _customAuthService;
+  final NovelAiImageService? _customImageService;
+
+  // Navigation & UI preferences
+  AppDestination _destination = AppDestination.studio;
+  AppThemePreset _themePreset = AppThemePreset.indigoGold;
+  AppLanguage _language = AppLanguage.zh;
+  bool _sidebarExpanded = true;
+  bool _initialized = false;
+
+  // Account & endpoints
+  String _novelAiToken = '';
+  String _apiBaseUrl = NovelAiAuthService.defaultApiBaseUrl;
+  String _imageBaseUrl = NovelAiImageService.defaultImageBaseUrl;
+  AccountSubscription? _subscription;
+  bool _isAuthenticating = false;
+  String? _authError;
+
+  // Generation studio state
+  GenerationConfig _config = const GenerationConfig(
+    prompt: '1girl, solo, silver hair, blue eyes, sunset balcony, wind blowing hair, masterpiece, very aesthetic',
+  );
+  bool _useBlocksMode = true;
+  List<PromptBlock> _promptBlocks = [
+    const PromptBlock(
+      id: 'starter-subject',
+      title: '主体与场景',
+      content: '1girl, solo, silver hair, blue eyes, sunset balcony, wind blowing hair',
+      colorIndex: 0,
+    ),
+    const PromptBlock(
+      id: 'starter-quality',
+      title: '画质增强',
+      content: 'masterpiece, very aesthetic',
+      colorIndex: 2,
+    ),
+  ];
+  StudioSnapshot? _undoSnapshot;
+  String _activePresetName = '';
+  bool _isGenerating = false;
+  String? _generationError;
+  final List<GeneratedImageResult> _sessionResults = [];
+  int _selectedResultIndex = 0;
+
+  // Workshop: snippets, categories, presets, AI
+  List<Snippet> _snippets = [];
+  List<SnippetCategory> _categories = SnippetTreeHelper.defaultCategories;
+  List<Preset> _presets = [];
+  List<AiProfile> _aiProfiles = [];
+  String? _activeAiProfileId;
+  final List<AiConvertResult> _aiHistory = [];
+  bool _isConvertingAi = false;
+
+  // Archive, gallery & usage
+  ArchiveConfig _archive = const ArchiveConfig();
+  String _resolvedSaveRootDir = '';
+  List<GalleryItem> _galleryItems = [];
+  bool _isScanningGallery = false;
+  Set<String> _favoriteImagePaths = {};
+  List<UsageEvent> _usageEvents = [];
+  int _customEstimateCost = 17;
+
+  // Getters
+  bool get initialized => _initialized;
   AppDestination get destination => _destination;
-  ThemeMode get themeMode => _themeMode;
+  AppThemePreset get themePreset => _themePreset;
+  AppLanguage get language => _language;
+  S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
 
-  void selectDestination(AppDestination destination) {
-    if (_destination == destination) {
-      return;
+  String get novelAiToken => _novelAiToken;
+  bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
+  String get apiBaseUrl => _apiBaseUrl;
+  String get imageBaseUrl => _imageBaseUrl;
+  AccountSubscription? get subscription => _subscription;
+  bool get isAuthenticating => _isAuthenticating;
+  String? get authError => _authError;
+
+  GenerationConfig get config => _config;
+  bool get useBlocksMode => _useBlocksMode;
+  List<PromptBlock> get promptBlocks => List.unmodifiable(_promptBlocks);
+  bool get canUndoStudio => _undoSnapshot != null;
+  String? get undoLabel => _undoSnapshot?.label;
+  String get activePresetName => _activePresetName;
+  bool get isGenerating => _isGenerating;
+  String? get generationError => _generationError;
+  List<GeneratedImageResult> get sessionResults =>
+      List.unmodifiable(_sessionResults);
+  int get selectedResultIndex => _selectedResultIndex;
+  GeneratedImageResult? get selectedResult =>
+      _sessionResults.isNotEmpty &&
+          _selectedResultIndex >= 0 &&
+          _selectedResultIndex < _sessionResults.length
+      ? _sessionResults[_selectedResultIndex]
+      : null;
+
+  List<Snippet> get snippets => List.unmodifiable(_snippets);
+  List<SnippetCategory> get categories =>
+      SnippetTreeHelper.allCategories(_snippets, _categories);
+  SnippetBranchTree get snippetTree => SnippetTreeHelper.buildTree(_snippets);
+  List<Preset> get presets => List.unmodifiable(_presets);
+  List<AiProfile> get aiProfiles => List.unmodifiable(_aiProfiles);
+  String? get activeAiProfileId => _activeAiProfileId;
+  AiProfile? get activeAiProfile {
+    if (_aiProfiles.isEmpty) return null;
+    for (final p in _aiProfiles) {
+      if (p.id == _activeAiProfileId) return p;
     }
-    _destination = destination;
-    notifyListeners();
+    return _aiProfiles.first;
   }
 
-  void setThemeMode(ThemeMode mode) {
-    if (_themeMode == mode) {
-      return;
+  List<AiConvertResult> get aiHistory => List.unmodifiable(_aiHistory);
+  bool get isConvertingAi => _isConvertingAi;
+
+  ArchiveConfig get archive => _archive;
+  String get effectiveSaveRootDir => _archive.saveRootDir.trim().isNotEmpty
+      ? _archive.saveRootDir.trim()
+      : _resolvedSaveRootDir;
+  List<GalleryItem> get galleryItems => List.unmodifiable(_galleryItems);
+  bool get isScanningGallery => _isScanningGallery;
+  List<UsageEvent> get usageEvents => List.unmodifiable(_usageEvents);
+  int get customEstimateCost => _customEstimateCost;
+
+  NovelAiAuthService get _authService =>
+      _customAuthService ?? NovelAiAuthService(apiBaseUrl: _apiBaseUrl);
+
+  NovelAiImageService get _imageService =>
+      _customImageService ?? NovelAiImageService(imageBaseUrl: _imageBaseUrl);
+
+  Future<void> initialize() async {
+    final state = await _storage.load();
+    _themePreset = state.themePreset;
+    _language = state.language;
+    _sidebarExpanded = state.sidebarExpanded;
+    _novelAiToken = state.novelAiToken;
+    _apiBaseUrl = state.apiBaseUrl;
+    _imageBaseUrl = state.imageBaseUrl;
+    _subscription = state.subscription;
+    _archive = state.archive;
+    _snippets = List<Snippet>.from(state.snippets);
+    _categories = List<SnippetCategory>.from(state.categories);
+    _presets = List<Preset>.from(state.presets);
+    _aiProfiles = List<AiProfile>.from(state.aiProfiles);
+    _activeAiProfileId = state.activeAiProfileId;
+    _usageEvents = List<UsageEvent>.from(state.usageEvents);
+    _favoriteImagePaths = Set<String>.from(state.favoriteImagePaths);
+    _customEstimateCost = state.customEstimateCost;
+
+    try {
+      _resolvedSaveRootDir = await _archiveService.resolveDefaultRootDir();
+    } catch (_) {
+      _resolvedSaveRootDir = '';
     }
-    _themeMode = mode;
+
+    _initialized = true;
     notifyListeners();
+
+    if (effectiveSaveRootDir.isNotEmpty) {
+      unawaited(refreshGallery());
+    }
+    if (isLoggedIn) {
+      unawaited(refreshSubscription(silent: true));
+    }
   }
 
-  void cycleThemeMode() {
-    final nextMode = switch (_themeMode) {
-      ThemeMode.system => ThemeMode.light,
-      ThemeMode.light => ThemeMode.dark,
-      ThemeMode.dark => ThemeMode.system,
-    };
-    setThemeMode(nextMode);
+  Future<void> _persist() async {
+    try {
+      await _storage.save(
+        AppPersistedState(
+          themePreset: _themePreset,
+          language: _language,
+          sidebarExpanded: _sidebarExpanded,
+          novelAiToken: _novelAiToken,
+          apiBaseUrl: _apiBaseUrl,
+          imageBaseUrl: _imageBaseUrl,
+          subscription: _subscription,
+          archive: _archive,
+          snippets: _snippets,
+          categories: _categories,
+          presets: _presets,
+          aiProfiles: _aiProfiles,
+          activeAiProfileId: _activeAiProfileId,
+          usageEvents: _usageEvents,
+          favoriteImagePaths: _favoriteImagePaths,
+          customEstimateCost: _customEstimateCost,
+        ),
+      );
+    } catch (_) {
+      // Ignore persistence failures in headless tests without path_provider
+    }
+  }
+
+  // ---- Navigation & Appearance ----
+
+  void selectDestination(AppDestination dest) {
+    if (_destination == dest) return;
+    _destination = dest;
+    notifyListeners();
+    if (dest == AppDestination.gallery) {
+      unawaited(refreshGallery());
+    }
+  }
+
+  void setThemePreset(AppThemePreset preset) {
+    if (_themePreset == preset) return;
+    _themePreset = preset;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void cycleThemePreset() {
+    final values = AppThemePreset.values;
+    final next = values[(_themePreset.index + 1) % values.length];
+    setThemePreset(next);
+  }
+
+  void setLanguage(AppLanguage lang) {
+    if (_language == lang) return;
+    _language = lang;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void toggleLanguage() {
+    setLanguage(_language == AppLanguage.zh ? AppLanguage.en : AppLanguage.zh);
   }
 
   void toggleSidebar() {
     _sidebarExpanded = !_sidebarExpanded;
     notifyListeners();
+    unawaited(_persist());
   }
 
-  void setSidebarExpanded(bool expanded) {
-    if (_sidebarExpanded == expanded) {
+  void setSidebarExpanded(bool value) {
+    if (_sidebarExpanded == value) return;
+    _sidebarExpanded = value;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  // ---- Account & Authentication ----
+
+  Future<void> loginWithToken(String token) async {
+    _isAuthenticating = true;
+    _authError = null;
+    notifyListeners();
+    try {
+      final sub = await _authService.fetchSubscription(token.trim());
+      _novelAiToken = token.trim();
+      _subscription = sub;
+      await _persist();
+    } catch (e) {
+      _authError = e.toString();
+      rethrow;
+    } finally {
+      _isAuthenticating = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> loginWithEmailPassword({
+    required String email,
+    required String password,
+  }) async {
+    _isAuthenticating = true;
+    _authError = null;
+    notifyListeners();
+    try {
+      final accessToken = await _authService.loginWithCredentials(
+        email: email,
+        password: password,
+      );
+      final sub = await _authService.fetchSubscription(
+        accessToken,
+        accountHint: email.trim(),
+      );
+      _novelAiToken = accessToken;
+      _subscription = sub;
+      await _persist();
+    } catch (e) {
+      _authError = e.toString();
+      rethrow;
+    } finally {
+      _isAuthenticating = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> refreshSubscription({bool silent = false}) async {
+    if (!isLoggedIn) return;
+    if (!silent) {
+      _isAuthenticating = true;
+      _authError = null;
+      notifyListeners();
+    }
+    try {
+      _subscription = await _authService.fetchSubscription(
+        _novelAiToken,
+        accountHint: _subscription?.accountHint,
+      );
+      await _persist();
+    } catch (e) {
+      if (!silent) _authError = e.toString();
+    } finally {
+      if (!silent) _isAuthenticating = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> logout() async {
+    _novelAiToken = '';
+    _subscription = null;
+    _authError = null;
+    notifyListeners();
+    await _persist();
+  }
+
+  void updateEndpoints({required String apiUrl, required String imageUrl}) {
+    _apiBaseUrl = apiUrl.trim().isEmpty
+        ? NovelAiAuthService.defaultApiBaseUrl
+        : apiUrl.trim();
+    _imageBaseUrl = imageUrl.trim().isEmpty
+        ? NovelAiImageService.defaultImageBaseUrl
+        : imageUrl.trim();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setCustomEstimateCost(int cost) {
+    _customEstimateCost = cost.clamp(1, 500);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  // ---- Studio & Prompt Blocks ----
+
+  void _captureUndo(String label) {
+    _undoSnapshot = StudioSnapshot(
+      config: _config,
+      blocks: List<PromptBlock>.from(_promptBlocks),
+      label: label,
+    );
+  }
+
+  void undoStudioChange() {
+    final snap = _undoSnapshot;
+    if (snap == null) return;
+    _config = snap.config;
+    _promptBlocks = List<PromptBlock>.from(snap.blocks);
+    _undoSnapshot = null;
+    notifyListeners();
+  }
+
+  void updateConfig(GenerationConfig next, {bool syncBlocksFromRaw = false}) {
+    _config = next;
+    if (syncBlocksFromRaw) {
+      _syncRawToSingleBlockIfNeeded(next.prompt);
+    }
+    notifyListeners();
+  }
+
+  void setUseBlocksMode(bool useBlocks) {
+    if (_useBlocksMode == useBlocks) return;
+    if (useBlocks) {
+      _syncRawToSingleBlockIfNeeded(_config.prompt);
+    } else {
+      final compiled = PromptTools.compileBlocks(_promptBlocks);
+      if (compiled.isNotEmpty) {
+        _config = _config.copyWith(prompt: compiled);
+      }
+    }
+    _useBlocksMode = useBlocks;
+    notifyListeners();
+  }
+
+  void _syncRawToSingleBlockIfNeeded(String rawPrompt) {
+    final compiled = PromptTools.compileBlocks(_promptBlocks);
+    if (PromptTools.normalizePromptLines(compiled) ==
+        PromptTools.normalizePromptLines(rawPrompt)) {
       return;
     }
-    _sidebarExpanded = expanded;
+    final clean = PromptTools.normalizePromptLines(rawPrompt);
+    if (clean.isEmpty) {
+      _promptBlocks = [];
+      return;
+    }
+    _promptBlocks = [
+      PromptBlock(id: _uuid.v4(), title: '自定义', content: clean, colorIndex: 0),
+    ];
+  }
+
+  void _syncBlocksToConfig() {
+    _config = _config.copyWith(
+      prompt: PromptTools.compileBlocks(_promptBlocks),
+    );
+  }
+
+  void addPromptBlock({
+    String title = '新词块',
+    String content = '',
+    double weight = 1.0,
+    String? sourceSnippetId,
+  }) {
+    _promptBlocks = [
+      ..._promptBlocks,
+      PromptBlock(
+        id: _uuid.v4(),
+        title: title,
+        content: content,
+        weight: weight,
+        colorIndex: _promptBlocks.length % 6,
+        sourceSnippetId: sourceSnippetId,
+      ),
+    ];
+    _syncBlocksToConfig();
     notifyListeners();
+  }
+
+  void updatePromptBlock(String id, PromptBlock updated) {
+    _promptBlocks = _promptBlocks.map((b) => b.id == id ? updated : b).toList();
+    _syncBlocksToConfig();
+    notifyListeners();
+  }
+
+  void removePromptBlock(String id) {
+    _promptBlocks = _promptBlocks.where((b) => b.id != id).toList();
+    _syncBlocksToConfig();
+    notifyListeners();
+  }
+
+  void reorderPromptBlock(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _promptBlocks.length) return;
+    if (newIndex < 0 || newIndex >= _promptBlocks.length) return;
+    final list = List<PromptBlock>.from(_promptBlocks);
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex, item);
+    _promptBlocks = list;
+    _syncBlocksToConfig();
+    notifyListeners();
+  }
+
+  void addCharacter() {
+    if (_config.characters.length >= 6) return;
+    final idx = _config.characters.length + 1;
+    _config = _config.copyWith(
+      characters: [
+        ..._config.characters,
+        CharacterPrompt(name: '角色 #$idx'),
+      ],
+    );
+    notifyListeners();
+  }
+
+  void updateCharacter(int index, CharacterPrompt updated) {
+    if (index < 0 || index >= _config.characters.length) return;
+    final list = List<CharacterPrompt>.from(_config.characters);
+    list[index] = updated;
+    _config = _config.copyWith(characters: list);
+    notifyListeners();
+  }
+
+  void removeCharacter(int index) {
+    if (index < 0 || index >= _config.characters.length) return;
+    final list = List<CharacterPrompt>.from(_config.characters)
+      ..removeAt(index);
+    _config = _config.copyWith(characters: list);
+    notifyListeners();
+  }
+
+  void selectSessionResult(int index) {
+    if (index < 0 || index >= _sessionResults.length) return;
+    _selectedResultIndex = index;
+    notifyListeners();
+  }
+
+  // ---- Image Generation & Auto-Save ----
+
+  Future<List<GeneratedImageResult>> generateImages() async {
+    if (_isGenerating) return const [];
+    if (_useBlocksMode) {
+      _syncBlocksToConfig();
+    }
+
+    _isGenerating = true;
+    _generationError = null;
+    notifyListeners();
+
+    try {
+      final results = await _imageService.generate(
+        token: _novelAiToken,
+        config: _config,
+      );
+
+      final batchId = _uuid.v4();
+      final finalResults = <GeneratedImageResult>[];
+
+      for (var i = 0; i < results.length; i++) {
+        var item = results[i];
+        if (_archive.autoSave) {
+          try {
+            final saved = await _archiveService.savePng(
+              bytes: item.bytes,
+              config: _archive,
+              when: item.createdAt,
+              presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
+              batchId: batchId,
+              index: i,
+              seed: item.seed,
+            );
+            item = item.copyWith(savedPath: saved);
+          } catch (_) {
+            // Keep generated image even if disk write fails
+          }
+        }
+        finalResults.add(item);
+      }
+
+      _sessionResults.insertAll(0, finalResults);
+      if (_sessionResults.length > 40) {
+        _sessionResults.removeRange(40, _sessionResults.length);
+      }
+      _selectedResultIndex = 0;
+
+      final isOpus =
+          _subscription?.tier == SubscriptionTier.opus &&
+          (_subscription?.active ?? false);
+      final estimatedCost = NovelAiImageService.estimateAnlasCost(
+        _config,
+        isOpus: isOpus,
+      );
+      _usageEvents = [
+        UsageEvent(
+          id: batchId,
+          timestampMs: DateTime.now().millisecondsSinceEpoch,
+          count: finalResults.length,
+          cost: estimatedCost,
+          modelId: _config.model.id,
+        ),
+        ..._usageEvents,
+      ];
+
+      await _persist();
+      unawaited(refreshSubscription(silent: true));
+      if (_archive.autoSave) {
+        unawaited(refreshGallery());
+      }
+      return finalResults;
+    } catch (e) {
+      _generationError = e.toString();
+      rethrow;
+    } finally {
+      _isGenerating = false;
+      notifyListeners();
+    }
+  }
+
+  // ---- Snippets & Parent-Branch Management ----
+
+  void upsertSnippet(Snippet snippet) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final clean = snippet.copyWith(
+      id: snippet.id.isEmpty ? _uuid.v4() : snippet.id,
+      name: snippet.name.trim(),
+      category: snippet.category.trim().isEmpty
+          ? '画风'
+          : snippet.category.trim(),
+      content: PromptTools.normalizePromptLines(snippet.content),
+      createdAt: snippet.createdAt ?? now,
+      updatedAt: now,
+    );
+    final idx = _snippets.indexWhere((s) => s.id == clean.id);
+    if (idx >= 0) {
+      _snippets[idx] = clean;
+    } else {
+      _snippets = [clean, ..._snippets];
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Snippet? deleteSnippet(String id) {
+    final idx = _snippets.indexWhere((s) => s.id == id);
+    if (idx < 0) return null;
+    final removed = _snippets.removeAt(idx);
+    // Orphan protection: detach any children safely into standalone snippets
+    _snippets = _snippets
+        .map(
+          (s) => s.parentId == id
+              ? s.copyWith(
+                  clearParent: true,
+                  clearBranchGroup: true,
+                  branchDefault: false,
+                )
+              : s,
+        )
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+    return removed;
+  }
+
+  void restoreSnippet(Snippet snippet) {
+    if (_snippets.any((s) => s.id == snippet.id)) return;
+    _snippets = [snippet, ..._snippets];
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void toggleSnippetPin(String id) {
+    _snippets = _snippets
+        .map((s) => s.id == id ? s.copyWith(pinned: !s.pinned) : s)
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void toggleBranchGroupMode(String parentId, String groupName) {
+    final idx = _snippets.indexWhere((s) => s.id == parentId);
+    if (idx < 0) return;
+    final parent = _snippets[idx];
+    final current = SnippetTreeHelper.defaultBranchMode(groupName, parent);
+    final nextMode = current == BranchMode.single
+        ? BranchMode.multi
+        : BranchMode.single;
+    final nextModes = Map<String, BranchMode>.from(parent.branchModes)
+      ..[groupName] = nextMode;
+    _snippets[idx] = parent.copyWith(branchModes: nextModes);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void addCategory(SnippetCategory category) {
+    final name = category.name.trim();
+    if (name.isEmpty) return;
+    if (_categories.any((c) => c.name == name)) return;
+    _categories = [..._categories, category.copyWith(name: name)];
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void addSubgroupToCategory(String categoryName, String subgroupName) {
+    final sub = subgroupName.trim();
+    if (sub.isEmpty) return;
+    final idx = _categories.indexWhere((c) => c.name == categoryName);
+    if (idx < 0) return;
+    final c = _categories[idx];
+    if (c.subgroups.contains(sub)) return;
+    _categories[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void deleteCategory(String categoryName) {
+    _categories = _categories.where((c) => c.name != categoryName).toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  /// Inserts snippets into Studio, routing base positive/negative and character
+  /// positive/negative automatically and preserving independent PromptBlocks.
+  int applySnippetsToStudio({
+    required List<Snippet> items,
+    Map<String, double> weights = const {},
+    required bool replace,
+    int targetCharacterIndex = 0,
+    bool createNewCharacter = false,
+  }) {
+    if (items.isEmpty) return targetCharacterIndex;
+    _captureUndo('应用词块 (${items.length} 项)');
+
+    final posItems = items
+        .where((s) => s.target == SnippetTarget.positive)
+        .toList();
+    final negItems = items
+        .where((s) => s.target == SnippetTarget.negative)
+        .toList();
+    final charItems = items
+        .where((s) => s.target == SnippetTarget.character)
+        .toList();
+    final charNegItems = items
+        .where((s) => s.target == SnippetTarget.characterNegative)
+        .toList();
+
+    if (posItems.isNotEmpty) {
+      final newBlocks = posItems.asMap().entries.map((e) {
+        final s = e.value;
+        return PromptBlock(
+          id: _uuid.v4(),
+          title: s.name,
+          content: s.content,
+          weight: weights[s.id] ?? 1.0,
+          colorIndex: (_promptBlocks.length + e.key) % 6,
+          sourceSnippetId: s.id,
+        );
+      }).toList();
+
+      if (replace) {
+        _promptBlocks = newBlocks;
+      } else {
+        _promptBlocks = [..._promptBlocks, ...newBlocks];
+      }
+      _syncBlocksToConfig();
+    }
+
+    if (negItems.isNotEmpty) {
+      final composedNeg = SnippetTreeHelper.compose(
+        selected: negItems,
+        weights: weights,
+      ).negative;
+      _config = _config.copyWith(
+        negativePrompt: replace
+            ? composedNeg
+            : PromptTools.appendPrompt(_config.negativePrompt, composedNeg),
+      );
+    }
+
+    var resolvedCharIdx = targetCharacterIndex;
+    if (charItems.isNotEmpty || charNegItems.isNotEmpty) {
+      final roles = List<CharacterPrompt>.from(_config.characters);
+      if (createNewCharacter || roles.isEmpty) {
+        if (roles.length < 6) {
+          roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
+          resolvedCharIdx = roles.length - 1;
+        } else {
+          resolvedCharIdx = roles.length - 1;
+        }
+      } else {
+        while (roles.length <= resolvedCharIdx && roles.length < 6) {
+          roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
+        }
+        resolvedCharIdx = resolvedCharIdx.clamp(0, roles.length - 1);
+      }
+
+      final composed = SnippetTreeHelper.compose(
+        selected: [...charItems, ...charNegItems],
+        weights: weights,
+      );
+      var role = roles[resolvedCharIdx];
+      if (composed.character.isNotEmpty) {
+        role = role.copyWith(
+          prompt: replace
+              ? composed.character
+              : PromptTools.appendPrompt(role.prompt, composed.character),
+        );
+      }
+      if (composed.characterNegative.isNotEmpty) {
+        role = role.copyWith(
+          negative: replace
+              ? composed.characterNegative
+              : PromptTools.appendPrompt(
+                  role.negative,
+                  composed.characterNegative,
+                ),
+        );
+      }
+      roles[resolvedCharIdx] = role;
+      _config = _config.copyWith(characters: roles);
+    }
+
+    notifyListeners();
+    return resolvedCharIdx;
+  }
+
+  // ---- Presets ----
+
+  void upsertPreset(Preset preset) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final clean = preset.copyWith(
+      id: preset.id.isEmpty ? _uuid.v4() : preset.id,
+      name: preset.name.trim().isEmpty ? '未命名预设' : preset.name.trim(),
+      createdAt: preset.createdAt ?? now,
+      updatedAt: now,
+    );
+    final idx = _presets.indexWhere((p) => p.id == clean.id);
+    if (idx >= 0) {
+      _presets[idx] = clean;
+    } else {
+      _presets = [clean, ..._presets];
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Preset createPresetFromStudio({required String name, String? group}) {
+    if (_useBlocksMode) _syncBlocksToConfig();
+    final parts = PromptTools.splitPromptParts(_config.prompt);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final p = Preset(
+      id: _uuid.v4(),
+      name: name.trim().isEmpty ? '未命名预设' : name.trim(),
+      group: group?.trim().isEmpty == true ? null : group?.trim(),
+      style: parts.style,
+      prompt: parts.prompt,
+      quality: parts.quality,
+      negative: _config.negativePrompt,
+      model: _config.model.id,
+      width: _config.width,
+      height: _config.height,
+      steps: _config.steps,
+      guidance: _config.scale,
+      sampler: _config.sampler.id,
+      seed: _config.seed,
+      qualityToggle: _config.qualityToggle,
+      ucPreset: _config.ucPreset,
+      useCoords: _config.useCoords,
+      roles: _config.characters,
+      createdAt: now,
+      updatedAt: now,
+    );
+    upsertPreset(p);
+    _activePresetName = p.name;
+    return p;
+  }
+
+  Preset? deletePreset(String id) {
+    final idx = _presets.indexWhere((p) => p.id == id);
+    if (idx < 0) return null;
+    final removed = _presets.removeAt(idx);
+    notifyListeners();
+    unawaited(_persist());
+    return removed;
+  }
+
+  void restorePreset(Preset preset) {
+    if (_presets.any((p) => p.id == preset.id)) return;
+    _presets = [preset, ..._presets];
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void togglePresetPin(String id) {
+    _presets = _presets
+        .map((p) => p.id == id ? p.copyWith(pinned: !p.pinned) : p)
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void applyPresetToStudio(
+    Preset preset, {
+    bool applyPrompt = true,
+    bool applyNegative = true,
+    bool applyRoles = true,
+    bool applyParams = true,
+  }) {
+    _captureUndo('应用预设：${preset.name}');
+    _activePresetName = preset.name;
+
+    if (applyPrompt) {
+      final blocks = <PromptBlock>[];
+      if (preset.style.trim().isNotEmpty) {
+        blocks.add(
+          PromptBlock(
+            id: _uuid.v4(),
+            title: '画风',
+            content: preset.style.trim(),
+            colorIndex: 1,
+          ),
+        );
+      }
+      if (preset.prompt.trim().isNotEmpty) {
+        blocks.add(
+          PromptBlock(
+            id: _uuid.v4(),
+            title: '主体',
+            content: preset.prompt.trim(),
+            colorIndex: 0,
+          ),
+        );
+      }
+      if (preset.quality.trim().isNotEmpty) {
+        blocks.add(
+          PromptBlock(
+            id: _uuid.v4(),
+            title: '质量词',
+            content: preset.quality.trim(),
+            colorIndex: 2,
+          ),
+        );
+      }
+      _promptBlocks = blocks;
+      _syncBlocksToConfig();
+    }
+
+    if (applyNegative && preset.negative.trim().isNotEmpty) {
+      _config = _config.copyWith(negativePrompt: preset.negative.trim());
+    }
+    if (applyRoles && preset.roles.isNotEmpty) {
+      _config = _config.copyWith(
+        characters: List<CharacterPrompt>.from(preset.roles),
+        useCoords: preset.useCoords,
+      );
+    }
+    if (applyParams) {
+      _config = _config.copyWith(
+        model: preset.model.isNotEmpty
+            ? NaiModel.fromIdOrLabel(preset.model)
+            : _config.model,
+        width: preset.width ?? _config.width,
+        height: preset.height ?? _config.height,
+        steps: preset.steps ?? _config.steps,
+        scale: preset.guidance ?? _config.scale,
+        sampler: preset.sampler.isNotEmpty
+            ? NaiSampler.fromIdOrLabel(preset.sampler)
+            : _config.sampler,
+        seed: preset.seed,
+        clearSeed: preset.seed == null,
+        qualityToggle: preset.qualityToggle ?? _config.qualityToggle,
+        ucPreset: preset.ucPreset ?? _config.ucPreset,
+      );
+    }
+
+    notifyListeners();
+  }
+
+  void importMetadataToStudio(
+    ParsedPngMeta meta, {
+    bool applyPrompt = true,
+    bool applyParams = true,
+  }) {
+    _captureUndo('导入 PNG 元数据');
+    if (applyPrompt) {
+      if (meta.prompt.trim().isNotEmpty) {
+        final parts = PromptTools.splitPromptParts(meta.prompt);
+        final blocks = <PromptBlock>[];
+        if (parts.style.isNotEmpty) {
+          blocks.add(
+            PromptBlock(
+              id: _uuid.v4(),
+              title: '画风',
+              content: parts.style,
+              colorIndex: 1,
+            ),
+          );
+        }
+        if (parts.prompt.isNotEmpty) {
+          blocks.add(
+            PromptBlock(
+              id: _uuid.v4(),
+              title: '主体',
+              content: parts.prompt,
+              colorIndex: 0,
+            ),
+          );
+        }
+        if (parts.quality.isNotEmpty) {
+          blocks.add(
+            PromptBlock(
+              id: _uuid.v4(),
+              title: '质量词',
+              content: parts.quality,
+              colorIndex: 2,
+            ),
+          );
+        }
+        _promptBlocks = blocks;
+        _syncBlocksToConfig();
+      }
+      if (meta.negative.trim().isNotEmpty) {
+        _config = _config.copyWith(negativePrompt: meta.negative.trim());
+      }
+      if (meta.characters.isNotEmpty) {
+        _config = _config.copyWith(
+          characters: List<CharacterPrompt>.from(meta.characters),
+          useCoords: meta.useCoords,
+        );
+      }
+    }
+    if (applyParams) {
+      _config = _config.copyWith(
+        model: meta.modelLabel.isNotEmpty
+            ? NaiModel.fromIdOrLabel(meta.modelLabel)
+            : _config.model,
+        width: meta.width ?? _config.width,
+        height: meta.height ?? _config.height,
+        steps: meta.steps ?? _config.steps,
+        scale: meta.scale ?? _config.scale,
+        sampler: meta.sampler.isNotEmpty
+            ? NaiSampler.fromIdOrLabel(meta.sampler)
+            : _config.sampler,
+        seed: meta.seed,
+      );
+    }
+    notifyListeners();
+  }
+
+  // ---- AI Prompt Converter ----
+
+  void upsertAiProfile(AiProfile profile) {
+    final clean = profile.copyWith(
+      id: profile.id.isEmpty ? _uuid.v4() : profile.id,
+      name: profile.name.trim().isEmpty ? 'AI 配置' : profile.name.trim(),
+    );
+    final idx = _aiProfiles.indexWhere((p) => p.id == clean.id);
+    if (idx >= 0) {
+      _aiProfiles[idx] = clean;
+    } else {
+      _aiProfiles = [..._aiProfiles, clean];
+    }
+    _activeAiProfileId ??= clean.id;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void deleteAiProfile(String id) {
+    _aiProfiles = _aiProfiles.where((p) => p.id != id).toList();
+    if (_activeAiProfileId == id) {
+      _activeAiProfileId = _aiProfiles.isNotEmpty ? _aiProfiles.first.id : null;
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void selectAiProfile(String id) {
+    _activeAiProfileId = id;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<List<String>> fetchAiModels(AiProfile profile) =>
+      _aiService.fetchModels(profile);
+
+  Future<String> testAiProfile(AiProfile profile) =>
+      _aiService.testConnection(profile);
+
+  Future<AiConvertResult> convertWithAi({
+    required String input,
+    required AiConvertMode mode,
+    required AiStyle style,
+    required AiSyntax syntax,
+    required bool includeNegative,
+    required bool splitCharacters,
+  }) async {
+    final profile = activeAiProfile;
+    if (profile == null) {
+      throw const AiPromptException('请先在「设置 → AI 接口」添加并启用一组 AI 配置');
+    }
+    _isConvertingAi = true;
+    notifyListeners();
+    try {
+      if (_useBlocksMode) _syncBlocksToConfig();
+      final result = await _aiService.convertPrompt(
+        profile: profile,
+        input: input,
+        mode: mode,
+        style: style,
+        syntax: syntax,
+        includeNegative: includeNegative,
+        splitCharacters: splitCharacters,
+        currentDraft: mode == AiConvertMode.refine ? _config : null,
+      );
+      _aiHistory.insert(0, result);
+      if (_aiHistory.length > 10) {
+        _aiHistory.removeRange(10, _aiHistory.length);
+      }
+      return result;
+    } finally {
+      _isConvertingAi = false;
+      notifyListeners();
+    }
+  }
+
+  void applyAiResultToStudio(AiConvertResult result, {required bool replace}) {
+    _captureUndo('应用 AI 转换结果');
+    if (result.positive.trim().isNotEmpty) {
+      final block = PromptBlock(
+        id: _uuid.v4(),
+        title: 'AI 生成',
+        content: result.positive.trim(),
+        colorIndex: 3,
+      );
+      _promptBlocks = replace ? [block] : [..._promptBlocks, block];
+      _syncBlocksToConfig();
+    }
+    if (result.negative.trim().isNotEmpty) {
+      _config = _config.copyWith(
+        negativePrompt: replace
+            ? result.negative.trim()
+            : PromptTools.appendPrompt(_config.negativePrompt, result.negative),
+      );
+    }
+    if (result.roles.isNotEmpty) {
+      final converted = result.roles
+          .map(
+            (r) => CharacterPrompt(
+              name: r.name,
+              prompt: r.prompt,
+              negative: r.negative,
+            ),
+          )
+          .toList();
+      _config = _config.copyWith(
+        characters: replace
+            ? converted
+            : [..._config.characters, ...converted].take(6).toList(),
+      );
+    }
+    notifyListeners();
+  }
+
+  // ---- Archive & Gallery ----
+
+  void updateArchiveConfig(ArchiveConfig next) {
+    _archive = next;
+    notifyListeners();
+    unawaited(_persist());
+    unawaited(refreshGallery());
+  }
+
+  Future<void> refreshGallery() async {
+    final root = effectiveSaveRootDir;
+    if (root.isEmpty) return;
+    _isScanningGallery = true;
+    notifyListeners();
+    try {
+      _galleryItems = await _archiveService.scanGallery(
+        rootDir: root,
+        favoritePaths: _favoriteImagePaths,
+      );
+    } catch (_) {
+      _galleryItems = [];
+    } finally {
+      _isScanningGallery = false;
+      notifyListeners();
+    }
+  }
+
+  void toggleFavoriteImage(String path) {
+    if (_favoriteImagePaths.contains(path)) {
+      _favoriteImagePaths.remove(path);
+    } else {
+      _favoriteImagePaths.add(path);
+    }
+    _galleryItems = _galleryItems
+        .map(
+          (item) => item.path == path
+              ? item.copyWith(isFavorite: _favoriteImagePaths.contains(path))
+              : item,
+        )
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<void> deleteGalleryImage(String path) async {
+    final file = File(path);
+    if (await file.exists()) {
+      await file.delete();
+    }
+    _favoriteImagePaths.remove(path);
+    _galleryItems = _galleryItems.where((i) => i.path != path).toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  // ---- Portable Backup & Migration ----
+
+  String exportBackupJson() {
+    return _storage.buildPortableBackupJson(
+      AppPersistedState(
+        themePreset: _themePreset,
+        language: _language,
+        sidebarExpanded: _sidebarExpanded,
+        archive: _archive,
+        snippets: _snippets,
+        categories: _categories,
+        presets: _presets,
+        usageEvents: _usageEvents,
+      ),
+    );
+  }
+
+  BackupImportSummary importBackupJson(String rawJson) {
+    final parsed = _storage.parseBackupJson(rawJson);
+
+    final existingPresetIds = _presets.map((e) => e.id).toSet();
+    final mergedPresets = [..._presets];
+    for (final p in parsed.presets) {
+      if (!existingPresetIds.contains(p.id)) {
+        mergedPresets.add(p);
+      }
+    }
+
+    final existingSnippetIds = _snippets.map((e) => e.id).toSet();
+    final mergedSnippets = [..._snippets];
+    for (final s in parsed.snippets) {
+      if (!existingSnippetIds.contains(s.id)) {
+        mergedSnippets.add(s);
+      }
+    }
+
+    final mergedCats = SnippetTreeHelper.allCategories(mergedSnippets, [
+      ..._categories,
+      ...parsed.categories,
+    ]);
+
+    final eventMap = {for (final e in _usageEvents) e.id: e};
+    for (final e in parsed.events) {
+      eventMap.putIfAbsent(e.id, () => e);
+    }
+
+    _presets = mergedPresets;
+    _snippets = mergedSnippets;
+    _categories = mergedCats;
+    _usageEvents = eventMap.values.toList()
+      ..sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
+
+    notifyListeners();
+    unawaited(_persist());
+    return parsed.summary;
   }
 }

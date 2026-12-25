@@ -3,12 +3,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/app/app_destinations.dart';
+import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
+import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 
 void main() {
-  testWidgets('Desktop shell boots and switches between sections', (
+  testWidgets('Desktop shell navigates across all 5 workspaces in Chinese', (
     WidgetTester tester,
   ) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -18,29 +20,34 @@ void main() {
 
     await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
 
-    expect(find.text('Prompt Composer'), findsOneWidget);
-    expect(find.text('Preview Canvas'), findsOneWidget);
+    expect(find.text('正向提示词编排'), findsOneWidget);
+    expect(find.text('模型与画布参数'), findsOneWidget);
 
-    await tester.tap(find.text('Gallery'));
+    await tester.tap(find.text('词块与 AI'));
+    await tester.pumpAndSettle();
+    expect(controller.destination, AppDestination.workshop);
+    expect(find.text('直放工坊'), findsOneWidget);
+
+    await tester.tap(find.text('图片画廊'));
     await tester.pumpAndSettle();
     expect(controller.destination, AppDestination.gallery);
-    expect(find.text('Local Gallery'), findsOneWidget);
+    expect(find.text('外部 PNG 读图导参'), findsOneWidget);
 
-    await tester.tap(find.text('Presets'));
+    await tester.tap(find.text('账号与用量'));
     await tester.pumpAndSettle();
-    expect(controller.destination, AppDestination.presets);
-    expect(find.text('Prompt & Parameter Presets'), findsOneWidget);
+    expect(controller.destination, AppDestination.account);
+    expect(find.text('登录 NovelAI 账号'), findsOneWidget);
 
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.text('设置'));
     await tester.pumpAndSettle();
     expect(controller.destination, AppDestination.settings);
-    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('界面主题与语言'), findsOneWidget);
   });
 
-  testWidgets('Settings page updates theme mode on controller', (
+  testWidgets('Theme preset and Chinese/English switching work live', (
     WidgetTester tester,
   ) async {
-    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -51,10 +58,16 @@ void main() {
 
     await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
 
-    expect(controller.themeMode, ThemeMode.system);
+    expect(controller.themePreset, AppThemePreset.indigoGold);
+    expect(controller.language, AppLanguage.zh);
 
-    await tester.tap(find.text('Dark'));
+    await tester.tap(find.text('柔和浅色'));
     await tester.pumpAndSettle();
-    expect(controller.themeMode, ThemeMode.dark);
+    expect(controller.themePreset, AppThemePreset.softLight);
+
+    await tester.tap(find.text('English'));
+    await tester.pumpAndSettle();
+    expect(controller.language, AppLanguage.en);
+    expect(find.text('Theme & Language'), findsOneWidget);
   });
 }

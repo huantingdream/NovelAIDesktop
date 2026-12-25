@@ -1,63 +1,36 @@
 # NovelAI Desktop
 
-基于最新 Flutter（3.50.x / Dart 3.14.x）构建的跨平台桌面端应用框架，面向 **Windows** 与 **macOS**。
+基于 **Flutter 3.50.4 / Dart 3.14.4** 打造的独立跨平台 **NovelAI 生图桌面客户端**（支持 **Windows** 与 **macOS**），融合现代化三栏创作工作台、完整中文适配以及 `novelai-chrome-assistant` 的核心效率工作流。
 
-## 目录结构
+## 核心功能
 
-```text
-lib/
-├── main.dart                     # 应用入口
-├── app/                          # 应用引导、根 Widget、全局状态与导航定义
-│   ├── app.dart
-│   ├── app_controller.dart
-│   ├── app_destinations.dart
-│   └── bootstrap.dart
-├── core/                         # 公共常量、主题配置与桌面平台适配
-│   ├── constants/app_constants.dart
-│   ├── platform/desktop_platform.dart
-│   └── theme/app_theme.dart
-├── features/                     # 业务功能模块
-│   ├── shell/desktop_shell.dart  # 自适应桌面导航框架与快捷键
-│   ├── workspace/                # 创作工作区（双栏编辑 + 预览画布）
-│   ├── gallery/                  # 本地画廊
-│   ├── presets/                  # 提示词与参数预设
-│   └── settings/                 # 外观、快捷键与运行环境设置
-└── shared/                       # 通用 UI 组件
-    └── widgets/section_card.dart
-```
+- **独立 NovelAI 生图引擎**
+  - 原生对接 `image.novelai.net/ai/generate-image`，支持 **NAI Diffusion V5 Full / V4.5 Full & Curated / V4 / Anime V3 / Furry V3**。
+  - 支持多角色独立正/反向提示词与 **5×5 可视化站位网格**（`v4_prompt` / `char_captions` / `centers`）、分辨率快捷预设、采样器与噪声调度、CFG Rescale、Variety+ / SMEA、批次生图、种子锁定与实时 Anlas 费用估算。
+- **账号登录与用量看板**
+  - 支持 **Persistent API Token (`pst-...`)** 与 **邮箱 + 密码登录**（本机纯 Dart Blake2b + Argon2id 派生 Access Key，不发送明文密码）。
+  - 实时查询订阅套餐（Opus / Scroll / Tablet / Paper）与 Anlas 余额，提供**可生成张数预测**与**近 14 天生图趋势柱状图**。
+- **自动本地存图与图片画廊管理**
+  - 生图完成后自动逐字节保存含完整元数据的原图 PNG，支持自定义子目录与文件名模板（`{date}/{preset}`、`{time}_seed{seed}_{index}`）。
+  - 内置本地画廊浏览器：按目录/收藏/提示词/Seed/模型检索、内置缩放检视器、PNG 元数据完整解析、一键导回创作工坊、存为预设、在 Finder / Explorer 中定位及删除管理；同时支持外部 PNG 一键「读图导参」。
+- **融合 Chrome 助手核心能力（原生重构）**
+  - **积木块 / 纯文本双模提示词编辑器**：独立彩色积木块卡片（标题仅本地展示绝不发给 AI）、单块权重 `±0.1`、临时静音、排序、NovelAI 语法辅助条（加权/减权/随机候选 `||a|b||`/整理去重/实时括号闭合检测）与写入一键「撤回」。
+  - **主-分结构词块库与多选拼装台**：支持角色主词块下收纳专属服装/发型/配饰/专属反向分支，单选互斥换装与多选叠加、自定义大标签与二级小分组、直放工坊/多选拼装双模式及目标角色直选。
+  - **多协议 AI 自然语言转提示词**：内置 OpenAI 兼容（DeepSeek / OpenAI / Grok xAI / OpenRouter / 硅基流动 / 本地 Ollama）、Google Gemini 原生与 Anthropic Claude 原生，支持中文自然语言生成、改写工坊草稿、自动拆分多角色、模型列表拉取与连接测试。
+  - **整套预设与无缝迁移**：支持画风/主体/质量词自动拆分、星标置顶、分组筛选、按项应用，并**兼容直接导入 `novelai-chrome-assistant` 导出的 JSON 备份文件**（导出文件绝不含任何密码或 API Key）。
+- **现代化界面与中英双语**
+  - 内置 **NovelAI 靛金 / Material 暗色 / 柔和浅色** 三套桌面主题，默认简体中文并支持一键切换英文。
 
-## 开发环境要求
-
-- Flutter `>= 3.50.4`（channel `stable`）
-- **macOS**：完整版 Xcode（需执行 `sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer`）与 CocoaPods
-- **Windows**：Visual Studio（勾选「使用 C++ 的桌面开发」工作负载）
-
-## 常用命令
+## 开发与运行
 
 ```bash
-# 获取依赖
 flutter pub get
-
-# 静态代码检查
 flutter analyze
-
-# 运行测试
 flutter test
 
-# 在 macOS 上运行
+# macOS（需安装完整版 Xcode）
 flutter run -d macos
 
-# 在 Windows 上运行
+# Windows（需安装 Visual Studio C++ 桌面开发组件）
 flutter run -d windows
-
-# 打包发布版
-flutter build macos --release
-flutter build windows --release
 ```
-
-## CI/CD
-
-已配置 GitHub Actions 工作流（`.github/workflows/ci.yml`）：
-
-- 推送到 `main` 或发起 Pull Request 时，自动执行格式检查、`flutter analyze`、`flutter test`。
-- 同时在 `windows-latest` 与 `macos-latest` 上验证 Windows 和 macOS 桌面端构建。

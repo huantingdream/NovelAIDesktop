@@ -15,5 +15,6 @@ Future<void> bootstrap() async {
   };
 
   final controller = AppController();
+  await controller.initialize();
   runApp(NovelAiDesktopApp(controller: controller));
 }

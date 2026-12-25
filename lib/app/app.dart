@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../core/constants/app_constants.dart';
+import '../core/l10n/app_strings.dart';
 import '../core/theme/app_theme.dart';
 import '../features/shell/desktop_shell.dart';
 import 'app_controller.dart';
@@ -18,9 +19,12 @@ class NovelAiDesktopApp extends StatelessWidget {
         return MaterialApp(
           title: AppConstants.appName,
           debugShowCheckedModeBanner: false,
-          theme: AppTheme.light(),
-          darkTheme: AppTheme.dark(),
-          themeMode: controller.themeMode,
+          locale: controller.language == AppLanguage.zh
+              ? const Locale('zh', 'CN')
+              : const Locale('en', 'US'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          theme: AppTheme.build(controller.themePreset),
           home: DesktopShell(controller: controller),
         );
       },
