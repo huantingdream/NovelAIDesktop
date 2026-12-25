@@ -540,8 +540,35 @@ class WindowsCaptionControls extends StatefulWidget {
   State<WindowsCaptionControls> createState() => _WindowsCaptionControlsState();
 }
 
-class _WindowsCaptionControlsState extends State<WindowsCaptionControls> {
+class _WindowsCaptionControlsState extends State<WindowsCaptionControls>
+    with WidgetsBindingObserver {
   bool _isMaximized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_refreshState());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeMetrics() {
+    unawaited(_refreshState());
+  }
+
+  Future<void> _refreshState() async {
+    if (!DesktopPlatform.isWindows) return;
+    final maximized = await WindowChrome.isMaximized();
+    if (mounted && maximized != _isMaximized) {
+      setState(() => _isMaximized = maximized);
+    }
+  }
 
   void _minimize() => unawaited(WindowChrome.minimize());
 

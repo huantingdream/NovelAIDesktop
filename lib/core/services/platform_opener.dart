@@ -5,7 +5,10 @@ abstract final class PlatformOpener {
     if (Platform.isMacOS) {
       await Process.run('open', ['-R', filePath]);
     } else if (Platform.isWindows) {
-      await Process.run('explorer', ['/select,', filePath]);
+      // Pass `/select,<path>` as a single argument so Windows Explorer reliably
+      // highlights files even when paths contain spaces or CJK characters.
+      final normalized = filePath.replaceAll('/', '\\');
+      await Process.run('explorer', ['/select,$normalized']);
     } else {
       await Process.run('xdg-open', [File(filePath).parent.path]);
     }
@@ -19,7 +22,8 @@ abstract final class PlatformOpener {
     if (Platform.isMacOS) {
       await Process.run('open', [dirPath]);
     } else if (Platform.isWindows) {
-      await Process.run('explorer', [dirPath]);
+      final normalized = dirPath.replaceAll('/', '\\');
+      await Process.run('explorer', [normalized]);
     } else {
       await Process.run('xdg-open', [dirPath]);
     }
@@ -29,7 +33,10 @@ abstract final class PlatformOpener {
     if (Platform.isMacOS) {
       await Process.run('open', [url]);
     } else if (Platform.isWindows) {
-      await Process.run('cmd', ['/c', 'start', '', url]);
+      // Avoid `cmd /c start`, which truncates OAuth URLs at `&` characters and
+      // flashes a console window. `rundll32 url.dll,FileProtocolHandler` passes
+      // the full query string directly to the default browser silently.
+      await Process.run('rundll32', ['url.dll,FileProtocolHandler', url]);
     } else {
       await Process.run('xdg-open', [url]);
     }

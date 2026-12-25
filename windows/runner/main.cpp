@@ -1,6 +1,9 @@
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter_windows.h>
 #include <windows.h>
+
+#include <algorithm>
 
 #include "flutter_window.h"
 #include "utils.h"
@@ -24,9 +27,35 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
+  // Center initial window gracefully within the primary monitor's work area,
+  // adapting cleanly to 1080p laptops at 125%-150% DPI as well as 2K/4K screens.
+  RECT work_area{0, 0, 1440, 900};
+  ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0);
+  const POINT primary_pt{work_area.left + 1, work_area.top + 1};
+  HMONITOR monitor = ::MonitorFromPoint(primary_pt, MONITOR_DEFAULTTOPRIMARY);
+  const UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  const double scale = (dpi > 0 ? dpi : 96) / 96.0;
+
+  const int logical_work_w =
+      static_cast<int>((work_area.right - work_area.left) / scale);
+  const int logical_work_h =
+      static_cast<int>((work_area.bottom - work_area.top) / scale);
+  const int target_w = std::min(
+      logical_work_w,
+      std::max(960, std::min(1380, static_cast<int>(logical_work_w * 0.92))));
+  const int target_h = std::min(
+      logical_work_h,
+      std::max(640, std::min(860, static_cast<int>(logical_work_h * 0.92))));
+  const int origin_x =
+      static_cast<int>(work_area.left / scale) +
+      std::max(0, (logical_work_w - target_w) / 2);
+  const int origin_y =
+      static_cast<int>(work_area.top / scale) +
+      std::max(0, (logical_work_h - target_h) / 2);
+
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 800);
+  Win32Window::Point origin(origin_x, origin_y);
+  Win32Window::Size size(target_w, target_h);
   if (!window.Create(L"NovelAI Desktop", origin, size)) {
     return EXIT_FAILURE;
   }

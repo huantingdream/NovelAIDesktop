@@ -1,10 +1,45 @@
 #include "flutter_window.h"
 
+#include <dwmapi.h>
 #include <flutter/standard_method_codec.h>
+#include <flutter_windows.h>
+#include <windowsx.h>
 
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_ROUND
+#define DWMWCP_ROUND 2
+#endif
+
+using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+
+int GetDpiMetric(int index, UINT dpi) {
+  static auto* fn = []() -> GetSystemMetricsForDpiFn {
+    HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+    if (!user32) return nullptr;
+    return reinterpret_cast<GetSystemMetricsForDpiFn>(
+        ::GetProcAddress(user32, "GetSystemMetricsForDpi"));
+  }();
+  if (fn != nullptr) {
+    return fn(index, dpi);
+  }
+  return ::GetSystemMetrics(index);
+}
+
+UINT GetWindowDpiSafe(HWND hwnd) {
+  HMONITOR monitor = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+  return dpi > 0 ? dpi : 96;
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -14,6 +49,20 @@ FlutterWindow::~FlutterWindow() {}
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
+  }
+
+  HWND hwnd = GetHandle();
+  if (hwnd) {
+    // Enable modern frameless Win32 chrome while keeping native Windows 11
+    // rounded corners, drop shadow, resize borders, and Aero Snap.
+    const MARGINS margins = {0, 0, 1, 0};
+    ::DwmExtendFrameIntoClientArea(hwnd, &margins);
+    const DWORD corner_pref = DWMWCP_ROUND;
+    ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref,
+                            sizeof(corner_pref));
+    ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                   SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                       SWP_NOOWNERZORDER);
   }
 
   RECT frame = GetClientArea();
@@ -30,33 +79,34 @@ bool FlutterWindow::OnCreate() {
 
   window_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
-          flutter_controller_->engine()->messenger(),
-          "novelai_desktop/window",
+          flutter_controller_->engine()->messenger(), "novelai_desktop/window",
           &flutter::StandardMethodCodec::GetInstance());
 
   window_channel_->SetMethodCallHandler(
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
-        HWND hwnd = GetHandle();
-        if (!hwnd) {
+        HWND hwnd_handle = GetHandle();
+        if (!hwnd_handle) {
           result->Success();
           return;
         }
         const std::string& method = call.method_name();
         if (method == "startDragging") {
           ::ReleaseCapture();
-          ::SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+          ::SendMessage(hwnd_handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
           result->Success();
         } else if (method == "minimize") {
-          ::ShowWindow(hwnd, SW_MINIMIZE);
+          ::ShowWindow(hwnd_handle, SW_MINIMIZE);
           result->Success();
         } else if (method == "toggleMaximize") {
-          bool maximized = ::IsZoomed(hwnd) != 0;
-          ::ShowWindow(hwnd, maximized ? SW_RESTORE : SW_MAXIMIZE);
+          bool maximized = ::IsZoomed(hwnd_handle) != 0;
+          ::ShowWindow(hwnd_handle, maximized ? SW_RESTORE : SW_MAXIMIZE);
           result->Success(flutter::EncodableValue(!maximized));
+        } else if (method == "isMaximized") {
+          result->Success(flutter::EncodableValue(::IsZoomed(hwnd_handle) != 0));
         } else if (method == "close") {
-          ::PostMessage(hwnd, WM_CLOSE, 0, 0);
+          ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
           result->Success();
         } else {
           result->NotImplemented();
@@ -90,6 +140,52 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_NCCALCSIZE && wparam == TRUE) {
+    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+    const UINT dpi = GetWindowDpiSafe(hwnd);
+    const int border_x =
+        GetDpiMetric(SM_CXFRAME, dpi) + GetDpiMetric(SM_CXPADDEDBORDER, dpi);
+    const int border_y =
+        GetDpiMetric(SM_CYFRAME, dpi) + GetDpiMetric(SM_CXPADDEDBORDER, dpi);
+
+    params->rgrc[0].left += border_x;
+    params->rgrc[0].right -= border_x;
+    params->rgrc[0].bottom -= border_y;
+    if (::IsZoomed(hwnd)) {
+      // Prevent maximized client content from bleeding outside monitor bounds.
+      params->rgrc[0].top += border_y;
+    }
+    return 0;
+  }
+
+  if (message == WM_GETMINMAXINFO) {
+    auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
+    const double scale = GetWindowDpiSafe(hwnd) / 96.0;
+    info->ptMinTrackSize.x = static_cast<LONG>(960 * scale);
+    info->ptMinTrackSize.y = static_cast<LONG>(640 * scale);
+    return 0;
+  }
+
+  if (message == WM_NCHITTEST && !::IsZoomed(hwnd)) {
+    const LRESULT base_hit = ::DefWindowProc(hwnd, message, wparam, lparam);
+    if (base_hit == HTCLIENT) {
+      RECT win_rect{};
+      ::GetWindowRect(hwnd, &win_rect);
+      const UINT dpi = GetWindowDpiSafe(hwnd);
+      const int top_grip =
+          GetDpiMetric(SM_CYFRAME, dpi) + GetDpiMetric(SM_CXPADDEDBORDER, dpi);
+      const int corner_grip =
+          GetDpiMetric(SM_CXFRAME, dpi) + GetDpiMetric(SM_CXPADDEDBORDER, dpi);
+      const int x = GET_X_LPARAM(lparam);
+      const int y = GET_Y_LPARAM(lparam);
+      if (y >= win_rect.top && y < win_rect.top + top_grip) {
+        if (x < win_rect.left + corner_grip * 2) return HTTOPLEFT;
+        if (x > win_rect.right - corner_grip * 2) return HTTOPRIGHT;
+        return HTTOP;
+      }
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -102,7 +198,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 

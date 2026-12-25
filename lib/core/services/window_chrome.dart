@@ -23,6 +23,15 @@ abstract final class WindowChrome {
     }
   }
 
+  static Future<bool> isMaximized() async {
+    try {
+      final res = await _channel.invokeMethod<bool>('isMaximized');
+      return res ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> minimize() async {
     try {
       await _channel.invokeMethod<void>('minimize');
