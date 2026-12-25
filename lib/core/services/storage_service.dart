@@ -15,7 +15,7 @@ import 'snippet_tree.dart';
 
 class AppPersistedState {
   const AppPersistedState({
-    this.themePreset = AppThemePreset.indigoGold,
+    this.themePreset = AppThemePreset.obsidian,
     this.language = AppLanguage.zh,
     this.sidebarExpanded = true,
     this.novelAiToken = '',

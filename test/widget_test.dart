@@ -7,7 +7,7 @@ import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 
 void main() {
-  testWidgets('Desktop shell navigates across all 5 workspaces in Chinese', (
+  testWidgets('Desktop shell navigates across all 5 workspaces cleanly', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -22,6 +22,18 @@ void main() {
 
     expect(find.text('正向提示词编排'), findsOneWidget);
     expect(find.text('模型与画布参数'), findsOneWidget);
+
+    // Open interactive guide dialog
+    await tester.tap(find.byIcon(Icons.help_outline_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('桌面端交互与快捷指南'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byIcon(Icons.close_rounded),
+      ),
+    );
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('词块与 AI'));
     await tester.pumpAndSettle();
@@ -44,7 +56,7 @@ void main() {
     expect(find.text('界面主题与语言'), findsOneWidget);
   });
 
-  testWidgets('Theme preset and Chinese/English switching work live', (
+  testWidgets('5 curated themes and Chinese/English switching work live', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(1440, 900);
@@ -58,12 +70,12 @@ void main() {
 
     await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
 
-    expect(controller.themePreset, AppThemePreset.indigoGold);
+    expect(controller.themePreset, AppThemePreset.obsidian);
     expect(controller.language, AppLanguage.zh);
 
-    await tester.tap(find.text('柔和浅色'));
+    await tester.tap(find.text('Sakura 樱雾'));
     await tester.pumpAndSettle();
-    expect(controller.themePreset, AppThemePreset.softLight);
+    expect(controller.themePreset, AppThemePreset.sakura);
 
     await tester.tap(find.text('English'));
     await tester.pumpAndSettle();

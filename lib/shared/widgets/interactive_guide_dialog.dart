@@ -1,0 +1,221 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../core/platform/desktop_platform.dart';
+import '../../core/theme/app_theme.dart';
+
+/// Interactive Desktop Onboarding & Shortcuts Guide accessible anytime from the
+/// top bar `?` button.
+class InteractiveGuideDialog extends StatefulWidget {
+  const InteractiveGuideDialog({super.key, required this.zh});
+
+  final bool zh;
+
+  @override
+  State<InteractiveGuideDialog> createState() => _InteractiveGuideDialogState();
+}
+
+class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
+  int _step = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = widget.zh;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final mod = DesktopPlatform.primaryModifierLabel;
+
+    final steps = [
+      (
+        icon: Icons.file_download_outlined,
+        title: zh ? '直接拖入 PNG 读图导参' : 'Drag & Drop PNG Metadata',
+        desc: zh
+            ? '直接把桌面或访达中的 NovelAI 原图 PNG 拖到软件窗口任意位置，松手即可自动解析并导入正向词、负面词、多角色坐标、模型、采样器与 Seed，无需点层层弹窗。'
+            : 'Drop any NovelAI PNG directly onto the window to instantly parse prompts, characters, coordinates, seed, and parameters.',
+        tip: zh ? '支持同时撤回：导入后点顶栏「撤回」即可无损还原原草稿。' : 'Non-destructive: click Undo in the toolbar to restore your previous draft.',
+      ),
+      (
+        icon: Icons.drag_indicator_rounded,
+        title: zh ? '拖拽词块 & 积木块自由排序' : 'Drag Snippets & Reorder Blocks',
+        desc: zh
+            ? '在「创作工坊」顶栏打开「词块抽屉」，把词块直接拖入正向区、负面区或任意角色框！正向积木块支持按住左侧手柄直接拖拽排序、单块权重 ±0.1 微调与临时静音。'
+            : 'Open the Quick Snippets drawer right inside Studio and drag snippets straight into Positive, Negative, or Character cards. Drag block handles to reorder.',
+        tip: zh
+            ? '标题仅用于本地整理，发送给 NovelAI 时绝不泄露。'
+            : 'Block titles stay strictly local and are never sent to NovelAI.',
+      ),
+      (
+        icon: Icons.open_with_rounded,
+        title: zh ? '2D 比例画布自由拖拽多角色站位' : '2D Draggable Character Stage',
+        desc: zh
+            ? '在「多角色」区域开启「自定义站位」后，会出现与当前生图宽高比完全一致的 2D 舞台，直接拖动彩色数字圆点即可把各角色放到画面任意位置，并支持 5×5 网格吸附。'
+            : 'Enable Custom Coords in Multi-Character to drag numbered character tokens freely on an aspect-ratio-accurate 2D stage with optional 5×5 snapping.',
+        tip: zh
+            ? '适用于 V4 / V4.5 / V5 全系列多角色模型。'
+            : 'Works seamlessly with V4 / V4.5 / V5 multi-character models.',
+      ),
+      (
+        icon: Icons.view_column_outlined,
+        title: zh ? '流式可调分栏与双图滑动对比' : 'Resizable Panes & Split Compare',
+        desc: zh
+            ? '鼠标悬停在创作工坊三栏之间的细线即可自由拖拽调整宽度，双击分割线恢复默认比例；连续出图 ≥2 张时，可在右侧画布开启「双图对比」拖动中线细看差异。'
+            : 'Drag the hairline dividers between Studio panes to customize widths (double-click to reset). Toggle Split Compare on the canvas to compare two outputs.',
+        tip: zh
+            ? '快捷键：$mod+Enter 立即生图 · $mod+1~5 切页面 · $mod+B 折叠导航 · $mod+K 开关词块抽屉'
+            : 'Shortcuts: $mod+Enter Generate · $mod+1..5 Switch Views · $mod+B Sidebar · $mod+K Snippets Drawer',
+      ),
+    ];
+
+    final current = steps[_step];
+
+    return Dialog(
+      child: SizedBox(
+        width: 560,
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(current.icon, size: 19, color: primary),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          zh ? '桌面端交互与快捷指南' : 'Desktop Interaction Guide',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: palette.mutedText),
+                        ),
+                        Text(
+                          current.title,
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              // Step indicator pills
+              Row(
+                children: [
+                  for (var i = 0; i < steps.length; i++)
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _step = i),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          height: 4,
+                          margin: EdgeInsets.only(
+                            right: i < steps.length - 1 ? 6 : 0,
+                          ),
+                          decoration: BoxDecoration(
+                            color: i <= _step ? primary : palette.hairline,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      current.desc,
+                      style: Theme.of(context).textTheme.bodyMedium
+                          ?.copyWith(height: 1.55),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.accentSoft,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.lightbulb_outline_rounded,
+                            size: 15,
+                            color: primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              current.tip,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: primary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Text(
+                    '${_step + 1} / ${steps.length}',
+                    style: Theme.of(context).textTheme.labelSmall
+                        ?.copyWith(color: palette.mutedText),
+                  ),
+                  const Spacer(),
+                  if (_step > 0)
+                    TextButton(
+                      onPressed: () => setState(() => _step--),
+                      child: Text(zh ? '上一步' : 'Previous'),
+                    ),
+                  const SizedBox(width: 6),
+                  FilledButton(
+                    onPressed: () {
+                      if (_step < steps.length - 1) {
+                        setState(() => _step++);
+                      } else {
+                        Navigator.pop(context);
+                      }
+                    },
+                    child: Text(
+                      _step < steps.length - 1
+                          ? (zh ? '下一条' : 'Next')
+                          : (zh ? '开始创作' : 'Start Creating'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -55,7 +55,7 @@ class AppController extends ChangeNotifier {
 
   // Navigation & UI preferences
   AppDestination _destination = AppDestination.studio;
-  AppThemePreset _themePreset = AppThemePreset.indigoGold;
+  AppThemePreset _themePreset = AppThemePreset.obsidian;
   AppLanguage _language = AppLanguage.zh;
   bool _sidebarExpanded = true;
   bool _initialized = false;

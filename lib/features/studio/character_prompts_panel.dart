@@ -2,117 +2,174 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/models/generation_models.dart';
-import '../../shared/widgets/position_grid.dart';
+import '../../core/models/prompt_models.dart';
+import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/character_stage_2d.dart';
+import 'studio_snippets_drawer.dart';
 
-class CharacterPromptsPanel extends StatelessWidget {
+class CharacterPromptsPanel extends StatefulWidget {
   const CharacterPromptsPanel({super.key, required this.controller});
 
   final AppController controller;
 
   @override
-  Widget build(BuildContext context) {
-    final zh = controller.strings.zh;
-    final config = controller.config;
-    final roles = config.characters;
-    final colorScheme = Theme.of(context).colorScheme;
+  State<CharacterPromptsPanel> createState() => _CharacterPromptsPanelState();
+}
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
+  int _selectedRoleIndex = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final config = c.config;
+    final roles = config.characters;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    if (_selectedRoleIndex >= roles.length && roles.isNotEmpty) {
+      _selectedRoleIndex = roles.length - 1;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.groups_outlined,
-                      size: 18,
-                      color: colorScheme.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      zh
-                          ? '多角色提示词 (${roles.length}/6)'
-                          : 'Character Prompts (${roles.length}/6)',
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      zh ? '自定义站位' : 'Coords',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                    Switch(
-                      value: config.useCoords,
-                      onChanged: (v) => controller.updateConfig(
-                        config.copyWith(useCoords: v),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    FilledButton.tonalIcon(
-                      onPressed: roles.length >= 6
-                          ? null
-                          : controller.addCharacter,
-                      icon: const Icon(
-                        Icons.person_add_alt_1_rounded,
-                        size: 16,
-                      ),
-                      label: Text(zh ? '添加角色' : 'Add Character'),
-                    ),
-                  ],
+                Icon(Icons.groups_outlined, size: 17, color: primary),
+                const SizedBox(width: 7),
+                Text(
+                  zh
+                      ? '多角色与 2D 站位 (${roles.length}/6)'
+                      : 'Characters & 2D Stage (${roles.length}/6)',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
               ],
             ),
-            if (!config.model.isV4Family) ...[
-              const SizedBox(height: 6),
-              Text(
-                zh
-                    ? '提示：多角色独立提示词仅在 V4 / V4.5 / V5 模型生效。'
-                    : 'Note: Character prompts apply to V4 / V4.5 / V5 models.',
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: colorScheme.onSurfaceVariant),
-              ),
-            ],
-            if (roles.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Text(
-                  zh ? '未添加独立角色。点击右上角「添加角色」可为每位人物单独编写正/反向词与 5×5 站位坐标。' : 'No character slots yet. Click Add Character to define per-character prompts and 5×5 coordinates.',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: colorScheme.onSurfaceVariant),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  zh ? '自定义站位' : 'Coords',
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.mutedText),
                 ),
-              )
-            else ...[
-              const SizedBox(height: 10),
-              for (var i = 0; i < roles.length; i++) ...[
-                _CharacterSlotCard(
-                  key: ValueKey('role-$i-${roles.length}'),
-                  index: i,
-                  role: roles[i],
-                  useCoords: config.useCoords,
-                  zh: zh,
-                  onChanged: (updated) =>
-                      controller.updateCharacter(i, updated),
-                  onDelete: () => controller.removeCharacter(i),
+                Switch(
+                  value: config.useCoords,
+                  onChanged: (v) =>
+                      c.updateConfig(config.copyWith(useCoords: v)),
                 ),
-                if (i < roles.length - 1) const SizedBox(height: 10),
+                const SizedBox(width: 4),
+                OutlinedButton.icon(
+                  onPressed: roles.length >= 6 ? null : c.addCharacter,
+                  icon: const Icon(Icons.person_add_alt_1_rounded, size: 15),
+                  label: Text(zh ? '添加角色' : 'Add Role'),
+                ),
               ],
-            ],
+            ),
           ],
         ),
-      ),
+        if (!config.model.isV4Family) ...[
+          const SizedBox(height: 6),
+          Text(
+            zh
+                ? '提示：多角色提示词仅在 V4 / V4.5 / V5 模型生效。'
+                : 'Note: Character prompts apply to V4 / V4.5 / V5 models.',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: palette.mutedText),
+          ),
+        ],
+        const SizedBox(height: 10),
+        if (roles.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: palette.inputBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: palette.hairline),
+            ),
+            child: Text(
+              zh
+                  ? '暂无独立角色。点击右上角「添加角色」后，可在 2D 比例画布上直接拖动各角色站位，也支持把词块直接拖到指定角色框内。'
+                  : 'No characters yet. Add characters to drag them on a live 2D stage or drop snippets straight into each role.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: palette.mutedText),
+            ),
+          )
+        else ...[
+          if (config.useCoords) ...[
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.elevatedBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.hairline),
+              ),
+              child: CharacterStage2D(
+                canvasWidth: config.width,
+                canvasHeight: config.height,
+                characters: roles,
+                selectedIndex: _selectedRoleIndex,
+                useCoords: config.useCoords,
+                zh: zh,
+                onSelect: (idx) => setState(() => _selectedRoleIndex = idx),
+                onMoveCharacter: (idx, x, y) {
+                  c.updateCharacter(idx, roles[idx].copyWith(x: x, y: y));
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          for (var i = 0; i < roles.length; i++) ...[
+            _CharacterSlotCard(
+              key: ValueKey('role-$i-${roles.length}'),
+              index: i,
+              role: roles[i],
+              selected: i == _selectedRoleIndex,
+              useCoords: config.useCoords,
+              zh: zh,
+              onSelect: () => setState(() => _selectedRoleIndex = i),
+              onChanged: (updated) => c.updateCharacter(i, updated),
+              onDelete: () => c.removeCharacter(i),
+              onDropSnippets: (bundle) {
+                // Force dropped snippets into this exact character slot!
+                final mapped = bundle.items.map((s) {
+                  final target =
+                      (s.target == SnippetTarget.negative ||
+                          s.target == SnippetTarget.characterNegative)
+                      ? SnippetTarget.characterNegative
+                      : SnippetTarget.character;
+                  return s.copyWith(target: target);
+                }).toList();
+                c.applySnippetsToStudio(
+                  items: mapped,
+                  replace: false,
+                  targetCharacterIndex: i,
+                );
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      zh
+                          ? '已拖入「${bundle.title}」到角色 #${i + 1}'
+                          : 'Dropped ${bundle.title} into Character #${i + 1}',
+                    ),
+                  ),
+                );
+              },
+            ),
+            if (i < roles.length - 1) const SizedBox(height: 8),
+          ],
+        ],
+      ],
     );
   }
 }
@@ -122,18 +179,24 @@ class _CharacterSlotCard extends StatefulWidget {
     super.key,
     required this.index,
     required this.role,
+    required this.selected,
     required this.useCoords,
     required this.zh,
+    required this.onSelect,
     required this.onChanged,
     required this.onDelete,
+    required this.onDropSnippets,
   });
 
   final int index;
   final CharacterPrompt role;
+  final bool selected;
   final bool useCoords;
   final bool zh;
+  final VoidCallback onSelect;
   final ValueChanged<CharacterPrompt> onChanged;
   final VoidCallback onDelete;
+  final ValueChanged<DraggedSnippetBundle> onDropSnippets;
 
   @override
   State<_CharacterSlotCard> createState() => _CharacterSlotCardState();
@@ -170,97 +233,124 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final palette = StudioPalette.of(context);
     final zh = widget.zh;
+    final accent = CharacterStage2D
+        .tokenColors[widget.index % CharacterStage2D.tokenColors.length];
 
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: colorScheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              CircleAvatar(
-                radius: 12,
-                backgroundColor: colorScheme.secondaryContainer,
-                child: Text(
-                  '${widget.index + 1}',
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
-                ),
+    return DragTarget<DraggedSnippetBundle>(
+      onAcceptWithDetails: (d) => widget.onDropSnippets(d.data),
+      builder: (context, candidateData, rejectedData) {
+        final hoveringDrop = candidateData.isNotEmpty;
+
+        return GestureDetector(
+          onTap: widget.onSelect,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: hoveringDrop ? palette.accentSoft : palette.elevatedBg,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: hoveringDrop
+                    ? accent
+                    : (widget.selected
+                          ? accent.withValues(alpha: 0.7)
+                          : palette.hairline),
+                width: hoveringDrop ? 1.8 : 1,
               ),
-              const SizedBox(width: 8),
-              Text(
-                widget.role.name.isEmpty
-                    ? (zh
-                          ? '角色 #${widget.index + 1}'
-                          : 'Character #${widget.index + 1}')
-                    : widget.role.name,
-                style: Theme.of(context).textTheme.titleSmall
-                    ?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              const Spacer(),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 18,
-                tooltip: zh ? '移除角色' : 'Remove character',
-                onPressed: widget.onDelete,
-                icon: const Icon(Icons.delete_outline_rounded),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    TextField(
-                      controller: _posCtrl,
-                      maxLines: 3,
-                      decoration: InputDecoration(
-                        labelText: zh ? '角色正向提示词' : 'Character Prompt',
-                        hintText: zh
-                            ? '例如: girl, silver hair, red ribbon, smiling...'
-                            : 'e.g. girl, silver hair, red ribbon...',
+                    Container(
+                      width: 22,
+                      height: 22,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        shape: BoxShape.circle,
                       ),
-                      onChanged: (v) =>
-                          widget.onChanged(widget.role.copyWith(prompt: v)),
+                      child: Text(
+                        '${widget.index + 1}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _negCtrl,
-                      maxLines: 2,
-                      decoration: InputDecoration(
-                        labelText: zh ? '角色专属负面词' : 'Character Negative',
-                        hintText: zh ? '可选...' : 'Optional...',
+                    const SizedBox(width: 8),
+                    Text(
+                      widget.role.name.isEmpty
+                          ? (zh
+                                ? '角色 #${widget.index + 1}'
+                                : 'Character #${widget.index + 1}')
+                          : widget.role.name,
+                      style: Theme.of(context).textTheme.labelLarge
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (widget.useCoords) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        '(${widget.role.x.round()}%, ${widget.role.y.round()}%)',
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(color: palette.mutedText),
                       ),
-                      onChanged: (v) =>
-                          widget.onChanged(widget.role.copyWith(negative: v)),
+                    ],
+                    if (hoveringDrop) ...[
+                      const SizedBox(width: 8),
+                      Text(
+                        zh ? '松手放入此角色' : 'Drop into role',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: accent,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 16,
+                      tooltip: zh ? '移除角色' : 'Remove',
+                      onPressed: widget.onDelete,
+                      icon: const Icon(Icons.close_rounded),
                     ),
                   ],
                 ),
-              ),
-              if (widget.useCoords) ...[
-                const SizedBox(width: 12),
-                PositionGrid(
-                  x: widget.role.x,
-                  y: widget.role.y,
-                  enabled: widget.useCoords,
-                  onChanged: (x, y) =>
-                      widget.onChanged(widget.role.copyWith(x: x, y: y)),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _posCtrl,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    labelText: zh ? '角色正向提示词' : 'Character Prompt',
+                    hintText: zh
+                        ? '输入角色外貌、服装与动作，或直接拖入词块...'
+                        : 'Appearance, outfit, pose, or drop snippet here...',
+                  ),
+                  onChanged: (v) =>
+                      widget.onChanged(widget.role.copyWith(prompt: v)),
+                ),
+                const SizedBox(height: 7),
+                TextField(
+                  controller: _negCtrl,
+                  minLines: 1,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    labelText: zh ? '角色专属负面词（可选）' : 'Character Negative',
+                  ),
+                  onChanged: (v) =>
+                      widget.onChanged(widget.role.copyWith(negative: v)),
                 ),
               ],
-            ],
+            ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

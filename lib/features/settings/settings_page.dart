@@ -432,30 +432,86 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Widget _buildAppearanceTab(BuildContext context, AppController c, bool zh) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+
     return SectionCard(
       title: zh ? '界面主题与语言' : 'Theme & Language',
       subtitle: zh
-          ? '内置三套桌面主题，支持即时切换简体中文与英文界面'
-          : 'Switch between 3 curated desktop themes and Chinese / English UI',
+          ? '内置 5 套现代精调主题（支持深/浅多色域），以及即时中英文切换'
+          : '5 curated modern studio themes and instant Chinese / English UI',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            zh ? '外观主题' : 'Theme Preset',
+            zh ? '精选主题（点击实时切换）' : 'Studio Theme Presets',
             style: Theme.of(context).textTheme.labelLarge,
           ),
-          const SizedBox(height: 8),
-          SegmentedButton<AppThemePreset>(
-            segments: AppThemePreset.values
-                .map(
-                  (t) => ButtonSegment(
-                    value: t,
-                    label: Text(zh ? t.zhLabel : t.enLabel),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: AppThemePreset.values.map((preset) {
+              final selected = c.themePreset == preset;
+              return GestureDetector(
+                onTap: () => c.setThemePreset(preset),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: 178,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: selected ? palette.accentSoft : palette.elevatedBg,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: selected ? primary : palette.hairline,
+                      width: selected ? 1.6 : 1,
+                    ),
                   ),
-                )
-                .toList(),
-            selected: {c.themePreset},
-            onSelectionChanged: (s) => c.setThemePreset(s.first),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: preset.previewBg,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: preset.previewAccent,
+                            width: 3,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              zh ? preset.zhLabel : preset.enLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              zh ? preset.zhDesc : preset.enDesc,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.labelSmall
+                                  ?.copyWith(
+                                    fontSize: 10.5,
+                                    color: palette.mutedText,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }).toList(),
           ),
           const SizedBox(height: 18),
           Text(

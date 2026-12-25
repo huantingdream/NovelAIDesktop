@@ -8,13 +8,18 @@ import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/generation_models.dart';
+import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/novelai_api.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
+import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
+import '../../shared/widgets/resizable_split.dart';
+import '../../shared/widgets/split_image_compare.dart';
 import 'character_prompts_panel.dart';
 import 'prompt_blocks_editor.dart';
+import 'studio_snippets_drawer.dart';
 
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.controller});
@@ -31,6 +36,13 @@ class _StudioPageState extends State<StudioPage> {
   late final TextEditingController _seedCtrl;
   late final TextEditingController _widthCtrl;
   late final TextEditingController _heightCtrl;
+
+  // Fluid desktop layout states
+  double _paramsWidth = 268;
+  double _canvasWidth = 410;
+  bool _showParamsPane = true;
+  bool _showSnippetsDrawer = false;
+  bool _compareMode = false;
 
   @override
   void initState() {
@@ -75,7 +87,9 @@ class _StudioPageState extends State<StudioPage> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            zh ? '请先在「账号与用量」登录 NovelAI 账号或填写 Persistent Token' : 'Please sign in or set a Persistent API Token in Account first',
+            zh
+                ? '请先在「账号与用量」登录 NovelAI 或填写 Persistent Token'
+                : 'Please sign in or configure your Persistent API Token first',
           ),
           action: SnackBarAction(
             label: zh ? '前往登录' : 'Sign In',
@@ -96,7 +110,7 @@ class _StudioPageState extends State<StudioPage> {
             content: Text(
               zh
                   ? '生图完成：共 ${results.length} 张${savedCount > 0 ? '，已自动保存至本地' : ''}'
-                  : 'Generated ${results.length} image(s)${savedCount > 0 ? ' and auto-saved locally' : ''}',
+                  : 'Generated ${results.length} image(s)${savedCount > 0 ? ' (auto-saved)' : ''}',
             ),
           ),
         );
@@ -122,8 +136,8 @@ class _StudioPageState extends State<StudioPage> {
         SnackBar(
           content: Text(
             zh
-                ? '已从 PNG 导入提示词、角色与参数（可点击上方「撤回」还原）'
-                : 'Imported prompt, characters, and settings from PNG',
+                ? '已导入「${file.name}」参数（可点上方「撤回」还原）'
+                : 'Imported metadata from ${file.name}',
           ),
         ),
       );
@@ -204,548 +218,664 @@ class _StudioPageState extends State<StudioPage> {
   @override
   Widget build(BuildContext context) {
     final isMac = DesktopPlatform.isMacOS;
+    final palette = StudioPalette.of(context);
+
     return CallbackShortcuts(
       bindings: {
         SingleActivator(LogicalKeyboardKey.enter, meta: isMac, control: !isMac):
             _onGenerate,
+        SingleActivator(
+          LogicalKeyboardKey.keyK,
+          meta: isMac,
+          control: !isMac,
+        ): () =>
+            setState(() => _showSnippetsDrawer = !_showSnippetsDrawer),
       },
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final wide = constraints.maxWidth >= 1120;
-          final medium = constraints.maxWidth >= 820;
+      child: Column(
+        children: [
+          _buildStudioSubToolbar(context),
+          Container(height: 1, color: palette.hairline),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final totalW = constraints.maxWidth;
+                final isDesktopWide = totalW >= 960;
 
-          if (wide) {
-            return Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: 290,
-                    child: SingleChildScrollView(
-                      child: _buildParametersColumn(context),
+                if (!isDesktopWide) {
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(height: 390, child: _buildCanvasPane(context)),
+                        const SizedBox(height: 14),
+                        _buildPromptPane(context),
+                        const SizedBox(height: 14),
+                        _buildParamsPane(context),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    flex: 5,
-                    child: SingleChildScrollView(
-                      child: _buildPromptColumn(context),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(flex: 4, child: _buildPreviewColumn(context)),
-                ],
-              ),
-            );
-          }
+                  );
+                }
 
-          if (medium) {
-            return Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(
-                    flex: 6,
-                    child: SingleChildScrollView(
-                      child: Column(
-                        children: [
-                          _buildPromptColumn(context),
-                          const SizedBox(height: 14),
-                          _buildParametersColumn(context),
-                        ],
+                final clampedParams = _paramsWidth.clamp(225.0, 360.0);
+                final maxCanvas =
+                    (totalW -
+                            (_showParamsPane ? clampedParams : 0) -
+                            (_showSnippetsDrawer ? 236 : 0) -
+                            340)
+                        .clamp(300.0, 680.0);
+                final clampedCanvas = _canvasWidth.clamp(300.0, maxCanvas);
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_showParamsPane) ...[
+                      SizedBox(
+                        width: clampedParams,
+                        child: Material(
+                          color: palette.panelBg,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(14),
+                            child: _buildParamsPane(context),
+                          ),
+                        ),
+                      ),
+                      ResizableSplitHandle(
+                        onDragDelta: (dx) {
+                          setState(() {
+                            _paramsWidth = (_paramsWidth + dx).clamp(
+                              225.0,
+                              360.0,
+                            );
+                          });
+                        },
+                        onDoubleTap: () => setState(() => _paramsWidth = 268),
+                      ),
+                    ],
+                    if (_showSnippetsDrawer) ...[
+                      SizedBox(
+                        width: 236,
+                        child: StudioSnippetsDrawer(
+                          controller: widget.controller,
+                          onQuickInsert: (items) {
+                            widget.controller.applySnippetsToStudio(
+                              items: items,
+                              replace: false,
+                            );
+                          },
+                          onClose: () =>
+                              setState(() => _showSnippetsDrawer = false),
+                        ),
+                      ),
+                      Container(width: 1, color: palette.hairline),
+                    ],
+                    Expanded(
+                      child: Material(
+                        color: palette.panelBg,
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(16),
+                          child: _buildPromptPane(context),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(flex: 5, child: _buildPreviewColumn(context)),
-                ],
-              ),
-            );
-          }
-
-          return SingleChildScrollView(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(height: 400, child: _buildPreviewColumn(context)),
-                const SizedBox(height: 14),
-                _buildPromptColumn(context),
-                const SizedBox(height: 14),
-                _buildParametersColumn(context),
-              ],
+                    ResizableSplitHandle(
+                      onDragDelta: (dx) {
+                        setState(() {
+                          _canvasWidth = (_canvasWidth - dx).clamp(
+                            300.0,
+                            maxCanvas,
+                          );
+                        });
+                      },
+                      onDoubleTap: () => setState(() => _canvasWidth = 410),
+                    ),
+                    SizedBox(
+                      width: clampedCanvas,
+                      child: _buildCanvasPane(context),
+                    ),
+                  ],
+                );
+              },
             ),
-          );
-        },
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildParametersColumn(BuildContext context) {
+  Widget _buildStudioSubToolbar(BuildContext context) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final mod = DesktopPlatform.primaryModifierLabel;
+
+    return Container(
+      height: 42,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      color: palette.panelBg,
+      child: Row(
+        children: [
+          _ToolTogglePill(
+            icon: Icons.tune_rounded,
+            label: zh ? '参数栏' : 'Params',
+            active: _showParamsPane,
+            onTap: () => setState(() => _showParamsPane = !_showParamsPane),
+          ),
+          const SizedBox(width: 6),
+          _ToolTogglePill(
+            icon: Icons.drag_indicator_rounded,
+            label: zh ? '词块抽屉 ($mod+K)' : 'Snippets ($mod+K)',
+            active: _showSnippetsDrawer,
+            onTap: () =>
+                setState(() => _showSnippetsDrawer = !_showSnippetsDrawer),
+          ),
+          const SizedBox(width: 10),
+          Container(width: 1, height: 18, color: palette.hairline),
+          const SizedBox(width: 10),
+          // Blocks vs Raw pill toggle
+          Container(
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: palette.inputBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: palette.hairline),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _MiniSegItem(
+                  label: zh ? '积木块' : 'Blocks',
+                  selected: c.useBlocksMode,
+                  onTap: () => c.setUseBlocksMode(true),
+                ),
+                _MiniSegItem(
+                  label: zh ? '纯文本' : 'Raw',
+                  selected: !c.useBlocksMode,
+                  onTap: () => c.setUseBlocksMode(false),
+                ),
+              ],
+            ),
+          ),
+          const Spacer(),
+          if (c.canUndoStudio) ...[
+            TextButton.icon(
+              onPressed: c.undoStudioChange,
+              icon: Icon(Icons.undo_rounded, size: 15, color: primary),
+              label: Text(
+                zh ? '撤回' : 'Undo',
+                style: TextStyle(color: primary, fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
+          TextButton.icon(
+            onPressed: _importFromPng,
+            icon: const Icon(Icons.image_search_outlined, size: 15),
+            label: Text(
+              zh ? '读图导参' : 'Import PNG',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 4),
+          TextButton.icon(
+            onPressed: _saveAsPresetDialog,
+            icon: const Icon(Icons.bookmark_add_outlined, size: 15),
+            label: Text(
+              zh ? '存为预设' : 'Save Preset',
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildParamsPane(BuildContext context) {
     final c = widget.controller;
     final cfg = c.config;
     final zh = c.strings.zh;
+    final palette = StudioPalette.of(context);
     final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.tune_rounded, size: 18, color: colorScheme.primary),
-                const SizedBox(width: 8),
-                Text(
-                  zh ? '模型与画布参数' : 'Model & Parameters',
-                  style: textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<NaiModel>(
-              initialValue: cfg.model,
-              isExpanded: true,
-              decoration: InputDecoration(labelText: zh ? '生图模型' : 'Model'),
-              items: NaiModel.values
-                  .map(
-                    (m) => DropdownMenuItem(
-                      value: m,
-                      child: Text(m.label, overflow: TextOverflow.ellipsis),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) c.updateConfig(cfg.copyWith(model: v));
-              },
-            ),
-            const SizedBox(height: 12),
-            Text(
-              zh ? '快捷分辨率' : 'Resolution Presets',
-              style: textTheme.labelMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: kResolutionPresets.map((preset) {
-                final active =
-                    cfg.width == preset.width && cfg.height == preset.height;
-                return ChoiceChip(
-                  label: Text(
-                    '${zh ? preset.labelZh : preset.labelEn} ${preset.width}×${preset.height}',
-                    style: const TextStyle(fontSize: 11),
-                  ),
-                  selected: active,
-                  onSelected: (_) => c.updateConfig(
-                    cfg.copyWith(width: preset.width, height: preset.height),
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _widthCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(labelText: zh ? '宽' : 'Width'),
-                    onSubmitted: (v) {
-                      final n = int.tryParse(v);
-                      if (n != null && n >= 64 && n <= 2048) {
-                        c.updateConfig(cfg.copyWith(width: (n ~/ 64) * 64));
-                      }
-                    },
-                  ),
-                ),
-                IconButton(
-                  tooltip: zh ? '交换宽高' : 'Swap W/H',
-                  icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                  onPressed: () => c.updateConfig(
-                    cfg.copyWith(width: cfg.height, height: cfg.width),
-                  ),
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: _heightCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(labelText: zh ? '高' : 'Height'),
-                    onSubmitted: (v) {
-                      final n = int.tryParse(v);
-                      if (n != null && n >= 64 && n <= 2048) {
-                        c.updateConfig(cfg.copyWith(height: (n ~/ 64) * 64));
-                      }
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    zh ? '步数 (Steps)' : 'Steps',
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text('${cfg.steps}', style: textTheme.labelLarge),
-              ],
-            ),
-            Slider(
-              value: cfg.steps.toDouble(),
-              min: 10,
-              max: 50,
-              divisions: 40,
-              onChanged: (v) => c.updateConfig(cfg.copyWith(steps: v.round())),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    zh ? '提示词引导 (CFG)' : 'Prompt Guidance',
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(cfg.scale.toStringAsFixed(1), style: textTheme.labelLarge),
-              ],
-            ),
-            Slider(
-              value: cfg.scale,
-              min: 1.0,
-              max: 10.0,
-              divisions: 90,
-              onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
-            ),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    zh ? 'CFG 重缩放 (Rescale)' : 'CFG Rescale',
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  cfg.cfgRescale.toStringAsFixed(2),
-                  style: textTheme.labelLarge,
-                ),
-              ],
-            ),
-            Slider(
-              value: cfg.cfgRescale,
-              min: 0.0,
-              max: 1.0,
-              divisions: 20,
-              onChanged: (v) => c.updateConfig(cfg.copyWith(cfgRescale: v)),
-            ),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<NaiSampler>(
-              initialValue: cfg.sampler,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: zh ? '采样器 (Sampler)' : 'Sampler',
-              ),
-              items: NaiSampler.values
-                  .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) c.updateConfig(cfg.copyWith(sampler: v));
-              },
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<NaiNoiseSchedule>(
-              initialValue: cfg.noiseSchedule,
-              isExpanded: true,
-              decoration: InputDecoration(
-                labelText: zh ? '噪声调度 (Schedule)' : 'Noise Schedule',
-              ),
-              items: NaiNoiseSchedule.values
-                  .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) c.updateConfig(cfg.copyWith(noiseSchedule: v));
-              },
-            ),
-            const SizedBox(height: 12),
-            Text(zh ? '单批生成张数' : 'Batch Size', style: textTheme.bodySmall),
-            const SizedBox(height: 6),
-            SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 1, label: Text('1')),
-                ButtonSegment(value: 2, label: Text('2')),
-                ButtonSegment(value: 3, label: Text('3')),
-                ButtonSegment(value: 4, label: Text('4')),
-              ],
-              selected: {cfg.nSamples},
-              onSelectionChanged: (s) =>
-                  c.updateConfig(cfg.copyWith(nSamples: s.first)),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _seedCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: InputDecoration(
-                      labelText: zh ? '随机种子 (留空随机)' : 'Seed (blank = random)',
-                    ),
-                    onChanged: (v) {
-                      final trimmed = v.trim();
-                      if (trimmed.isEmpty) {
-                        c.updateConfig(cfg.copyWith(clearSeed: true));
-                      } else {
-                        final parsed = int.tryParse(trimmed);
-                        if (parsed != null) {
-                          c.updateConfig(cfg.copyWith(seed: parsed));
-                        }
-                      }
-                    },
-                  ),
-                ),
-                IconButton(
-                  tooltip: zh ? '清空为随机种子' : 'Randomize seed',
-                  onPressed: () =>
-                      c.updateConfig(cfg.copyWith(clearSeed: true)),
-                  icon: const Icon(Icons.shuffle_rounded, size: 18),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: Text(zh ? '自动质量标签' : 'Quality Tags'),
-              value: cfg.qualityToggle,
-              onChanged: (v) => c.updateConfig(cfg.copyWith(qualityToggle: v)),
-            ),
-            if (cfg.model.isV4Family)
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: Text(zh ? 'Variety+ 多样性增强' : 'Variety+'),
-                value: cfg.varietyPlus,
-                onChanged: (v) => c.updateConfig(cfg.copyWith(varietyPlus: v)),
-              )
-            else ...[
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('SMEA'),
-                value: cfg.smea,
-                onChanged: (v) => c.updateConfig(cfg.copyWith(smea: v)),
-              ),
-              if (cfg.smea)
-                SwitchListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('SMEA DYN'),
-                  value: cfg.smeaDyn,
-                  onChanged: (v) => c.updateConfig(cfg.copyWith(smeaDyn: v)),
-                ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPromptColumn(BuildContext context) {
-    final c = widget.controller;
-    final zh = c.strings.zh;
-    final colorScheme = Theme.of(context).colorScheme;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.edit_note_rounded,
-                          size: 20,
-                          color: colorScheme.primary,
+        Text(
+          zh ? '模型与画布参数' : 'MODEL & PARAMETERS',
+          style: textTheme.labelSmall?.copyWith(
+            color: palette.mutedText,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<NaiModel>(
+          initialValue: cfg.model,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: zh ? '生图模型' : 'Model'),
+          items: NaiModel.values
+              .map(
+                (m) => DropdownMenuItem(
+                  value: m,
+                  child: Text(m.label, overflow: TextOverflow.ellipsis),
+                ),
+              )
+              .toList(),
+          onChanged: (v) {
+            if (v != null) c.updateConfig(cfg.copyWith(model: v));
+          },
+        ),
+        const SizedBox(height: 12),
+        Text(
+          zh ? '快捷比例' : 'Aspect Presets',
+          style: textTheme.labelSmall?.copyWith(color: palette.mutedText),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 5,
+          runSpacing: 5,
+          children: kResolutionPresets.map((preset) {
+            final active =
+                cfg.width == preset.width && cfg.height == preset.height;
+            return ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text(
+                '${zh ? preset.labelZh : preset.labelEn} ${preset.width}×${preset.height}',
+                style: const TextStyle(fontSize: 10.5),
+              ),
+              selected: active,
+              onSelected: (_) => c.updateConfig(
+                cfg.copyWith(width: preset.width, height: preset.height),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _widthCtrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(labelText: zh ? '宽' : 'W'),
+                onSubmitted: (v) {
+                  final n = int.tryParse(v);
+                  if (n != null && n >= 64 && n <= 2048) {
+                    c.updateConfig(cfg.copyWith(width: (n ~/ 64) * 64));
+                  }
+                },
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: zh ? '交换宽高' : 'Swap',
+              icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+              onPressed: () => c.updateConfig(
+                cfg.copyWith(width: cfg.height, height: cfg.width),
+              ),
+            ),
+            Expanded(
+              child: TextField(
+                controller: _heightCtrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(labelText: zh ? '高' : 'H'),
+                onSubmitted: (v) {
+                  final n = int.tryParse(v);
+                  if (n != null && n >= 64 && n <= 2048) {
+                    c.updateConfig(cfg.copyWith(height: (n ~/ 64) * 64));
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _ParamSlider(
+          label: zh ? '步数 (Steps)' : 'Steps',
+          valueText: '${cfg.steps}',
+          value: cfg.steps.toDouble(),
+          min: 10,
+          max: 50,
+          divisions: 40,
+          onChanged: (v) => c.updateConfig(cfg.copyWith(steps: v.round())),
+        ),
+        _ParamSlider(
+          label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
+          valueText: cfg.scale.toStringAsFixed(1),
+          value: cfg.scale,
+          min: 1.0,
+          max: 10.0,
+          divisions: 90,
+          onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
+        ),
+        _ParamSlider(
+          label: zh ? 'CFG 重缩放' : 'CFG Rescale',
+          valueText: cfg.cfgRescale.toStringAsFixed(2),
+          value: cfg.cfgRescale,
+          min: 0.0,
+          max: 1.0,
+          divisions: 20,
+          onChanged: (v) => c.updateConfig(cfg.copyWith(cfgRescale: v)),
+        ),
+        const SizedBox(height: 6),
+        DropdownButtonFormField<NaiSampler>(
+          initialValue: cfg.sampler,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: zh ? '采样器' : 'Sampler'),
+          items: NaiSampler.values
+              .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
+              .toList(),
+          onChanged: (v) {
+            if (v != null) c.updateConfig(cfg.copyWith(sampler: v));
+          },
+        ),
+        const SizedBox(height: 10),
+        DropdownButtonFormField<NaiNoiseSchedule>(
+          initialValue: cfg.noiseSchedule,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: zh ? '噪声调度' : 'Noise Schedule',
+          ),
+          items: NaiNoiseSchedule.values
+              .map((s) => DropdownMenuItem(value: s, child: Text(s.label)))
+              .toList(),
+          onChanged: (v) {
+            if (v != null) c.updateConfig(cfg.copyWith(noiseSchedule: v));
+          },
+        ),
+        const SizedBox(height: 12),
+        Text(
+          zh ? '单批张数' : 'Batch Size',
+          style: textTheme.labelSmall?.copyWith(color: palette.mutedText),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            for (final n in const [1, 2, 3, 4])
+              Expanded(
+                child: Padding(
+                  padding: EdgeInsets.only(right: n < 4 ? 5 : 0),
+                  child: GestureDetector(
+                    onTap: () => c.updateConfig(cfg.copyWith(nSamples: n)),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 110),
+                      height: 30,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: cfg.nSamples == n
+                            ? palette.accentSoft
+                            : palette.inputBg,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: cfg.nSamples == n
+                              ? Theme.of(context).colorScheme.primary
+                              : palette.hairline,
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          zh ? '正向提示词编排' : 'Positive Prompt',
-                          style: Theme.of(context).textTheme.titleSmall
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      child: Text(
+                        '$n',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: cfg.nSamples == n
+                              ? FontWeight.w700
+                              : FontWeight.w400,
                         ),
-                      ],
+                      ),
                     ),
-                    SegmentedButton<bool>(
-                      showSelectedIcon: false,
-                      segments: [
-                        ButtonSegment(
-                          value: true,
-                          label: Text(zh ? '积木块' : 'Blocks'),
-                          icon: const Icon(
-                            Icons.view_agenda_outlined,
-                            size: 15,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _seedCtrl,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(
+                  labelText: zh ? '种子 (空=随机)' : 'Seed (blank=random)',
+                ),
+                onChanged: (v) {
+                  final trimmed = v.trim();
+                  if (trimmed.isEmpty) {
+                    c.updateConfig(cfg.copyWith(clearSeed: true));
+                  } else {
+                    final parsed = int.tryParse(trimmed);
+                    if (parsed != null) {
+                      c.updateConfig(cfg.copyWith(seed: parsed));
+                    }
+                  }
+                },
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: zh ? '随机种子' : 'Randomize',
+              onPressed: () => c.updateConfig(cfg.copyWith(clearSeed: true)),
+              icon: const Icon(Icons.shuffle_rounded, size: 17),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            zh ? '自动质量标签' : 'Quality Tags',
+            style: const TextStyle(fontSize: 12.5),
+          ),
+          value: cfg.qualityToggle,
+          onChanged: (v) => c.updateConfig(cfg.copyWith(qualityToggle: v)),
+        ),
+        if (cfg.model.isV4Family)
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              zh ? 'Variety+ 多样性' : 'Variety+',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+            value: cfg.varietyPlus,
+            onChanged: (v) => c.updateConfig(cfg.copyWith(varietyPlus: v)),
+          )
+        else ...[
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('SMEA', style: TextStyle(fontSize: 12.5)),
+            value: cfg.smea,
+            onChanged: (v) => c.updateConfig(cfg.copyWith(smea: v)),
+          ),
+          if (cfg.smea)
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text('SMEA DYN', style: TextStyle(fontSize: 12.5)),
+              value: cfg.smeaDyn,
+              onChanged: (v) => c.updateConfig(cfg.copyWith(smeaDyn: v)),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPromptPane(BuildContext context) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Positive Prompt DropTarget
+        DragTarget<DraggedSnippetBundle>(
+          onAcceptWithDetails: (d) {
+            final forcedPos = d.data.items
+                .map((s) => s.copyWith(target: SnippetTarget.positive))
+                .toList();
+            c.applySnippetsToStudio(items: forcedPos, replace: false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  zh
+                      ? '已拖入「${d.data.title}」到正向提示词'
+                      : 'Dropped ${d.data.title} into Positive Prompt',
+                ),
+              ),
+            );
+          },
+          builder: (ctx, candidates, _) {
+            final hovering = candidates.isNotEmpty;
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: EdgeInsets.all(hovering ? 10 : 0),
+              decoration: BoxDecoration(
+                color: hovering ? palette.accentSoft : Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                border: hovering
+                    ? Border.all(color: primary, width: 1.5)
+                    : null,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        zh ? '正向提示词编排' : 'POSITIVE PROMPT',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: palette.mutedText,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                      if (hovering) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          zh ? '松手追加到正向区' : 'Release to append',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: primary,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                        ButtonSegment(
-                          value: false,
-                          label: Text(zh ? '纯文本' : 'Raw'),
-                          icon: const Icon(Icons.notes_rounded, size: 15),
-                        ),
                       ],
-                      selected: {c.useBlocksMode},
-                      onSelectionChanged: (s) => c.setUseBlocksMode(s.first),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    ActionChip(
-                      avatar: const Icon(Icons.extension_outlined, size: 16),
-                      label: Text(zh ? '词块库 / AI 转换' : 'Snippets & AI'),
-                      onPressed: () =>
-                          c.selectDestination(AppDestination.workshop),
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.image_search_outlined, size: 16),
-                      label: Text(zh ? '读图导参 (PNG)' : 'Import PNG Meta'),
-                      onPressed: _importFromPng,
-                    ),
-                    ActionChip(
-                      avatar: const Icon(Icons.bookmark_add_outlined, size: 16),
-                      label: Text(zh ? '存为整套预设' : 'Save Preset'),
-                      onPressed: _saveAsPresetDialog,
-                    ),
-                    if (c.canUndoStudio)
-                      ActionChip(
-                        avatar: Icon(
-                          Icons.undo_rounded,
-                          size: 16,
-                          color: colorScheme.primary,
-                        ),
-                        label: Text(
-                          zh
-                              ? '撤回 (${c.undoLabel ?? '上次修改'})'
-                              : 'Undo (${c.undoLabel ?? 'last'})',
-                        ),
-                        onPressed: c.undoStudioChange,
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  if (c.useBlocksMode)
+                    PromptBlocksEditor(controller: c)
+                  else ...[
+                    TextField(
+                      controller: _rawPromptCtrl,
+                      minLines: 4,
+                      maxLines: 9,
+                      decoration: InputDecoration(
+                        hintText: zh ? '输入英文标签或 V5 自然语言描述，或直接拖入词块...' : 'Enter English tags or natural language prompt...',
                       ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (c.useBlocksMode)
-                  PromptBlocksEditor(controller: c)
-                else ...[
-                  TextField(
-                    controller: _rawPromptCtrl,
-                    minLines: 4,
-                    maxLines: 9,
-                    decoration: InputDecoration(
-                      hintText: zh
-                          ? '输入英文标签或 V5 自然语言描述...'
-                          : 'Enter English tags or natural language prompt...',
+                      onChanged: (v) => c.updateConfig(
+                        c.config.copyWith(prompt: v),
+                        syncBlocksFromRaw: true,
+                      ),
                     ),
-                    onChanged: (v) => c.updateConfig(
-                      c.config.copyWith(prompt: v),
-                      syncBlocksFromRaw: true,
+                    const SizedBox(height: 8),
+                    PromptSyntaxBar(
+                      controller: _rawPromptCtrl,
+                      zh: zh,
+                      onChanged: (v) => c.updateConfig(
+                        c.config.copyWith(prompt: v),
+                        syncBlocksFromRaw: true,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 18),
+        Container(height: 1, color: palette.hairline),
+        const SizedBox(height: 14),
+        // Negative Prompt DropTarget
+        DragTarget<DraggedSnippetBundle>(
+          onAcceptWithDetails: (d) {
+            final forcedNeg = d.data.items
+                .map((s) => s.copyWith(target: SnippetTarget.negative))
+                .toList();
+            c.applySnippetsToStudio(items: forcedNeg, replace: false);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  zh
+                      ? '已拖入「${d.data.title}」到负面提示词'
+                      : 'Dropped ${d.data.title} into Negative Prompt',
+                ),
+              ),
+            );
+          },
+          builder: (ctx, candidates, _) {
+            final hovering = candidates.isNotEmpty;
+            return AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              padding: EdgeInsets.all(hovering ? 10 : 0),
+              decoration: BoxDecoration(
+                color: hovering
+                    ? Theme.of(context).colorScheme.errorContainer
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: hovering
+                    ? Border.all(
+                        color: Theme.of(context).colorScheme.error,
+                        width: 1.5,
+                      )
+                    : null,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    zh ? '负面提示词 (UNDESIRED CONTENT)' : 'UNDESIRED CONTENT',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: palette.mutedText,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.4,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  PromptSyntaxBar(
-                    controller: _rawPromptCtrl,
-                    zh: zh,
-                    onChanged: (v) => c.updateConfig(
-                      c.config.copyWith(prompt: v),
-                      syncBlocksFromRaw: true,
+                  TextField(
+                    controller: _negPromptCtrl,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      hintText: zh
+                          ? '排除不想出现的元素，或从词块抽屉拖入负面词...'
+                          : 'Tags to avoid...',
                     ),
+                    onChanged: (v) =>
+                        c.updateConfig(c.config.copyWith(negativePrompt: v)),
                   ),
                 ],
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
-        const SizedBox(height: 12),
-        Card(
-          margin: EdgeInsets.zero,
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.block_rounded,
-                      size: 18,
-                      color: colorScheme.error,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      zh ? '负面提示词 (Undesired Content)' : 'Undesired Content',
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _negPromptCtrl,
-                  minLines: 2,
-                  maxLines: 5,
-                  decoration: InputDecoration(
-                    hintText: zh
-                        ? '排除不想出现的元素，如 lowres, bad anatomy, watermark...'
-                        : 'Tags to avoid...',
-                  ),
-                  onChanged: (v) =>
-                      c.updateConfig(c.config.copyWith(negativePrompt: v)),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 18),
+        Container(height: 1, color: palette.hairline),
+        const SizedBox(height: 14),
         CharacterPromptsPanel(controller: c),
       ],
     );
   }
 
-  Widget _buildPreviewColumn(BuildContext context) {
+  Widget _buildCanvasPane(BuildContext context) {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
     final isOpus =
         c.subscription?.tier == SubscriptionTier.opus &&
         (c.subscription?.active ?? false);
@@ -755,205 +885,416 @@ class _StudioPageState extends State<StudioPage> {
     );
     final selected = c.selectedResult;
     final mod = DesktopPlatform.primaryModifierLabel;
+    final canCompare = c.sessionResults.length >= 2;
+    final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
 
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-              ),
-              onPressed: c.isGenerating ? null : _onGenerate,
-              icon: c.isGenerating
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2.2),
-                    )
-                  : const Icon(Icons.auto_awesome_rounded),
-              label: Text(
-                c.isGenerating
-                    ? (zh ? '正在向 NovelAI 生成中...' : 'Generating...')
-                    : (zh
-                          ? '立即生图 ($mod+Enter) · ${estCost == 0 ? 'Opus 免费' : '约 $estCost Anlas'}'
-                          : 'Generate ($mod+Enter) · ${estCost == 0 ? 'Opus Free' : '~$estCost Anlas'}'),
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+    return Container(
+      color: palette.canvasBg,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Generate CTA button
+          FilledButton(
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
             ),
-            const SizedBox(height: 8),
-            Row(
+            onPressed: c.isGenerating ? null : _onGenerate,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(
-                  c.archive.autoSave
-                      ? Icons.save_alt_rounded
-                      : Icons.save_outlined,
-                  size: 14,
-                  color: c.archive.autoSave
-                      ? colorScheme.tertiary
-                      : colorScheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
+                if (c.isGenerating)
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  const Icon(Icons.auto_awesome_rounded, size: 17),
+                const SizedBox(width: 8),
+                Flexible(
                   child: Text(
-                    c.archive.autoSave
-                        ? (zh
-                              ? '自动存图已开启：${c.archive.dirTemplate}/${c.archive.fileTemplate}.png'
-                              : 'Auto-save ON: ${c.archive.dirTemplate}/${c.archive.fileTemplate}.png')
-                        : (zh ? '自动本地存图已关闭' : 'Auto-save OFF'),
-                    maxLines: 1,
+                    c.isGenerating
+                        ? (zh ? '正在生成...' : 'Generating...')
+                        : (zh
+                              ? '立即生图 ($mod+Enter) · ${estCost == 0 ? 'Opus 免费' : '~$estCost Anlas'}'
+                              : 'Generate ($mod+Enter) · ${estCost == 0 ? 'Opus Free' : '~$estCost Anlas'}'),
                     overflow: TextOverflow.ellipsis,
-                    style: textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                    ),
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
               ],
             ),
-            if (c.generationError != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(8),
-                ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Icon(
+                c.archive.autoSave
+                    ? Icons.check_circle_outline_rounded
+                    : Icons.pause_circle_outline_rounded,
+                size: 13,
+                color: c.archive.autoSave ? primary : palette.mutedText,
+              ),
+              const SizedBox(width: 5),
+              Expanded(
                 child: Text(
-                  c.generationError!,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onErrorContainer,
-                  ),
+                  c.archive.autoSave
+                      ? (zh
+                            ? '自动存图：${c.archive.dirTemplate}/${c.archive.fileTemplate}.png'
+                            : 'Auto-save: ${c.archive.dirTemplate}/${c.archive.fileTemplate}.png')
+                      : (zh ? '自动存图已关闭' : 'Auto-save OFF'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall
+                      ?.copyWith(color: palette.mutedText, fontSize: 11),
                 ),
               ),
-            ],
-            const SizedBox(height: 10),
-            Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainerLowest,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colorScheme.outlineVariant),
+              if (canCompare)
+                _ToolTogglePill(
+                  icon: Icons.compare_rounded,
+                  label: zh ? '双图对比' : 'Compare',
+                  active: _compareMode,
+                  onTap: () => setState(() => _compareMode = !_compareMode),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: selected == null
-                    ? Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.image_outlined,
-                                size: 48,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.6,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                zh ? '实时出图预览区' : 'Live Generation Canvas',
-                                style: textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                zh ? '支持滚轮缩放与拖拽检视，生成后自动按规则保存带完整元数据的原图 PNG。' : 'Supports zoom/pan inspection and auto-saves full-metadata PNGs locally.',
-                                textAlign: TextAlign.center,
-                                style: textTheme.bodySmall?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      )
-                    : InteractiveViewer(
-                        minScale: 0.5,
-                        maxScale: 5.0,
-                        child: Center(
-                          child: Image.memory(
-                            selected.bytes,
-                            fit: BoxFit.contain,
-                          ),
-                        ),
-                      ),
+            ],
+          ),
+          if (c.generationError != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.errorContainer,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                c.generationError!,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onErrorContainer,
+                ),
               ),
             ),
-            if (selected != null) ...[
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
+          ],
+          const SizedBox(height: 10),
+          // Architectural dot-grid preview stage
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: palette.canvasBg,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: palette.hairline),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  Chip(
-                    label: Text(
-                      'Seed: ${selected.seed}',
-                      style: const TextStyle(fontSize: 11),
-                    ),
+                  CustomPaint(
+                    painter: _DotGridPainter(color: palette.dotColor),
                   ),
-                  Chip(
-                    label: Text(
-                      '${selected.width}×${selected.height}',
-                      style: const TextStyle(fontSize: 11),
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () =>
-                        c.updateConfig(c.config.copyWith(seed: selected.seed)),
-                    icon: const Icon(Icons.lock_outline_rounded, size: 15),
-                    label: Text(zh ? '锁定种子' : 'Use Seed'),
-                  ),
-                  if (selected.savedPath != null)
-                    TextButton.icon(
-                      onPressed: () =>
-                          PlatformOpener.revealFile(selected.savedPath!),
-                      icon: const Icon(Icons.folder_open_rounded, size: 15),
-                      label: Text(zh ? '打开所在位置' : 'Reveal File'),
+                  if (selected == null)
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 56,
+                              height: 56,
+                              decoration: BoxDecoration(
+                                color: palette.elevatedBg,
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(color: palette.hairline),
+                              ),
+                              child: Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 26,
+                                color: primary,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              zh ? '创作画布就绪' : 'Studio Canvas Ready',
+                              style: Theme.of(context).textTheme.titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              zh
+                                  ? '拖入任意 NovelAI 原图 PNG 可一键解析参数\n拖动中间分割线可自由调整各栏宽度'
+                                  : 'Drop any NovelAI PNG anywhere to import metadata\nDrag panel dividers to resize freely',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(
+                                    color: palette.mutedText,
+                                    height: 1.5,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  else if (_compareMode && canCompare)
+                    SplitImageCompare(
+                      leftBytes: selected.bytes,
+                      rightBytes: c.sessionResults[compareIndex].bytes,
+                      leftLabel: 'Seed ${selected.seed}',
+                      rightLabel: 'Seed ${c.sessionResults[compareIndex].seed}',
+                    )
+                  else
+                    InteractiveViewer(
+                      minScale: 0.5,
+                      maxScale: 5.0,
+                      child: Center(
+                        child: Image.memory(
+                          selected.bytes,
+                          fit: BoxFit.contain,
+                        ),
+                      ),
                     ),
                 ],
               ),
-            ],
-            if (c.sessionResults.length > 1) ...[
-              const SizedBox(height: 8),
-              SizedBox(
-                height: 68,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: c.sessionResults.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (context, idx) {
-                    final item = c.sessionResults[idx];
-                    final active = idx == c.selectedResultIndex;
-                    return InkWell(
-                      onTap: () => c.selectSessionResult(idx),
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        width: 68,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: active
-                                ? colorScheme.primary
-                                : colorScheme.outlineVariant,
-                            width: active ? 2 : 1,
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: Image.memory(item.bytes, fit: BoxFit.cover),
-                      ),
-                    );
-                  },
+            ),
+          ),
+          if (selected != null) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    'Seed ${selected.seed}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
                 ),
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '${selected.width}×${selected.height}',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () =>
+                      c.updateConfig(c.config.copyWith(seed: selected.seed)),
+                  icon: const Icon(Icons.lock_outline_rounded, size: 14),
+                  label: Text(
+                    zh ? '锁定种子' : 'Lock Seed',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                if (selected.savedPath != null)
+                  TextButton.icon(
+                    onPressed: () =>
+                        PlatformOpener.revealFile(selected.savedPath!),
+                    icon: const Icon(Icons.folder_open_rounded, size: 14),
+                    label: Text(
+                      zh ? '定位文件' : 'Reveal',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (c.sessionResults.length > 1) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 62,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: c.sessionResults.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (context, idx) {
+                  final item = c.sessionResults[idx];
+                  final active = idx == c.selectedResultIndex;
+                  return InkWell(
+                    onTap: () => c.selectSessionResult(idx),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      width: 62,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: active ? primary : palette.hairline,
+                          width: active ? 2 : 1,
+                        ),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Image.memory(item.bytes, fit: BoxFit.cover),
+                    ),
+                  );
+                },
               ),
-            ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ParamSlider extends StatelessWidget {
+  const _ParamSlider({
+    required this.label,
+    required this.valueText,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String valueText;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: palette.mutedText),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              valueText,
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: value,
+          min: min,
+          max: max,
+          divisions: divisions,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+}
+
+class _ToolTogglePill extends StatelessWidget {
+  const _ToolTogglePill({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: active ? palette.accentSoft : palette.inputBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? primary.withValues(alpha: 0.6) : palette.hairline,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: active ? primary : palette.mutedText),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                color: active ? primary : palette.mutedText,
+              ),
+            ),
           ],
         ),
       ),
     );
   }
+}
+
+class _MiniSegItem extends StatelessWidget {
+  const _MiniSegItem({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? palette.elevatedBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? primary : palette.mutedText,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DotGridPainter extends CustomPainter {
+  const _DotGridPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    const step = 22.0;
+    for (var x = step; x < size.width; x += step) {
+      for (var y = step; y < size.height; y += step) {
+        canvas.drawCircle(Offset(x, y), 1.0, paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DotGridPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
