@@ -434,7 +434,10 @@ class GeneratedImageResult {
   final String negativePrompt;
   final String? savedPath;
 
-  GeneratedImageResult copyWith({String? savedPath}) {
+  GeneratedImageResult copyWith({
+    String? savedPath,
+    bool clearSavedPath = false,
+  }) {
     return GeneratedImageResult(
       bytes: bytes,
       seed: seed,
@@ -444,7 +447,7 @@ class GeneratedImageResult {
       height: height,
       prompt: prompt,
       negativePrompt: negativePrompt,
-      savedPath: savedPath ?? this.savedPath,
+      savedPath: clearSavedPath ? null : savedPath ?? this.savedPath,
     );
   }
 }

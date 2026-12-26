@@ -14,6 +14,7 @@ import '../../core/services/image_archive.dart';
 import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
@@ -467,17 +468,21 @@ class _SettingsPageState extends State<SettingsPage> {
 
     request++;
     if (saved == true && mounted && identical(controller, widget.controller)) {
-      controller.upsertAiProfile(
-        AiProfile(
-          id: existing?.id ?? '',
-          name: nameCtrl.text.trim(),
-          protocol: protocol,
-          baseUrl: baseUrlCtrl.text.trim(),
-          model: modelCtrl.text.trim(),
-          apiKey: keyCtrl.text.trim(),
-          customSystemPrompt: existing?.customSystemPrompt ?? '',
-        ),
-      );
+      if (existing != null && !controller.aiProfiles.contains(existing)) {
+        _showProfileChanged(zh);
+      } else {
+        controller.upsertAiProfile(
+          AiProfile(
+            id: existing?.id ?? '',
+            name: nameCtrl.text.trim(),
+            protocol: protocol,
+            baseUrl: baseUrlCtrl.text.trim(),
+            model: modelCtrl.text.trim(),
+            apiKey: keyCtrl.text.trim(),
+            customSystemPrompt: existing?.customSystemPrompt ?? '',
+          ),
+        );
+      }
     }
 
     nameCtrl.dispose();
@@ -1604,6 +1609,126 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  void _showProfileChanged(bool zh) {
+    showStudioFeedback(
+      context,
+      zh
+          ? '接口配置已变更或删除，请重新选择'
+          : 'The provider changed or was removed. Select it again.',
+    );
+  }
+
+  Future<void> _confirmDeleteAiProfile(
+    AppController c,
+    AiProfile profile,
+    bool zh,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(zh ? '删除 AI 接口？' : 'Delete AI provider?'),
+        content: Text(
+          zh
+              ? '将删除「${profile.name}」的本地配置和已保存的 API Key。'
+              : 'Remove “${profile.name}” and its saved API key from this device?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(zh ? '确认删除' : 'Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || c != widget.controller) return;
+    if (!c.aiProfiles.contains(profile)) {
+      _showProfileChanged(zh);
+      return;
+    }
+    c.deleteAiProfile(profile.id);
+  }
+
+  Widget _aiProfileRow(AppController c, AiProfile profile, bool zh) {
+    void act(String action) {
+      if (!mounted || c != widget.controller) return;
+      if (!c.aiProfiles.contains(profile)) {
+        _showProfileChanged(zh);
+        return;
+      }
+      switch (action) {
+        case 'select':
+          c.selectAiProfile(profile.id);
+        case 'edit':
+          _openAiProfileEditor(existing: profile);
+        case 'delete':
+          _confirmDeleteAiProfile(c, profile, zh);
+      }
+    }
+
+    return ActionMenuRegion(
+      key: ValueKey(profile.id),
+      builder: (menuKey) => ResponsivePair(
+        minRowWidth: 400,
+        spacing: 4,
+        first: ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Radio<String>(value: profile.id),
+          title: Text('${profile.name} (${profile.model})'),
+          subtitle: Text(
+            '${zh ? profile.protocol.zhLabel : profile.protocol.enLabel} · ${profile.baseUrl}',
+          ),
+        ),
+        second: Wrap(
+          alignment: WrapAlignment.end,
+          spacing: 4,
+          children: [
+            IconButton(
+              tooltip: zh ? '编辑接口' : 'Edit provider',
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              onPressed: () => act('edit'),
+            ),
+            IconButton(
+              tooltip: zh ? '删除接口' : 'Delete provider',
+              icon: const Icon(Icons.delete_outline, size: 18),
+              onPressed: () => act('delete'),
+            ),
+            PopupMenuButton<String>(
+              key: menuKey,
+              tooltip: zh ? '接口操作' : 'Provider actions',
+              icon: const Icon(Icons.more_horiz_rounded, size: 18),
+              onSelected: act,
+              itemBuilder: (ctx) => [
+                PopupMenuItem(
+                  value: 'select',
+                  enabled: c.activeAiProfile?.id != profile.id,
+                  child: Text(zh ? '设为当前接口' : 'Set as active provider'),
+                ),
+                PopupMenuItem(
+                  value: 'edit',
+                  child: Text(zh ? '编辑接口' : 'Edit provider'),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Text(
+                    zh ? '删除接口' : 'Delete provider',
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildAiTab(BuildContext context, AppController c, bool zh) {
     return SectionCard(
       title: zh ? 'AI 自然语言转提示词接口' : 'AI Prompt Converter Providers',
@@ -1629,27 +1754,7 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Column(
                 children: [
                   for (final p in c.aiProfiles) ...[
-                    ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: Radio<String>(value: p.id),
-                      title: Text('${p.name} (${p.model})'),
-                      subtitle: Text(
-                        '${zh ? p.protocol.zhLabel : p.protocol.enLabel} · ${p.baseUrl}',
-                      ),
-                      trailing: Wrap(
-                        spacing: 4,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.edit_outlined, size: 18),
-                            onPressed: () => _openAiProfileEditor(existing: p),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete_outline, size: 18),
-                            onPressed: () => c.deleteAiProfile(p.id),
-                          ),
-                        ],
-                      ),
-                    ),
+                    _aiProfileRow(c, p, zh),
                     const Divider(),
                   ],
                 ],

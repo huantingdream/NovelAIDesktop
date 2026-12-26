@@ -16,6 +16,8 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
+import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'story_markdown_view.dart';
@@ -1799,6 +1801,37 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  void _runIllustrationAction(
+    AppController c,
+    String storyId,
+    String imageId,
+    String action,
+  ) {
+    if (!_isCurrentStory(c, storyId)) return;
+    final image = c.activeStory.illustrations
+        .where((item) => item.id == imageId)
+        .firstOrNull;
+    if (image == null) return;
+    switch (action) {
+      case 'copy':
+        copyImageToClipboard(context, c, () async {
+          if (image.isLocal) {
+            final file = File(image.imagePath);
+            if (await file.exists()) return file.readAsBytes();
+          }
+          if (image.isCloud) {
+            return c.loadCloudImageBytesById(image.cloudFileId);
+          }
+          return null;
+        });
+      case 'cover':
+        c.setStoryCoverImage(storyId, image.imagePath);
+        showStudioFeedback(context, c.strings.zh ? '已设为故事封面' : 'Set as cover');
+      case 'unlink':
+        c.removeStoryIllustration(storyId, image.id);
+    }
+  }
+
   Widget _buildEditorColumn(
     BuildContext context,
     AppController c,
@@ -2355,6 +2388,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
                         itemCount: doc.illustrations.length,
+                        findItemIndexCallback: listIndexById(
+                          doc.illustrations.map((item) => item.id),
+                        ),
                         separatorBuilder: (_, _) => const SizedBox(width: 8),
                         itemBuilder: (ctx, i) {
                           final ill = doc.illustrations[i];
@@ -2364,7 +2400,36 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           final exists =
                               ill.imagePath.isNotEmpty &&
                               File(ill.imagePath).existsSync();
-                          return GestureDetector(
+                          void act(String action) =>
+                              _runIllustrationAction(c, doc.id, ill.id, action);
+                          return _StoryMenuTarget(
+                            key: ValueKey(ill.id),
+                            menu: PopupMenuButton<String>(
+                              onSelected: act,
+                              itemBuilder: (_) => [
+                                PopupMenuItem(
+                                  value: 'copy',
+                                  child: Text(zh ? '复制图片' : 'Copy image'),
+                                ),
+                                if (ill.isLocal && !isCover)
+                                  PopupMenuItem(
+                                    value: 'cover',
+                                    child: Text(zh ? '设为封面' : 'Set Cover'),
+                                  ),
+                                const PopupMenuDivider(),
+                                PopupMenuItem(
+                                  value: 'unlink',
+                                  child: Text(
+                                    zh ? '移除关联' : 'Remove',
+                                    style: TextStyle(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .error,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                             onTap: () {
                               showDialog<void>(
                                 context: context,
@@ -2416,11 +2481,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                   actions: [
                                     TextButton(
                                       onPressed: () {
-                                        c.removeStoryIllustration(
-                                          doc.id,
-                                          ill.id,
-                                        );
                                         Navigator.pop(dCtx);
+                                        act('unlink');
                                       },
                                       child: Text(
                                         zh ? '移除关联' : 'Remove',
@@ -2434,15 +2496,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                     if (ill.imagePath.isNotEmpty && !isCover)
                                       OutlinedButton(
                                         onPressed: () {
-                                          c.setStoryCoverImage(
-                                            doc.id,
-                                            ill.imagePath,
-                                          );
                                           Navigator.pop(dCtx);
-                                          showStudioFeedback(
-                                            context,
-                                            zh ? '已设为故事封面' : 'Set as cover',
-                                          );
+                                          act('cover');
                                         },
                                         child: Text(zh ? '设为封面' : 'Set Cover'),
                                       ),
@@ -3067,6 +3122,46 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  void _runLoreAction(
+    BuildContext inspector,
+    AppController c,
+    String storyId,
+    String entryId,
+    String action,
+  ) {
+    // A duplicate story can contain the same entry IDs as its source.
+    if (!_isCurrentStory(c, storyId)) return;
+    final entry = c.activeStory.lorebook
+        .where((e) => e.id == entryId)
+        .firstOrNull;
+    if (entry == null) return;
+    final zh = c.strings.zh;
+    switch (action) {
+      case 'edit':
+        _openLorebookEditor(existing: entry);
+      case 'delete':
+        c.deleteLorebookEntry(entry.id);
+      case 'illustrate':
+        final route = ModalRoute.of(inspector);
+        if (route is ModalBottomSheetRoute && route.isCurrent) {
+          Navigator.of(inspector).pop();
+        }
+        c.sendLorebookEntryToImageStudio(entry);
+        showStudioFeedback(
+          context,
+          zh
+              ? '已将设定「${entry.name}」送入生图台 AI 转换'
+              : 'Sent "${entry.name}" to Image Studio',
+        );
+      case 'snippet':
+        c.saveLorebookEntryToSnippets(entry);
+        showStudioFeedback(
+          context,
+          zh ? '已将「${entry.name}」存入词块库' : 'Saved "${entry.name}" to Snippets',
+        );
+    }
+  }
+
   Widget _buildLorebookTab(
     BuildContext context,
     AppController c,
@@ -3139,11 +3234,16 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               : ListView.separated(
                   padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
                   itemCount: doc.lorebook.length,
+                  findItemIndexCallback: listIndexById(
+                    doc.lorebook.map((entry) => entry.id),
+                  ),
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (ctx, i) {
                     final entry = doc.lorebook[i];
                     final active = triggeredIds.contains(entry.id);
-                    return Container(
+                    void act(String action) =>
+                        _runLoreAction(context, c, doc.id, entry.id, action);
+                    final card = Container(
                       padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
                         color: palette.elevatedBg,
@@ -3197,8 +3297,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                   minWidth: 26,
                                   minHeight: 26,
                                 ),
-                                onPressed: () =>
-                                    _openLorebookEditor(existing: entry),
+                                onPressed: () => act('edit'),
                               ),
                               IconButton(
                                 icon: const Icon(
@@ -3210,8 +3309,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                   minWidth: 26,
                                   minHeight: 26,
                                 ),
-                                onPressed: () =>
-                                    c.deleteLorebookEntry(entry.id),
+                                onPressed: () => act('delete'),
                               ),
                             ],
                           ),
@@ -3246,15 +3344,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                   zh ? '去生图画立绘' : 'Illustrate',
                                   style: const TextStyle(fontSize: 10.5),
                                 ),
-                                onPressed: () {
-                                  c.sendLorebookEntryToImageStudio(entry);
-                                  showStudioFeedback(
-                                    context,
-                                    zh
-                                        ? '已将设定「${entry.name}」送入生图台 AI 转换'
-                                        : 'Sent "${entry.name}" to Image Studio',
-                                  );
-                                },
+                                onPressed: () => act('illustrate'),
                               ),
                               ActionChip(
                                 visualDensity: VisualDensity.compact,
@@ -3266,20 +3356,43 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                   zh ? '存为词块' : 'Save Snippet',
                                   style: const TextStyle(fontSize: 10.5),
                                 ),
-                                onPressed: () {
-                                  c.saveLorebookEntryToSnippets(entry);
-                                  showStudioFeedback(
-                                    context,
-                                    zh
-                                        ? '已将「${entry.name}」存入词块库'
-                                        : 'Saved "${entry.name}" to Snippets',
-                                  );
-                                },
+                                onPressed: () => act('snippet'),
                               ),
                             ],
                           ),
                         ],
                       ),
+                    );
+                    return _StoryMenuTarget(
+                      key: ValueKey(entry.id),
+                      menu: PopupMenuButton<String>(
+                        onSelected: act,
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'edit',
+                            child: Text(zh ? '编辑词条' : 'Edit Entry'),
+                          ),
+                          PopupMenuItem(
+                            value: 'illustrate',
+                            child: Text(zh ? '去生图画立绘' : 'Illustrate'),
+                          ),
+                          PopupMenuItem(
+                            value: 'snippet',
+                            child: Text(zh ? '存为词块' : 'Save Snippet'),
+                          ),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Text(
+                              zh ? '删除词条' : 'Delete Entry',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      child: card,
                     );
                   },
                 ),
@@ -3735,6 +3848,33 @@ class _ShelfFilterChip extends StatelessWidget {
   }
 }
 
+/// Only wrap individual cards, leaving text selection and scrolling intact.
+class _StoryMenuTarget extends StatelessWidget {
+  const _StoryMenuTarget({
+    super.key,
+    required this.menu,
+    required this.child,
+    this.onTap,
+  });
+
+  final PopupMenuButton<String> menu;
+  final Widget child;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    void open(Offset point) => showButtonMenuAt(context, point, menu);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onSecondaryTapUp: (details) => open(details.globalPosition),
+      onLongPressStart: (details) => open(details.globalPosition),
+      child: child,
+    );
+  }
+}
+
 class _StoryShelfTile extends StatefulWidget {
   const _StoryShelfTile({
     super.key,
@@ -3775,6 +3915,38 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
     final hasCover =
         widget.story.coverImagePath.isNotEmpty &&
         File(widget.story.coverImagePath).existsSync();
+    final menu = PopupMenuButton<String>(
+      padding: EdgeInsets.zero,
+      iconSize: 17,
+      icon: Icon(Icons.more_vert_rounded, size: 17, color: palette.mutedText),
+      onSelected: (v) {
+        if (v == 'pin') widget.onTogglePin();
+        if (v == 'dup') widget.onDuplicate();
+        if (v == 'del') widget.onDelete();
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'pin',
+          child: Text(
+            widget.story.pinned
+                ? (widget.zh ? '取消星标' : 'Unstar')
+                : (widget.zh ? '星标置顶' : 'Star'),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'dup',
+          child: Text(widget.zh ? '复制故事' : 'Duplicate'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'del',
+          child: Text(
+            widget.zh ? '删除故事' : 'Delete',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
@@ -3782,8 +3954,8 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        child: _StoryMenuTarget(
+          menu: menu,
           onTap: widget.onTap,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -3871,44 +4043,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
                   ),
                 ),
                 if (widget.alwaysShowMenu)
-                  PopupMenuButton<String>(
-                    padding: EdgeInsets.zero,
-                    iconSize: 17,
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      size: 17,
-                      color: palette.mutedText,
-                    ),
-                    onSelected: (v) {
-                      if (v == 'pin') widget.onTogglePin();
-                      if (v == 'dup') widget.onDuplicate();
-                      if (v == 'del') widget.onDelete();
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'pin',
-                        child: Text(
-                          widget.story.pinned
-                              ? (widget.zh ? '取消星标' : 'Unstar')
-                              : (widget.zh ? '星标置顶' : 'Star'),
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'dup',
-                        child: Text(widget.zh ? '复制故事' : 'Duplicate'),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: 'del',
-                        child: Text(
-                          widget.zh ? '删除故事' : 'Delete',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
+                  menu
                 else if (_hovered || widget.selected) ...[
                   IconButton(
                     icon: Icon(

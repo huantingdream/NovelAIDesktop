@@ -33,6 +33,16 @@ import UIKit
         }
       case "getSystemProxy":
         result(Self.readSystemProxySettings())
+      case "copyPng":
+        guard let png = call.arguments as? FlutterStandardTypedData,
+              UIImage(data: png.data) != nil else {
+          result(false)
+          return
+        }
+        // Assign the original data rather than re-encoding a UIImage.
+        let board = UIPasteboard.general
+        board.setData(png.data, forPasteboardType: "public.png")
+        result(board.hasImages)
       case "shareText":
         guard let args = call.arguments as? [String: Any],
               let text = args["text"] as? String,

@@ -1,5 +1,8 @@
 import 'dart:math';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, PlatformException;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -11,6 +14,7 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/responsive_pair.dart';
@@ -1790,6 +1794,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
     final zh = widget.zh;
     final root = widget.root;
     final action = await showModalBottomSheet<String>(
+      isScrollControlled: true,
       context: context,
       backgroundColor: StudioPalette.of(context).panelBg,
       shape: const RoundedRectangleBorder(
@@ -1871,6 +1876,37 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
     final zh = widget.zh;
     final targetMeta = _snippetTargetStyle(root.target, zh);
 
+    final actions = PopupMenuButton<String>(
+      tooltip: zh ? '词块操作' : 'Snippet actions',
+      padding: EdgeInsets.zero,
+      iconSize: 17,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      icon: Icon(Icons.more_vert_rounded, size: 16, color: palette.mutedText),
+      onSelected: _onAction,
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'insert',
+          child: Text(zh ? '整组填入' : 'Insert bundle'),
+        ),
+        PopupMenuItem(value: 'edit', child: Text(zh ? '编辑词块' : 'Edit')),
+        PopupMenuItem(
+          value: 'pin',
+          child: Text(
+            root.pinned ? (zh ? '取消星标' : 'Unstar') : (zh ? '星标置顶' : 'Star'),
+          ),
+        ),
+        PopupMenuItem(value: 'branch', child: Text(zh ? '添加分支' : 'Add Branch')),
+        PopupMenuItem(value: 'dup', child: Text(zh ? '复制一份' : 'Duplicate')),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            zh ? '删除词块' : 'Delete',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
     final card = MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1901,6 +1937,8 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTapCard,
+              onSecondaryTapUp: (d) =>
+                  showButtonMenuAt(context, d.globalPosition, actions),
               onLongPress: widget.showInlineMenu
                   ? () => _openMobileActionsSheet(context)
                   : null,
@@ -1990,54 +2028,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                           ),
                         ),
                       ),
-                      if (widget.showInlineMenu)
-                        PopupMenuButton<String>(
-                          tooltip: zh ? '词块操作' : 'Snippet actions',
-                          padding: EdgeInsets.zero,
-                          iconSize: 17,
-                          constraints: const BoxConstraints(
-                            minWidth: 28,
-                            minHeight: 28,
-                          ),
-                          icon: Icon(
-                            Icons.more_vert_rounded,
-                            size: 16,
-                            color: palette.mutedText,
-                          ),
-                          onSelected: _onAction,
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: 'edit',
-                              child: Text(zh ? '编辑词块' : 'Edit'),
-                            ),
-                            PopupMenuItem(
-                              value: 'pin',
-                              child: Text(
-                                root.pinned
-                                    ? (zh ? '取消星标' : 'Unstar')
-                                    : (zh ? '星标置顶' : 'Star'),
-                              ),
-                            ),
-                            PopupMenuItem(
-                              value: 'branch',
-                              child: Text(zh ? '添加分支' : 'Add Branch'),
-                            ),
-                            PopupMenuItem(
-                              value: 'dup',
-                              child: Text(zh ? '复制一份' : 'Duplicate'),
-                            ),
-                            const PopupMenuDivider(),
-                            PopupMenuItem(
-                              value: 'delete',
-                              child: Text(
-                                zh ? '删除词块' : 'Delete',
-                                style: TextStyle(
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
+                      SizedBox.square(dimension: 26, child: actions),
                     ],
                   ),
                   if (!widget.compact) ...[
@@ -2221,6 +2212,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
     }
 
     return Draggable<DraggedSnippetBundle>(
+      allowedButtonsFilter: (buttons) => buttons == kPrimaryButton,
       data: widget.bundle,
       feedback: Material(
         color: Colors.transparent,
@@ -2356,8 +2348,43 @@ class _InlineAiViewState extends State<_InlineAiView> {
     }
   }
 
+  void _applyConversion(AiConvertResult result, {required bool replace}) {
+    final c = widget.controller;
+    c.applyAiResultToStudio(result, replace: replace);
+    showStudioFeedback(
+      context,
+      replace
+          ? c.strings.t('已覆盖填入 AI 提示词', 'Replaced with AI prompt')
+          : c.strings.t('已追加 AI 提示词到创作台', 'Appended AI prompt'),
+      actionLabel: widget.onNavigateToStudio != null
+          ? c.strings.t('去创作台', 'Open Studio')
+          : null,
+      onAction: widget.onNavigateToStudio,
+    );
+  }
+
+  Future<void> _copyConversion(String text) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          widget.controller.strings.t('提示词已复制', 'Prompt copied'),
+        );
+      }
+    } on PlatformException {
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          widget.controller.strings.t('无法复制提示词', 'Could not copy prompt'),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final result = _latest;
     final c = widget.controller;
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
@@ -2521,7 +2548,7 @@ class _InlineAiViewState extends State<_InlineAiView> {
                   : (zh ? '生成提示词' : 'Convert'),
             ),
           ),
-          if (_latest != null) ...[
+          if (result != null) ...[
             const SizedBox(height: 10),
             Container(
               padding: const EdgeInsets.all(9),
@@ -2533,28 +2560,75 @@ class _InlineAiViewState extends State<_InlineAiView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_latest!.summary.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 5),
-                      child: Text(
-                        _latest!.summary,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: Theme.of(context).colorScheme.primary,
+                  ActionMenuRegion(
+                    builder: (menuKey) => Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            result.summary.isEmpty
+                                ? (zh ? '转换结果' : 'Conversion result')
+                                : result.summary,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Theme.of(context).colorScheme.primary,
+                            ),
+                          ),
                         ),
-                      ),
+                        PopupMenuButton<String>(
+                          key: menuKey,
+                          tooltip: zh ? '转换结果操作' : 'Conversion actions',
+                          icon: const Icon(Icons.more_horiz_rounded, size: 17),
+                          onSelected: (action) {
+                            switch (action) {
+                              case 'positive':
+                                _copyConversion(result.positive);
+                              case 'negative':
+                                _copyConversion(result.negative);
+                              case 'append':
+                                _applyConversion(result, replace: false);
+                              case 'replace':
+                                _applyConversion(result, replace: true);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (result.positive.isNotEmpty)
+                              PopupMenuItem(
+                                value: 'positive',
+                                child: Text(
+                                  zh ? '复制正向提示词' : 'Copy positive prompt',
+                                ),
+                              ),
+                            if (result.negative.isNotEmpty)
+                              PopupMenuItem(
+                                value: 'negative',
+                                child: Text(
+                                  zh ? '复制反向提示词' : 'Copy negative prompt',
+                                ),
+                              ),
+                            PopupMenuItem(
+                              value: 'append',
+                              child: Text(zh ? '追加填入' : 'Append'),
+                            ),
+                            PopupMenuItem(
+                              value: 'replace',
+                              child: Text(zh ? '覆盖填入' : 'Replace'),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
+                  ),
                   SelectableText(
-                    _latest!.positive,
+                    result.positive,
                     style: StudioFonts.monoStyle(size: 11),
                   ),
-                  if (_latest!.roles.isNotEmpty) ...[
+                  if (result.roles.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
                       zh
-                          ? '已拆分 ${_latest!.roles.length} 名角色'
-                          : '${_latest!.roles.length} role(s) split',
+                          ? '已拆分 ${result.roles.length} 名角色'
+                          : '${result.roles.length} role(s) split',
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
                   ],
@@ -2563,34 +2637,16 @@ class _InlineAiViewState extends State<_InlineAiView> {
                     children: [
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () {
-                            c.applyAiResultToStudio(_latest!, replace: false);
-                            showStudioFeedback(
-                              context,
-                              zh ? '已追加 AI 提示词到创作台' : 'Appended AI prompt',
-                              actionLabel: widget.onNavigateToStudio != null
-                                  ? (zh ? '去创作台' : 'Open Studio')
-                                  : null,
-                              onAction: widget.onNavigateToStudio,
-                            );
-                          },
+                          onPressed: () =>
+                              _applyConversion(result, replace: false),
                           child: Text(zh ? '追加填入' : 'Append'),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: FilledButton(
-                          onPressed: () {
-                            c.applyAiResultToStudio(_latest!, replace: true);
-                            showStudioFeedback(
-                              context,
-                              zh ? '已覆盖填入 AI 提示词' : 'Replaced with AI prompt',
-                              actionLabel: widget.onNavigateToStudio != null
-                                  ? (zh ? '去创作台' : 'Open Studio')
-                                  : null,
-                              onAction: widget.onNavigateToStudio,
-                            );
-                          },
+                          onPressed: () =>
+                              _applyConversion(result, replace: true),
                           child: Text(zh ? '覆盖填入' : 'Replace'),
                         ),
                       ),
@@ -2879,143 +2935,164 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
     final zh = widget.zh;
     final group = p.group?.trim() ?? '';
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onApplyFull,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.fromLTRB(9, 8, 8, 8),
-          decoration: BoxDecoration(
-            color: widget.active
-                ? palette.accentSoft
-                : (_hovered ? palette.hoverBg : palette.elevatedBg),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
+    return ActionMenuRegion(
+      builder: (menuKey) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onApplyFull,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            padding: const EdgeInsets.fromLTRB(9, 8, 8, 8),
+            decoration: BoxDecoration(
               color: widget.active
-                  ? primary
-                  : (_hovered
-                        ? primary.withValues(alpha: 0.4)
-                        : palette.hairline),
+                  ? palette.accentSoft
+                  : (_hovered ? palette.hoverBg : palette.elevatedBg),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: widget.active
+                    ? primary
+                    : (_hovered
+                          ? primary.withValues(alpha: 0.4)
+                          : palette.hairline),
+              ),
             ),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: widget.onTogglePin,
-                    child: Icon(
-                      p.pinned ? Icons.star_rounded : Icons.star_border_rounded,
-                      size: 13.5,
-                      color: p.pinned ? primary : palette.mutedText,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      p.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    GestureDetector(
+                      onTap: widget.onTogglePin,
+                      child: Icon(
+                        p.pinned
+                            ? Icons.star_rounded
+                            : Icons.star_border_rounded,
+                        size: 13.5,
+                        color: p.pinned ? primary : palette.mutedText,
                       ),
                     ),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: zh ? '更多套用方式' : 'More actions',
-                    padding: EdgeInsets.zero,
-                    iconSize: 15,
-                    icon: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 15,
-                      color: palette.mutedText,
-                    ),
-                    onSelected: (v) {
-                      if (v == 'full') widget.onApplyFull();
-                      if (v == 'style') widget.onApplyStyle();
-                      if (v == 'params') widget.onApplyParams();
-                      if (v == 'delete') widget.onDelete();
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'full',
-                        child: Text(zh ? '整套应用到工坊' : 'Apply Full Preset'),
-                      ),
-                      PopupMenuItem(
-                        value: 'style',
-                        child: Text(zh ? '仅套用提示词与负面词' : 'Prompts Only'),
-                      ),
-                      PopupMenuItem(
-                        value: 'params',
-                        child: Text(zh ? '仅套用尺寸与采样参数' : 'Parameters Only'),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: Text(
-                          zh ? '删除预设' : 'Delete',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        p.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Wrap(
-                spacing: 8,
-                runSpacing: 3,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  if (group.isNotEmpty)
-                    Tooltip(
-                      message: group,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.folder_outlined, size: 12, color: primary),
-                          const SizedBox(width: 3),
-                          Flexible(
-                            child: Text(
-                              group,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 10.5, color: primary),
+                    ),
+                    PopupMenuButton<String>(
+                      key: menuKey,
+                      tooltip: zh ? '更多套用方式' : 'More actions',
+                      padding: EdgeInsets.zero,
+                      iconSize: 15,
+                      icon: Icon(
+                        Icons.more_horiz_rounded,
+                        size: 15,
+                        color: palette.mutedText,
+                      ),
+                      onSelected: (v) {
+                        if (v == 'full') widget.onApplyFull();
+                        if (v == 'style') widget.onApplyStyle();
+                        if (v == 'params') widget.onApplyParams();
+                        if (v == 'pin') widget.onTogglePin();
+                        if (v == 'delete') widget.onDelete();
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'full',
+                          child: Text(zh ? '整套应用到工坊' : 'Apply Full Preset'),
+                        ),
+                        PopupMenuItem(
+                          value: 'style',
+                          child: Text(zh ? '仅套用提示词与负面词' : 'Prompts Only'),
+                        ),
+                        PopupMenuItem(
+                          value: 'params',
+                          child: Text(zh ? '仅套用尺寸与采样参数' : 'Parameters Only'),
+                        ),
+                        PopupMenuItem(
+                          value: 'pin',
+                          child: Text(
+                            p.pinned
+                                ? (zh ? '取消星标' : 'Unstar')
+                                : (zh ? '星标置顶' : 'Star'),
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        PopupMenuItem(
+                          value: 'delete',
+                          child: Text(
+                            zh ? '删除预设' : 'Delete',
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
                             ),
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (group.isNotEmpty)
+                      Tooltip(
+                        message: group,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.folder_outlined,
+                              size: 12,
+                              color: primary,
+                            ),
+                            const SizedBox(width: 3),
+                            Flexible(
+                              child: Text(
+                                group,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    Text(
+                      '${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
+                      style: StudioFonts.monoStyle(
+                        size: 10,
+                        color: palette.mutedText,
                       ),
                     ),
+                  ],
+                ),
+                if (p.combinedPositive.isNotEmpty) ...[
+                  const SizedBox(height: 3),
                   Text(
-                    '${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
+                    p.combinedPositive,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: StudioFonts.monoStyle(
-                      size: 10,
+                      size: 10.5,
                       color: palette.mutedText,
+                      height: 1.3,
                     ),
                   ),
                 ],
-              ),
-              if (p.combinedPositive.isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(
-                  p.combinedPositive,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: StudioFonts.monoStyle(
-                    size: 10.5,
-                    color: palette.mutedText,
-                    height: 1.3,
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
         ),
       ),

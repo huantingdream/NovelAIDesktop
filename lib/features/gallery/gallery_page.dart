@@ -15,35 +15,36 @@ import '../../core/services/file_transfer_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
+import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'gallery_collections.dart';
+import 'gallery_sweep.dart';
 
-const List<Color> _kCollectionColors = [
-  Color(0xFF7C8CFF),
-  Color(0xFF56C9A8),
-  Color(0xFFF5B041),
-  Color(0xFFE77CA8),
-  Color(0xFF5BB7F5),
-  Color(0xFFB794F4),
-  Color(0xFFFF6B7A),
-  Color(0xFF34D399),
-];
-
-Color _collectionColor(int index) =>
-    _kCollectionColors[index.abs() % _kCollectionColors.length];
-
-IconData _collectionIcon(String key) {
-  return switch (key) {
-    'star' => Icons.star_rounded,
-    'person' => Icons.person_outline_rounded,
-    'palette' => Icons.palette_outlined,
-    'landscape' => Icons.landscape_outlined,
-    'book' => Icons.auto_stories_outlined,
-    'sparkles' => Icons.auto_awesome_outlined,
-    'favorite' => Icons.favorite_outline_rounded,
-    _ => Icons.folder_outlined,
-  };
+Future<void> _saveCloudImage(
+  BuildContext context,
+  AppController c,
+  DriveCloudImage item,
+) async {
+  try {
+    final saved = await c.downloadCloudImageToLocal(item);
+    if (!context.mounted) return;
+    showStudioFeedback(
+      context,
+      c.strings.zh ? '已保存至本地：$saved' : 'Saved locally: $saved',
+    );
+  } catch (e) {
+    if (context.mounted) showStudioFeedback(context, e.toString());
+  }
 }
+
+typedef _PreviewMenu<T> = void Function(
+  BuildContext context,
+  T item,
+  Offset position,
+  VoidCallback onDelete,
+);
 
 class GalleryPage extends StatefulWidget {
   const GalleryPage({super.key, required this.controller});
@@ -71,6 +72,8 @@ class _GalleryPageState extends State<GalleryPage> {
   bool _showSidebar = true;
   bool _foldersExpanded = false;
   bool _batchMode = false;
+  bool _trashingCloud = false;
+  final _batchBarKey = GlobalKey();
   final Set<String> _batchSelectedIds = {};
 
   String? _selectedPath;
@@ -141,7 +144,36 @@ class _GalleryPageState extends State<GalleryPage> {
     });
   }
 
-  void _enterBatchModeWith(String id) {
+  Widget _sweepGrid(Widget grid, {required bool isCloud}) {
+    return GallerySweep(
+      key: ValueKey(isCloud ? 'cloud-sweep' : 'local-sweep'),
+      controller: _scrollCtrl,
+      enabled: _batchMode,
+      selected: _batchSelectedIds,
+      onChange: (ids, select) {
+        if (!_batchMode || isCloud != (_sourceTab == 1)) return;
+        setState(() {
+          if (select) {
+            _batchSelectedIds.addAll(ids);
+          } else {
+            _batchSelectedIds.removeAll(ids);
+          }
+        });
+      },
+      child: grid,
+    );
+  }
+
+  void _enterBatchModeWith(
+    String id, {
+    required bool isCloud,
+    BuildContext? preview,
+  }) {
+    if (!mounted || isCloud != (_sourceTab == 1)) return;
+    if (preview != null) {
+      if (!preview.mounted || ModalRoute.of(preview)?.isCurrent != true) return;
+      Navigator.of(preview).pop();
+    }
     if (DesktopPlatform.isMobile) {
       unawaited(HapticFeedback.mediumImpact());
     }
@@ -151,177 +183,87 @@ class _GalleryPageState extends State<GalleryPage> {
     });
   }
 
-  Future<void> _openCollectionEditor({GalleryCollection? existing}) async {
+  void _showLocalMenu(
+    BuildContext ctx,
+    GalleryItem item,
+    Offset position, [
+    VoidCallback? previewDelete,
+  ]) {
     final c = widget.controller;
-    final zh = c.strings.zh;
-    var name = existing?.name ?? '';
-    var colorIndex =
-        existing?.colorIndex ??
-        (c.galleryCollections.length % _kCollectionColors.length);
-    var iconKey = existing?.iconKey ?? 'folder';
-
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) {
-          final palette = StudioPalette.of(ctx);
-          return AlertDialog(
-            title: Text(
-              existing == null
-                  ? (zh ? '新建画廊分类' : 'New Gallery Album')
-                  : (zh ? '编辑画廊分类' : 'Edit Gallery Album'),
-            ),
-            content: SizedBox(
-              width: 380,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextFormField(
-                      initialValue: existing?.name ?? '',
-                      onChanged: (value) => setS(() => name = value),
-                      autofocus: true,
-                      decoration: InputDecoration(
-                        labelText: zh ? '分类名称' : 'Album Name',
-                        hintText: zh
-                            ? '例如：精选角色 / 赛博场景 / 故事插图 / 待修图'
-                            : 'e.g. Portraits / Wallpapers / Story Art',
-                      ),
-                      onFieldSubmitted: (_) {
-                        if (name.trim().isNotEmpty) {
-                          Navigator.pop(ctx, true);
-                        }
-                      },
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      zh ? '标签颜色' : 'Color',
-                      style: Theme.of(ctx).textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (var i = 0; i < _kCollectionColors.length; i++)
-                          GestureDetector(
-                            onTap: () => setS(() => colorIndex = i),
-                            child: Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: _kCollectionColors[i],
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: colorIndex == i
-                                      ? Colors.white
-                                      : Colors.transparent,
-                                  width: 2.5,
-                                ),
-                              ),
-                              child: colorIndex == i
-                                  ? const Icon(
-                                      Icons.check_rounded,
-                                      size: 16,
-                                      color: Colors.white,
-                                    )
-                                  : null,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      zh ? '分类图标' : 'Icon',
-                      style: Theme.of(ctx).textTheme.labelMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final key in GalleryCollection.iconKeys)
-                          GestureDetector(
-                            onTap: () => setS(() => iconKey = key),
-                            child: Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                color: iconKey == key
-                                    ? _collectionColor(colorIndex)
-                                          .withValues(alpha: 0.2)
-                                    : palette.inputBg,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: iconKey == key
-                                      ? _collectionColor(colorIndex)
-                                      : palette.hairline,
-                                ),
-                              ),
-                              child: Icon(
-                                _collectionIcon(key),
-                                size: 18,
-                                color: iconKey == key
-                                    ? _collectionColor(colorIndex)
-                                    : palette.mutedText,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: Text(zh ? '取消' : 'Cancel'),
-              ),
-              FilledButton(
-                onPressed: name.trim().isEmpty
-                    ? null
-                    : () => Navigator.pop(ctx, true),
-                child: Text(zh ? '保存' : 'Save'),
-              ),
-            ],
-          );
-        },
+    final isFavorite =
+        c.galleryItems
+            .where((i) => i.path == item.path)
+            .firstOrNull
+            ?.isFavorite ??
+        item.isFavorite;
+    unawaited(
+      showImageActions(
+        ctx,
+        controller: c,
+        position: position,
+        readBytes: () => File(item.path).readAsBytes(),
+        isFavorite: isFavorite,
+        onFavorite: () => c.toggleFavoriteImage(item.path),
+        onCategorize: () => _assignLocal(item),
+        onDelete: previewDelete ?? () => _confirmDelete(item),
+        onSelect: () => _enterBatchModeWith(
+          item.path,
+          isCloud: false,
+          preview: previewDelete == null ? null : ctx,
+        ),
       ),
     );
-
-    if (ok == true && mounted && name.trim().isNotEmpty) {
-      if (existing != null &&
-          !c.galleryCollections.any((col) => col.id == existing.id)) {
-        showStudioFeedback(
-          context,
-          zh
-              ? '该分类已删除，未保存修改'
-              : 'This album was deleted. Changes were not saved.',
-        );
-        return;
-      }
-      final saved = c.upsertGalleryCollection(
-        (existing ?? const GalleryCollection(id: '', name: '')).copyWith(
-          name: name.trim(),
-          colorIndex: colorIndex,
-          iconKey: iconKey,
-        ),
-      );
-      if (mounted) {
-        if (existing == null) {
-          setState(() => _selectedCollectionId = saved.id);
-        }
-        showStudioFeedback(
-          context,
-          existing == null
-              ? (zh ? '已创建分类「${saved.name}」' : 'Created album "${saved.name}"')
-              : (zh ? '已更新分类「${saved.name}」' : 'Updated album "${saved.name}"'),
-        );
-      }
-    }
   }
+
+  void _showCloudMenu(
+    BuildContext ctx,
+    DriveCloudImage item,
+    Offset position, [
+    VoidCallback? previewDelete,
+  ]) {
+    final c = widget.controller;
+    unawaited(
+      showImageActions(
+        ctx,
+        controller: c,
+        position: position,
+        readBytes: () => c.loadCloudImageBytes(item),
+        isFavorite: c.isCloudFavorite(item),
+        onFavorite: () => c.toggleCloudFavorite(item),
+        onCategorize: () => _assignCloud(item),
+        onDownload: () => _saveCloudImage(ctx, c, item),
+        onDelete: previewDelete ?? () => _confirmDeleteCloud(item),
+        onSelect: () => _enterBatchModeWith(
+          item.id,
+          isCloud: true,
+          preview: previewDelete == null ? null : ctx,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _assignLocal(GalleryItem item) => _openAssignCollectionsModal(
+    imageKeys: [widget.controller.galleryKeyForLocalPath(item.path)],
+    title: item.fileName,
+  );
+
+  Future<void> _assignCloud(DriveCloudImage item) =>
+      _openAssignCollectionsModal(
+        imageKeys: [widget.controller.galleryKeyForCloudImage(item)],
+        title: item.name,
+      );
+
+  void _selectCreatedCollection(String id) {
+    if (mounted) setState(() => _selectedCollectionId = id);
+  }
+
+  Future<void> _openCollectionEditor({GalleryCollection? existing}) =>
+      showCollectionEditor(
+        context,
+        widget.controller,
+        existing: existing,
+        onCreated: _selectCreatedCollection,
+      );
 
   Future<void> _confirmDeleteCollection(GalleryCollection col) async {
     final c = widget.controller;
@@ -367,186 +309,13 @@ class _GalleryPageState extends State<GalleryPage> {
   Future<void> _openAssignCollectionsModal({
     required List<String> imageKeys,
     String? title,
-  }) async {
-    if (imageKeys.isEmpty) return;
-    final c = widget.controller;
-    final zh = c.strings.zh;
-    final isSingle = imageKeys.length == 1;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: StudioPalette.of(context).panelBg,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => ListenableBuilder(
-        listenable: c,
-        builder: (ctx, _) {
-          final palette = StudioPalette.of(ctx);
-          final cols = c.galleryCollections;
-          final singleAssigned = isSingle
-              ? c.collectionIdsForImageKey(imageKeys.first).toSet()
-              : <String>{};
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          title ??
-                              (isSingle
-                                  ? (zh ? '设置图片分类' : 'Assign Albums')
-                                  : (zh
-                                        ? '为 ${imageKeys.length} 张图片归类'
-                                        : 'Categorize ${imageKeys.length} Images')),
-                          style: Theme.of(ctx).textTheme.titleSmall,
-                        ),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: () async {
-                          await _openCollectionEditor();
-                        },
-                        icon: const Icon(Icons.add_rounded, size: 15),
-                        label: Text(zh ? '新建分类' : 'New Album'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  if (cols.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 24),
-                      child: Text(
-                        zh ? '还没有画廊分类，点右上角「新建分类」创建吧！' : 'No albums yet. Tap New Album above to create one.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(ctx).textTheme.bodySmall
-                            ?.copyWith(color: palette.mutedText),
-                      ),
-                    )
-                  else
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.sizeOf(ctx).height * 0.48,
-                      ),
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        itemCount: cols.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 6),
-                        itemBuilder: (ctx, i) {
-                          final col = cols[i];
-                          final color = _collectionColor(col.colorIndex);
-                          final allHave = isSingle
-                              ? singleAssigned.contains(col.id)
-                              : imageKeys.every(
-                                  (k) => c
-                                      .collectionIdsForImageKey(k)
-                                      .contains(col.id),
-                                );
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () {
-                              if (isSingle) {
-                                c.toggleImageCollection(
-                                  imageKeys.first,
-                                  col.id,
-                                );
-                                showStudioFeedback(
-                                  context,
-                                  allHave
-                                      ? (zh
-                                            ? '已移出分类「${col.name}」'
-                                            : 'Removed from "${col.name}"')
-                                      : (zh
-                                            ? '已加入分类「${col.name}」'
-                                            : 'Added to "${col.name}"'),
-                                );
-                              } else {
-                                if (allHave) {
-                                  c.removeImagesFromCollection(
-                                    imageKeys,
-                                    col.id,
-                                  );
-                                  showStudioFeedback(
-                                    context,
-                                    zh
-                                        ? '已将 ${imageKeys.length} 张图片移出「${col.name}」'
-                                        : 'Removed ${imageKeys.length} from "${col.name}"',
-                                  );
-                                } else {
-                                  c.assignImagesToCollection(imageKeys, col.id);
-                                  showStudioFeedback(
-                                    context,
-                                    zh
-                                        ? '已将 ${imageKeys.length} 张图片加入「${col.name}」'
-                                        : 'Added ${imageKeys.length} to "${col.name}"',
-                                  );
-                                }
-                              }
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color: allHave
-                                    ? color.withValues(alpha: 0.14)
-                                    : palette.elevatedBg,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: allHave ? color : palette.hairline,
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    _collectionIcon(col.iconKey),
-                                    size: 18,
-                                    color: color,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      col.name,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  Icon(
-                                    allHave
-                                        ? Icons.check_circle_rounded
-                                        : Icons.radio_button_unchecked_rounded,
-                                    size: 20,
-                                    color: allHave ? color : palette.mutedText,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: Text(zh ? '完成' : 'Done'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
+  }) => showImageCollections(
+    context,
+    widget.controller,
+    imageKeys: imageKeys,
+    title: title,
+    onCreated: _selectCreatedCollection,
+  );
 
   Future<void> _openAttachToStoryDialog({
     String imagePath = '',
@@ -698,9 +467,10 @@ class _GalleryPageState extends State<GalleryPage> {
     try {
       await widget.controller.deleteGalleryImage(item.path);
       if (!mounted) return true;
-      if (_selectedPath == item.path) {
-        setState(() => _selectedPath = null);
-      }
+      setState(() {
+        if (_selectedPath == item.path) _selectedPath = null;
+        if (_sourceTab == 0) _batchSelectedIds.remove(item.path);
+      });
       showStudioFeedback(
         context,
         zh ? '已删除本地图片：${item.fileName}' : 'Deleted ${item.fileName}',
@@ -710,6 +480,13 @@ class _GalleryPageState extends State<GalleryPage> {
       if (mounted) showStudioFeedback(context, e.toString());
       return false;
     }
+  }
+
+  void _batchFeedback(String message) {
+    final height = _batchMode
+        ? _batchBarKey.currentContext?.size?.height
+        : null;
+    showStudioFeedback(context, message, bottomClearance: height ?? 0);
   }
 
   Future<void> _confirmBatchDeleteLocal() async {
@@ -752,17 +529,91 @@ class _GalleryPageState extends State<GalleryPage> {
           if (_batchSelectedIds.isEmpty) _batchMode = false;
         });
       }
+      _batchFeedback(zh ? '已批量删除 $n 张本地图片' : 'Deleted $n local images');
+    } catch (e) {
+      if (mounted) _batchFeedback(e.toString());
+    }
+  }
+
+  bool _sameDrive(AppController c, GoogleDriveConfig drive) =>
+      c == widget.controller && c.isCurrentDrive(drive);
+
+  Future<void> _confirmBatchDeleteCloud() async {
+    if (_trashingCloud || _sourceTab != 1 || _batchSelectedIds.isEmpty) return;
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final drive = c.drive;
+    final targets = c.cloudImages
+        .where((image) => _batchSelectedIds.contains(image.id))
+        .toList(growable: false);
+    final count = targets.length;
+    if (count == 0) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(zh ? '批量删除 $count 张云端图片？' : 'Delete $count cloud images?'),
+        content: Text(
+          zh
+              ? '所选的 $count 张云端图片将移入 Google Drive 回收站，可在 Drive 中还原。本地图片不受影响。'
+              : 'Move $count images to Google Drive Trash? You can restore them in Drive. Local images will be kept.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(zh ? '移入回收站' : 'Move to Trash'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted || _sourceTab != 1 || !_batchMode) return;
+    if (!_sameDrive(c, drive)) {
       showStudioFeedback(
         context,
-        zh ? '已批量删除 $n 张本地图片' : 'Deleted $n local images',
+        zh ? 'Drive 连接已变更，请重新选择' : 'Drive changed. Select the images again.',
+      );
+      return;
+    }
+    setState(() => _trashingCloud = true);
+    try {
+      final removed = await c.trashCloudImages(targets);
+      if (!mounted) return;
+      if (_sameDrive(c, drive) && _sourceTab == 1) {
+        setState(() {
+          if (removed.contains(_selectedCloudId)) _selectedCloudId = null;
+          if (!_batchMode) return;
+          _batchSelectedIds.removeAll(removed);
+          if (_batchSelectedIds.isEmpty) _batchMode = false;
+        });
+      }
+      final failed = count - removed.length;
+      final result = zh
+          ? '已将 ${removed.length} 张云端图片移入 Google Drive 回收站'
+          : 'Moved ${removed.length} images to Google Drive Trash';
+      _batchFeedback(
+        failed == 0
+            ? result
+            : zh
+            ? '$result，$failed 张失败'
+            : '$result. $failed failed.',
       );
     } catch (e) {
       if (mounted) showStudioFeedback(context, e.toString());
+    } finally {
+      if (mounted) setState(() => _trashingCloud = false);
     }
   }
 
   Future<bool> _confirmDeleteCloud(DriveCloudImage item) async {
-    final zh = widget.controller.strings.zh;
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final drive = c.drive;
     var permanent = false;
     final ok = await showDialog<bool>(
       context: context,
@@ -813,12 +664,20 @@ class _GalleryPageState extends State<GalleryPage> {
       ),
     );
     if (ok != true || !mounted) return false;
+    if (!_sameDrive(c, drive)) {
+      showStudioFeedback(
+        context,
+        zh ? 'Drive 连接已变更，请重新选择' : 'Drive changed. Select the images again.',
+      );
+      return false;
+    }
     try {
-      await widget.controller.deleteCloudImage(item, permanent: permanent);
-      if (_selectedCloudId == item.id && mounted) {
-        setState(() => _selectedCloudId = null);
-      }
+      await c.deleteCloudImage(item, permanent: permanent);
       if (!mounted) return true;
+      setState(() {
+        if (_selectedCloudId == item.id) _selectedCloudId = null;
+        if (_sourceTab == 1) _batchSelectedIds.remove(item.id);
+      });
       showStudioFeedback(
         context,
         permanent
@@ -842,19 +701,19 @@ class _GalleryPageState extends State<GalleryPage> {
       context: context,
       useSafeArea: false,
       barrierColor: Colors.black.withValues(alpha: 0.94),
-      builder: (_) => _LocalImageLightbox(
-        controller: widget.controller,
-        items: list,
-        initialIndex: initialIndex.clamp(0, list.length - 1),
-        onCategorize: (item) => _openAssignCollectionsModal(
-          imageKeys: [widget.controller.galleryKeyForLocalPath(item.path)],
-          title: item.fileName,
+      builder: (_) => ImagePreviewFrame(
+        child: _LocalImageLightbox(
+          controller: widget.controller,
+          items: list,
+          initialIndex: initialIndex.clamp(0, list.length - 1),
+          onCategorize: _assignLocal,
+          onMenu: _showLocalMenu,
+          onAttachToStory: (item) => _openAttachToStoryDialog(
+            imagePath: item.path,
+            caption: item.fileName,
+          ),
+          onDelete: _confirmDelete,
         ),
-        onAttachToStory: (item) => _openAttachToStoryDialog(
-          imagePath: item.path,
-          caption: item.fileName,
-        ),
-        onDelete: _confirmDelete,
       ),
     );
   }
@@ -865,17 +724,19 @@ class _GalleryPageState extends State<GalleryPage> {
       context: context,
       useSafeArea: false,
       barrierColor: Colors.black.withValues(alpha: 0.94),
-      builder: (_) => _CloudImageLightbox(
-        controller: widget.controller,
-        items: list,
-        initialIndex: initialIndex.clamp(0, list.length - 1),
-        onCategorize: (item) => _openAssignCollectionsModal(
-          imageKeys: [widget.controller.galleryKeyForCloudImage(item)],
-          title: item.name,
+      builder: (_) => ImagePreviewFrame(
+        child: _CloudImageLightbox(
+          controller: widget.controller,
+          items: list,
+          initialIndex: initialIndex.clamp(0, list.length - 1),
+          onCategorize: _assignCloud,
+          onMenu: _showCloudMenu,
+          onAttachToStory: (item) => _openAttachToStoryDialog(
+            cloudFileId: item.id,
+            caption: item.name,
+          ),
+          onDelete: _confirmDeleteCloud,
         ),
-        onAttachToStory: (item) =>
-            _openAttachToStoryDialog(cloudFileId: item.id, caption: item.name),
-        onDelete: _confirmDeleteCloud,
       ),
     );
   }
@@ -923,6 +784,10 @@ class _GalleryPageState extends State<GalleryPage> {
 
   List<DriveCloudImage> _filterAndSortCloud(AppController c, String query) {
     final list = c.cloudImages.where((img) {
+      if (_selectedCollectionId == _kFavoritesFilter &&
+          !c.isCloudFavorite(img)) {
+        return false;
+      }
       final key = c.galleryKeyForCloudImage(img);
       final colIds = c.collectionIdsForImageKey(key);
       if (_selectedCollectionId == _kUncategorizedFilter && colIds.isNotEmpty) {
@@ -963,8 +828,10 @@ class _GalleryPageState extends State<GalleryPage> {
     final counts = <String, int>{};
     if (isCloud) {
       counts[''] = c.cloudImages.length;
+      var fav = 0;
       var uncat = 0;
       for (final img in c.cloudImages) {
+        if (c.isCloudFavorite(img)) fav++;
         final colIds = c.collectionIdsForImageKey(
           c.galleryKeyForCloudImage(img),
         );
@@ -976,6 +843,7 @@ class _GalleryPageState extends State<GalleryPage> {
           }
         }
       }
+      counts[_kFavoritesFilter] = fav;
       counts[_kUncategorizedFilter] = uncat;
     } else {
       counts[''] = c.galleryItems.length;
@@ -1022,7 +890,7 @@ class _GalleryPageState extends State<GalleryPage> {
     final collectionCounts = _computeCollectionCounts(c, isCloud: isCloud);
     final colColorById = <String, Color>{
       for (final col in c.galleryCollections)
-        col.id: _collectionColor(col.colorIndex),
+        col.id: galleryCollectionColor(col.colorIndex),
     };
 
     return LayoutBuilder(
@@ -1080,10 +948,6 @@ class _GalleryPageState extends State<GalleryPage> {
                           setState(() {
                             _sourceTab = v;
                             _selectedFolder = '';
-                            if (v == 1 &&
-                                _selectedCollectionId == _kFavoritesFilter) {
-                              _selectedCollectionId = '';
-                            }
                             _batchMode = false;
                             _batchSelectedIds.clear();
                             _visibleCount = 60;
@@ -1357,7 +1221,6 @@ class _GalleryPageState extends State<GalleryPage> {
                       context,
                       c,
                       zh,
-                      isCloud: isCloud,
                       activeFolders: activeFolders,
                       counts: collectionCounts,
                     ),
@@ -1416,7 +1279,6 @@ class _GalleryPageState extends State<GalleryPage> {
     BuildContext context,
     AppController c,
     bool zh, {
-    required bool isCloud,
     required List<String> activeFolders,
     required Map<String, int> counts,
   }) {
@@ -1437,22 +1299,20 @@ class _GalleryPageState extends State<GalleryPage> {
                   _selectedFolder = '';
                 }),
               ),
-              if (!isCloud) ...[
-                const SizedBox(width: 5),
-                _FolderPill(
-                  icon: Icons.favorite_rounded,
-                  dotColor: Colors.pinkAccent,
-                  label:
-                      '${zh ? "收藏" : "Fav"} (${counts[_kFavoritesFilter] ?? 0})',
-                  selected: _selectedCollectionId == _kFavoritesFilter,
-                  onTap: () => setState(() {
-                    _selectedCollectionId =
-                        _selectedCollectionId == _kFavoritesFilter
-                        ? ''
-                        : _kFavoritesFilter;
-                  }),
-                ),
-              ],
+              const SizedBox(width: 5),
+              _FolderPill(
+                icon: Icons.favorite_rounded,
+                dotColor: Colors.pinkAccent,
+                label:
+                    '${zh ? "收藏" : "Fav"} (${counts[_kFavoritesFilter] ?? 0})',
+                selected: _selectedCollectionId == _kFavoritesFilter,
+                onTap: () => setState(() {
+                  _selectedCollectionId =
+                      _selectedCollectionId == _kFavoritesFilter
+                      ? ''
+                      : _kFavoritesFilter;
+                }),
+              ),
               const SizedBox(width: 5),
               _FolderPill(
                 label:
@@ -1469,8 +1329,9 @@ class _GalleryPageState extends State<GalleryPage> {
                 const SizedBox(width: 5),
                 GestureDetector(
                   onLongPress: () => _showCollectionActionsSheet(col),
+                  onSecondaryTapUp: (_) => _showCollectionActionsSheet(col),
                   child: _FolderPill(
-                    dotColor: _collectionColor(col.colorIndex),
+                    dotColor: galleryCollectionColor(col.colorIndex),
                     label: '${col.name} (${counts[col.id] ?? 0})',
                     selected: _selectedCollectionId == col.id,
                     onTap: () => setState(() {
@@ -1575,8 +1436,8 @@ class _GalleryPageState extends State<GalleryPage> {
           children: [
             ListTile(
               leading: Icon(
-                _collectionIcon(col.iconKey),
-                color: _collectionColor(col.colorIndex),
+                galleryCollectionIcon(col.iconKey),
+                color: galleryCollectionColor(col.colorIndex),
               ),
               title: Text(col.name),
             ),
@@ -1659,18 +1520,17 @@ class _GalleryPageState extends State<GalleryPage> {
                     _selectedFolder = '';
                   }),
                 ),
-                if (!isCloud)
-                  _SidebarNavRow(
-                    icon: Icons.favorite_rounded,
-                    iconColor: Colors.pinkAccent,
-                    label: zh ? '我的收藏' : 'Favorites',
-                    count: counts[_kFavoritesFilter] ?? 0,
-                    selected: _selectedCollectionId == _kFavoritesFilter,
-                    onTap: () => setState(() {
-                      _selectedCollectionId = _kFavoritesFilter;
-                      _selectedFolder = '';
-                    }),
-                  ),
+                _SidebarNavRow(
+                  icon: Icons.favorite_rounded,
+                  iconColor: Colors.pinkAccent,
+                  label: zh ? '我的收藏' : 'Favorites',
+                  count: counts[_kFavoritesFilter] ?? 0,
+                  selected: _selectedCollectionId == _kFavoritesFilter,
+                  onTap: () => setState(() {
+                    _selectedCollectionId = _kFavoritesFilter;
+                    _selectedFolder = '';
+                  }),
+                ),
                 _SidebarNavRow(
                   icon: Icons.inbox_outlined,
                   label: zh ? '未分类' : 'Uncategorized',
@@ -1714,8 +1574,8 @@ class _GalleryPageState extends State<GalleryPage> {
                   for (final col in cols)
                     _SidebarNavRow(
                       key: ValueKey(col.id),
-                      icon: _collectionIcon(col.iconKey),
-                      iconColor: _collectionColor(col.colorIndex),
+                      icon: galleryCollectionIcon(col.iconKey),
+                      iconColor: galleryCollectionColor(col.colorIndex),
                       label: col.name,
                       count: counts[col.id] ?? 0,
                       selected: _selectedCollectionId == col.id,
@@ -1907,7 +1767,8 @@ class _GalleryPageState extends State<GalleryPage> {
           final isChecked = _batchSelectedIds.contains(item.path);
           final active = showSideInspector && selectedItem?.path == item.path;
 
-          return RepaintBoundary(
+          return GallerySweepTile(
+            id: item.path,
             child: _GalleryThumbCard(
               key: ValueKey('local-tile-${item.path}'),
               item: item,
@@ -1933,13 +1794,8 @@ class _GalleryPageState extends State<GalleryPage> {
                       _selectLocalItem(item);
                       _openLocalLightbox(filtered, indexInFiltered);
                     },
-              onLongPress: () {
-                if (!_batchMode) {
-                  _enterBatchModeWith(item.path);
-                } else {
-                  _toggleBatchSelection(item.path);
-                }
-              },
+              zh: zh,
+              onMenu: (position) => _showLocalMenu(context, item, position),
               onToggleFavorite: () {
                 c.toggleFavoriteImage(item.path);
                 showStudioFeedback(
@@ -2032,7 +1888,7 @@ class _GalleryPageState extends State<GalleryPage> {
 
         final mainCol = Column(
           children: [
-            Expanded(child: gridArea),
+            Expanded(child: _sweepGrid(gridArea, isCloud: false)),
             if (_batchMode)
               _buildBatchActionBar(
                 context,
@@ -2251,7 +2107,8 @@ class _GalleryPageState extends State<GalleryPage> {
               if (colColorById.containsKey(id)) colColorById[id]!,
           ];
           final active = showSideInspector && selectedCloud?.id == img.id;
-          return RepaintBoundary(
+          return GallerySweepTile(
+            id: img.id,
             child: _CloudThumbCard(
               key: ValueKey('cloud-tile-${img.id}'),
               image: img,
@@ -2278,13 +2135,10 @@ class _GalleryPageState extends State<GalleryPage> {
                       _selectCloudItem(img);
                       _openCloudLightbox(filtered, idxInFiltered);
                     },
-              onLongPress: () {
-                if (!_batchMode) {
-                  _enterBatchModeWith(img.id);
-                } else {
-                  _toggleBatchSelection(img.id);
-                }
-              },
+              zh: zh,
+              isFavorite: c.isCloudFavorite(img),
+              onToggleFavorite: () => c.toggleCloudFavorite(img),
+              onMenu: (position) => _showCloudMenu(context, img, position),
             ),
           );
         }
@@ -2368,7 +2222,7 @@ class _GalleryPageState extends State<GalleryPage> {
 
         final mainCol = Column(
           children: [
-            Expanded(child: gridArea),
+            Expanded(child: _sweepGrid(gridArea, isCloud: true)),
             if (_batchMode)
               _buildBatchActionBar(
                 context,
@@ -2432,6 +2286,7 @@ class _GalleryPageState extends State<GalleryPage> {
         visibleIds.isNotEmpty && visibleIds.every(_batchSelectedIds.contains);
 
     return Container(
+      key: _batchBarKey,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       decoration: BoxDecoration(
         color: palette.sidebarBg,
@@ -2473,6 +2328,14 @@ class _GalleryPageState extends State<GalleryPage> {
               ),
             ],
           ),
+          Text(
+            DesktopPlatform.isMobile
+                ? (zh
+                      ? '横滑或长按拖动可勾选或取消'
+                      : 'Swipe across or hold and drag to toggle')
+                : (zh ? '按住拖动可连续勾选或取消' : 'Drag to select or deselect'),
+            style: TextStyle(fontSize: 11, color: palette.mutedText),
+          ),
           Wrap(
             spacing: 6,
             runSpacing: 6,
@@ -2482,39 +2345,42 @@ class _GalleryPageState extends State<GalleryPage> {
                 icon: const Icon(Icons.drive_file_move_outlined, size: 15),
                 label: Text(zh ? '加入分类' : 'Album'),
               ),
-              if (!isCloud) ...[
-                OutlinedButton.icon(
-                  onPressed: selectedCount == 0
-                      ? null
-                      : () {
+              OutlinedButton.icon(
+                onPressed: selectedCount == 0
+                    ? null
+                    : () {
+                        if (isCloud) {
+                          c.favoriteCloudImages(_batchSelectedIds);
+                        } else {
                           c.setFavoriteImagesBatch(_batchSelectedIds, true);
-                          showStudioFeedback(
-                            context,
-                            zh
-                                ? '已批量收藏 $selectedCount 张图片'
-                                : 'Favorited $selectedCount images',
-                          );
-                        },
-                  icon: const Icon(Icons.favorite_outline_rounded, size: 15),
-                  label: Text(zh ? '收藏' : 'Fav'),
+                        }
+                        _batchFeedback(
+                          zh
+                              ? '已批量收藏 $selectedCount 张图片'
+                              : 'Favorited $selectedCount images',
+                        );
+                      },
+                icon: const Icon(Icons.favorite_outline_rounded, size: 15),
+                label: Text(zh ? '收藏' : 'Fav'),
+              ),
+              TextButton.icon(
+                onPressed: selectedCount == 0 || (isCloud && _trashingCloud)
+                    ? null
+                    : isCloud
+                    ? _confirmBatchDeleteCloud
+                    : _confirmBatchDeleteLocal,
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  size: 15,
+                  color: Theme.of(context).colorScheme.error,
                 ),
-                TextButton.icon(
-                  onPressed: selectedCount == 0
-                      ? null
-                      : _confirmBatchDeleteLocal,
-                  icon: Icon(
-                    Icons.delete_outline_rounded,
-                    size: 15,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  label: Text(
-                    zh ? '删除' : 'Delete',
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
+                label: Text(
+                  isCloud && _trashingCloud
+                      ? (zh ? '正在移入回收站…' : 'Moving to Trash…')
+                      : (zh ? '删除' : 'Delete'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-              ],
+              ),
             ],
           ),
         ],
@@ -2546,19 +2412,21 @@ class _GalleryPageState extends State<GalleryPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
             decoration: BoxDecoration(
-              color: _collectionColor(col.colorIndex).withValues(alpha: 0.16),
+              color: galleryCollectionColor(col.colorIndex)
+                  .withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
-                color: _collectionColor(col.colorIndex).withValues(alpha: 0.5),
+                color: galleryCollectionColor(col.colorIndex)
+                    .withValues(alpha: 0.5),
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  _collectionIcon(col.iconKey),
+                  galleryCollectionIcon(col.iconKey),
                   size: 11.5,
-                  color: _collectionColor(col.colorIndex),
+                  color: galleryCollectionColor(col.colorIndex),
                 ),
                 const SizedBox(width: 4),
                 Text(
@@ -2566,7 +2434,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
-                    color: _collectionColor(col.colorIndex),
+                    color: galleryCollectionColor(col.colorIndex),
                   ),
                 ),
               ],
@@ -2610,6 +2478,7 @@ class _GalleryPageState extends State<GalleryPage> {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final imgKey = c.galleryKeyForLocalPath(item.path);
+    void showMenu(Offset position) => _showLocalMenu(context, item, position);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -2629,6 +2498,8 @@ class _GalleryPageState extends State<GalleryPage> {
               children: [
                 GestureDetector(
                   onDoubleTap: onZoom,
+                  onSecondaryTapUp: (d) => showMenu(d.globalPosition),
+                  onLongPressStart: (d) => showMenu(d.globalPosition),
                   child: InteractiveViewer(
                     maxScale: 4,
                     child: Image.file(
@@ -2645,6 +2516,11 @@ class _GalleryPageState extends State<GalleryPage> {
                       },
                     ),
                   ),
+                ),
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: _ImageMenuButton(zh: zh, onMenu: showMenu),
                 ),
                 Positioned(
                   right: 8,
@@ -2744,6 +2620,7 @@ class _GalleryPageState extends State<GalleryPage> {
     final fullBytes = c.cachedCloudImageBytes(item.id);
     final loading = c.isLoadingCloudImage(item.id);
     final imgKey = c.galleryKeyForCloudImage(item);
+    void showMenu(Offset position) => _showCloudMenu(context, item, position);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -2764,6 +2641,8 @@ class _GalleryPageState extends State<GalleryPage> {
                 if (fullBytes != null)
                   GestureDetector(
                     onDoubleTap: onZoom,
+                    onSecondaryTapUp: (d) => showMenu(d.globalPosition),
+                    onLongPressStart: (d) => showMenu(d.globalPosition),
                     child: InteractiveViewer(
                       maxScale: 4,
                       child: Image.memory(
@@ -2782,6 +2661,8 @@ class _GalleryPageState extends State<GalleryPage> {
                       if (preview != null) {
                         return GestureDetector(
                           onDoubleTap: onZoom,
+                          onSecondaryTapUp: (d) => showMenu(d.globalPosition),
+                          onLongPressStart: (d) => showMenu(d.globalPosition),
                           child: InteractiveViewer(
                             maxScale: 4,
                             child: Image.memory(
@@ -2804,6 +2685,11 @@ class _GalleryPageState extends State<GalleryPage> {
                       );
                     },
                   ),
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: _ImageMenuButton(zh: zh, onMenu: showMenu),
+                ),
                 Positioned(
                   right: 8,
                   bottom: 8,
@@ -2840,19 +2726,7 @@ class _GalleryPageState extends State<GalleryPage> {
               IconButton(
                 visualDensity: VisualDensity.compact,
                 tooltip: zh ? '下载保存到本地画廊' : 'Save to local gallery',
-                onPressed: () async {
-                  try {
-                    final saved = await c.downloadCloudImageToLocal(item);
-                    if (!context.mounted) return;
-                    showStudioFeedback(
-                      context,
-                      zh ? '已保存至本地：$saved' : 'Saved locally: $saved',
-                    );
-                  } catch (e) {
-                    if (!context.mounted) return;
-                    showStudioFeedback(context, e.toString());
-                  }
-                },
+                onPressed: () => _saveCloudImage(context, c, item),
                 icon: const Icon(Icons.download_rounded, size: 17),
               ),
               if (item.webViewLink != null)
@@ -3095,7 +2969,7 @@ class _SidebarNavRow extends StatefulWidget {
   final int count;
   final bool selected;
   final VoidCallback onTap;
-  final Widget? trailing;
+  final PopupMenuButton<String>? trailing;
 
   @override
   State<_SidebarNavRow> createState() => _SidebarNavRowState();
@@ -3117,6 +2991,14 @@ class _SidebarNavRowState extends State<_SidebarNavRow> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
+        onSecondaryTapUp: widget.trailing == null
+            ? null
+            : (d) =>
+                  showButtonMenuAt(context, d.globalPosition, widget.trailing!),
+        onLongPressStart: widget.trailing == null
+            ? null
+            : (d) =>
+                  showButtonMenuAt(context, d.globalPosition, widget.trailing!),
         child: Container(
           height: 32,
           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -3247,6 +3129,116 @@ class _FolderPill extends StatelessWidget {
   }
 }
 
+class _ImageMenuButton extends StatelessWidget {
+  const _ImageMenuButton({required this.zh, required this.onMenu});
+
+  final bool zh;
+  final ValueChanged<Offset> onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = DesktopPlatform.isMobile ? 44.0 : 36.0;
+    return IconButton(
+      tooltip: zh ? '图片操作' : 'Image actions',
+      padding: EdgeInsets.zero,
+      constraints: BoxConstraints.tightFor(width: size, height: size),
+      onPressed: () {
+        final box = context.findRenderObject()! as RenderBox;
+        onMenu(box.localToGlobal(box.size.center(Offset.zero)));
+      },
+      icon: const _ThumbBadge(icon: Icons.more_horiz_rounded),
+    );
+  }
+}
+
+class _ThumbBadge extends StatelessWidget {
+  const _ThumbBadge({required this.icon, this.color = Colors.white});
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 26,
+      height: 26,
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        color: Color(0x99000000),
+      ),
+      child: Icon(icon, size: 16, color: color),
+    );
+  }
+}
+
+class _ThumbActions extends StatelessWidget {
+  const _ThumbActions({
+    required this.zh,
+    required this.batchMode,
+    required this.checked,
+    required this.favorite,
+    required this.onFavorite,
+    required this.onMenu,
+  });
+
+  final bool zh;
+  final bool batchMode;
+  final bool checked;
+  final bool favorite;
+  final VoidCallback onFavorite;
+  final ValueChanged<Offset> onMenu;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = DesktopPlatform.isMobile ? 44.0 : 36.0;
+    return Positioned(
+      top: 0,
+      right: 0,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (batchMode)
+            Container(
+              width: 24,
+              height: 24,
+              margin: const EdgeInsets.symmetric(horizontal: 4),
+              decoration: BoxDecoration(
+                color: checked
+                    ? Theme.of(context).colorScheme.primary
+                    : const Color(0x99000000),
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 1.5),
+              ),
+              child: checked
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 15,
+                      color: Colors.white,
+                    )
+                  : null,
+            )
+          else
+            IconButton(
+              tooltip: favorite
+                  ? (zh ? '取消收藏' : 'Unfavorite')
+                  : (zh ? '加入收藏' : 'Favorite'),
+              padding: EdgeInsets.zero,
+              constraints: BoxConstraints.tightFor(width: size, height: size),
+              onPressed: onFavorite,
+              icon: _ThumbBadge(
+                icon: favorite
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded,
+                color: favorite ? Colors.pinkAccent : Colors.white,
+              ),
+            ),
+          _ImageMenuButton(zh: zh, onMenu: onMenu),
+        ],
+      ),
+    );
+  }
+}
+
 class _GalleryThumbCard extends StatefulWidget {
   const _GalleryThumbCard({
     super.key,
@@ -3257,7 +3249,8 @@ class _GalleryThumbCard extends StatefulWidget {
     required this.collectionDots,
     required this.onTap,
     required this.onDoubleTap,
-    required this.onLongPress,
+    required this.zh,
+    required this.onMenu,
     required this.onToggleFavorite,
   });
 
@@ -3268,7 +3261,8 @@ class _GalleryThumbCard extends StatefulWidget {
   final List<Color> collectionDots;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
-  final VoidCallback onLongPress;
+  final bool zh;
+  final ValueChanged<Offset> onMenu;
   final VoidCallback onToggleFavorite;
 
   @override
@@ -3292,7 +3286,10 @@ class _GalleryThumbCardState extends State<_GalleryThumbCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         onDoubleTap: widget.onDoubleTap,
-        onLongPress: widget.onLongPress,
+        onSecondaryTapUp: (d) => widget.onMenu(d.globalPosition),
+        onLongPressStart: widget.batchMode
+            ? null
+            : (d) => widget.onMenu(d.globalPosition),
         child: Container(
           decoration: BoxDecoration(
             color: palette.elevatedBg,
@@ -3345,7 +3342,9 @@ class _GalleryThumbCardState extends State<_GalleryThumbCard> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (final c in widget.collectionDots.take(4))
+                        for (final c in widget.collectionDots.take(
+                          DesktopPlatform.isMobile ? 2 : 4,
+                        ))
                           Container(
                             width: 6.5,
                             height: 6.5,
@@ -3359,61 +3358,14 @@ class _GalleryThumbCardState extends State<_GalleryThumbCard> {
                     ),
                   ),
                 ),
-              // Batch checkbox OR Favorite badge top-right
-              if (widget.batchMode)
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: Container(
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: widget.batchChecked
-                          ? primary
-                          : Colors.black.withValues(alpha: 0.58),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 1.5),
-                    ),
-                    child: widget.batchChecked
-                        ? const Icon(
-                            Icons.check_rounded,
-                            size: 15,
-                            color: Colors.white,
-                          )
-                        : null,
-                  ),
-                )
-              else
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 120),
-                    opacity:
-                        _hovered || item.isFavorite || DesktopPlatform.isMobile
-                        ? 1.0
-                        : 0.0,
-                    child: GestureDetector(
-                      onTap: widget.onToggleFavorite,
-                      child: Container(
-                        padding: const EdgeInsets.all(5.5),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.58),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          item.isFavorite
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          size: 14,
-                          color: item.isFavorite
-                              ? Colors.pinkAccent
-                              : Colors.white,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+              _ThumbActions(
+                zh: widget.zh,
+                batchMode: widget.batchMode,
+                checked: widget.batchChecked,
+                favorite: item.isFavorite,
+                onFavorite: widget.onToggleFavorite,
+                onMenu: widget.onMenu,
+              ),
               Positioned(
                 left: 0,
                 right: 0,
@@ -3467,7 +3419,10 @@ class _CloudThumbCard extends StatefulWidget {
     required this.onRequestThumbnail,
     required this.onTap,
     required this.onDoubleTap,
-    required this.onLongPress,
+    required this.zh,
+    required this.onMenu,
+    required this.isFavorite,
+    required this.onToggleFavorite,
   });
 
   final DriveCloudImage image;
@@ -3479,7 +3434,10 @@ class _CloudThumbCard extends StatefulWidget {
   final VoidCallback onRequestThumbnail;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
-  final VoidCallback onLongPress;
+  final bool zh;
+  final ValueChanged<Offset> onMenu;
+  final bool isFavorite;
+  final VoidCallback onToggleFavorite;
 
   @override
   State<_CloudThumbCard> createState() => _CloudThumbCardState();
@@ -3529,7 +3487,10 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         onDoubleTap: widget.onDoubleTap,
-        onLongPress: widget.onLongPress,
+        onSecondaryTapUp: (d) => widget.onMenu(d.globalPosition),
+        onLongPressStart: widget.batchMode
+            ? null
+            : (d) => widget.onMenu(d.globalPosition),
         child: Container(
           decoration: BoxDecoration(
             color: palette.elevatedBg,
@@ -3601,7 +3562,9 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
                         size: 11,
                         color: Colors.white,
                       ),
-                      for (final c in widget.collectionDots.take(3)) ...[
+                      for (final c in widget.collectionDots.take(
+                        DesktopPlatform.isMobile ? 2 : 3,
+                      )) ...[
                         const SizedBox(width: 3),
                         Container(
                           width: 6,
@@ -3616,29 +3579,14 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
                   ),
                 ),
               ),
-              if (widget.batchMode)
-                Positioned(
-                  top: 6,
-                  right: 6,
-                  child: Container(
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: widget.batchChecked
-                          ? primary
-                          : Colors.black.withValues(alpha: 0.58),
-                      shape: BoxShape.circle,
-                      border: Border.all(color: Colors.white, width: 1.5),
-                    ),
-                    child: widget.batchChecked
-                        ? const Icon(
-                            Icons.check_rounded,
-                            size: 15,
-                            color: Colors.white,
-                          )
-                        : null,
-                  ),
-                ),
+              _ThumbActions(
+                zh: widget.zh,
+                batchMode: widget.batchMode,
+                checked: widget.batchChecked,
+                favorite: widget.isFavorite,
+                onFavorite: widget.onToggleFavorite,
+                onMenu: widget.onMenu,
+              ),
               Positioned(
                 left: 0,
                 right: 0,
@@ -3783,10 +3731,12 @@ class _ZoomableSlide extends StatefulWidget {
     super.key,
     required this.child,
     required this.onScaleChanged,
+    required this.onMenu,
   });
 
   final Widget child;
   final ValueChanged<double> onScaleChanged;
+  final ValueChanged<Offset> onMenu;
 
   @override
   State<_ZoomableSlide> createState() => _ZoomableSlideState();
@@ -3825,6 +3775,8 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
   Widget build(BuildContext context) {
     return GestureDetector(
       onDoubleTap: _toggleDoubleTap,
+      onSecondaryTapUp: (d) => widget.onMenu(d.globalPosition),
+      onLongPressStart: (d) => widget.onMenu(d.globalPosition),
       child: InteractiveViewer(
         transformationController: _ctrl,
         minScale: 1.0,
@@ -3861,6 +3813,7 @@ class _SwipeableLightboxShell extends StatefulWidget {
     required this.slideBuilder,
     required this.bottomActionsFor,
     required this.onPageChanged,
+    required this.onMenu,
   });
 
   final int itemCount;
@@ -3871,6 +3824,7 @@ class _SwipeableLightboxShell extends StatefulWidget {
   final Widget Function(BuildContext context, int index) slideBuilder;
   final List<Widget> Function(BuildContext context, int index) bottomActionsFor;
   final ValueChanged<int> onPageChanged;
+  final void Function(int index, Offset position) onMenu;
 
   @override
   State<_SwipeableLightboxShell> createState() =>
@@ -3974,6 +3928,7 @@ class _SwipeableLightboxShellState extends State<_SwipeableLightboxShell> {
                 },
                 itemBuilder: (ctx, i) => _ZoomableSlide(
                   key: _keyFor(i),
+                  onMenu: (position) => widget.onMenu(i, position),
                   onScaleChanged: (s) {
                     if (i == _index) {
                       setState(() => _currentScale = s);
@@ -4067,6 +4022,11 @@ class _SwipeableLightboxShellState extends State<_SwipeableLightboxShell> {
                                 _slideKeys[safeIdx]?.currentState?.resetZoom(),
                           ),
                         ],
+                        _ImageMenuButton(
+                          zh: zh,
+                          onMenu: (position) =>
+                              widget.onMenu(safeIdx, position),
+                        ),
                         _LightboxIconBtn(
                           icon: Icons.close_rounded,
                           tooltip: zh ? '关闭 (Esc)' : 'Close (Esc)',
@@ -4293,6 +4253,7 @@ class _LocalImageLightbox extends StatefulWidget {
     required this.onCategorize,
     required this.onAttachToStory,
     required this.onDelete,
+    required this.onMenu,
   });
 
   final AppController controller;
@@ -4301,6 +4262,7 @@ class _LocalImageLightbox extends StatefulWidget {
   final Future<void> Function(GalleryItem item) onCategorize;
   final Future<void> Function(GalleryItem item) onAttachToStory;
   final Future<bool> Function(GalleryItem item) onDelete;
+  final _PreviewMenu<GalleryItem> onMenu;
 
   @override
   State<_LocalImageLightbox> createState() => _LocalImageLightboxState();
@@ -4319,6 +4281,11 @@ class _LocalImageLightboxState
   void _prefetchMeta(int idx) {
     if (idx < 0 || idx >= _items.length) return;
     unawaited(widget.controller.ensureGalleryMetaLoaded(_items[idx].path));
+  }
+
+  Future<void> _delete(GalleryItem item) async {
+    final deleted = await widget.onDelete(item);
+    if (deleted && _removeDeleted(item)) _prefetchMeta(_index);
   }
 
   void _showMetadataSheet(BuildContext context, GalleryItem item) {
@@ -4404,6 +4371,10 @@ class _LocalImageLightboxState
           _prefetchMeta(i);
         },
         titleFor: (i) => _items[i].fileName,
+        onMenu: (i, position) {
+          final item = _items[i];
+          widget.onMenu(context, item, position, () => _delete(item));
+        },
         subtitleFor: (i) =>
             '${_items[i].folderName} · ${(_items[i].fileSize / 1024).round()} KB',
         slideBuilder: (ctx, i) => Image.file(
@@ -4466,10 +4437,7 @@ class _LocalImageLightboxState
               icon: Icons.delete_outline_rounded,
               color: const Color(0xFFF87171),
               label: zh ? '删除' : 'Delete',
-              onTap: () async {
-                final deleted = await widget.onDelete(item);
-                if (deleted && _removeDeleted(item)) _prefetchMeta(_index);
-              },
+              onTap: () => _delete(item),
             ),
           ];
         },
@@ -4486,6 +4454,7 @@ class _CloudImageLightbox extends StatefulWidget {
     required this.onCategorize,
     required this.onAttachToStory,
     required this.onDelete,
+    required this.onMenu,
   });
 
   final AppController controller;
@@ -4494,6 +4463,7 @@ class _CloudImageLightbox extends StatefulWidget {
   final Future<void> Function(DriveCloudImage item) onCategorize;
   final Future<void> Function(DriveCloudImage item) onAttachToStory;
   final Future<bool> Function(DriveCloudImage item) onDelete;
+  final _PreviewMenu<DriveCloudImage> onMenu;
 
   @override
   State<_CloudImageLightbox> createState() => _CloudImageLightboxState();
@@ -4501,6 +4471,11 @@ class _CloudImageLightbox extends StatefulWidget {
 
 class _CloudImageLightboxState
     extends _ImageLightboxState<_CloudImageLightbox, DriveCloudImage> {
+  Future<void> _delete(DriveCloudImage item) async {
+    final deleted = await widget.onDelete(item);
+    if (deleted && _removeDeleted(item)) _ensureLoaded(_index);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -4616,6 +4591,10 @@ class _CloudImageLightboxState
           _ensureLoaded(i);
         },
         titleFor: (i) => _items[i].name,
+        onMenu: (i, position) {
+          final item = _items[i];
+          widget.onMenu(context, item, position, () => _delete(item));
+        },
         subtitleFor: (i) {
           final item = _items[i];
           final hasBytes = c.cachedCloudImageBytes(item.id) != null;
@@ -4720,19 +4699,7 @@ class _CloudImageLightboxState
             _LightboxDockButton(
               icon: Icons.download_rounded,
               label: zh ? '存本地' : 'Save',
-              onTap: () async {
-                try {
-                  final saved = await c.downloadCloudImageToLocal(item);
-                  if (!context.mounted) return;
-                  showStudioFeedback(
-                    context,
-                    zh ? '已保存至本地：$saved' : 'Saved locally: $saved',
-                  );
-                } catch (e) {
-                  if (!context.mounted) return;
-                  showStudioFeedback(context, e.toString());
-                }
-              },
+              onTap: () => _saveCloudImage(context, c, item),
             ),
             _LightboxDockButton(
               icon: Icons.auto_stories_outlined,
@@ -4749,10 +4716,7 @@ class _CloudImageLightboxState
               icon: Icons.delete_outline_rounded,
               color: const Color(0xFFF87171),
               label: zh ? '删除' : 'Delete',
-              onTap: () async {
-                final deleted = await widget.onDelete(item);
-                if (deleted && _removeDeleted(item)) _ensureLoaded(_index);
-              },
+              onTap: () => _delete(item),
             ),
           ];
         },

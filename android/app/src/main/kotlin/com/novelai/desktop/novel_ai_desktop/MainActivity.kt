@@ -13,6 +13,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ImageClipboard.cleanExpired(applicationContext)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "novelai_desktop/window"
@@ -47,6 +48,14 @@ class MainActivity : FlutterActivity() {
                 }
                 "getSystemProxy" -> {
                     result.success(readAndroidSystemProxy())
+                }
+                "copyPng" -> {
+                    val bytes = call.arguments as? ByteArray
+                    if (bytes == null) {
+                        result.success(false)
+                    } else {
+                        ImageClipboard.copyPng(applicationContext, bytes, result)
+                    }
                 }
                 "shareText" -> {
                     val args = call.arguments as? Map<*, *>

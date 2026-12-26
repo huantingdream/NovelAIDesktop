@@ -10,12 +10,14 @@ class SplitImageCompare extends StatefulWidget {
     required this.rightBytes,
     required this.leftLabel,
     required this.rightLabel,
+    this.onImageMenu,
   });
 
   final Uint8List leftBytes;
   final Uint8List rightBytes;
   final String leftLabel;
   final String rightLabel;
+  final void Function(bool left, Offset position)? onImageMenu;
 
   @override
   State<SplitImageCompare> createState() => _SplitImageCompareState();
@@ -35,12 +37,24 @@ class _SplitImageCompareState extends State<SplitImageCompare> {
           cursor: SystemMouseCursors.resizeColumn,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
+            onSecondaryTapUp: widget.onImageMenu == null
+                ? null
+                : (d) => widget.onImageMenu!(
+                    d.localPosition.dx < dividerX,
+                    d.globalPosition,
+                  ),
+            onLongPressStart: widget.onImageMenu == null
+                ? null
+                : (d) => widget.onImageMenu!(
+                    d.localPosition.dx < dividerX,
+                    d.globalPosition,
+                  ),
             onHorizontalDragUpdate: (d) {
               setState(() {
                 _split = ((dividerX + d.delta.dx) / w).clamp(0.05, 0.95);
               });
             },
-            onTapDown: (d) {
+            onTapUp: (d) {
               setState(() {
                 _split = (d.localPosition.dx / w).clamp(0.05, 0.95);
               });

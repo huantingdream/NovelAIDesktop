@@ -14,12 +14,14 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/split_image_compare.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'character_prompts_panel.dart';
+import 'generated_image_actions.dart';
 import 'prompt_blocks_editor.dart';
 import 'studio_library_panel.dart';
 
@@ -219,125 +221,179 @@ class _StudioPageState extends State<StudioPage> {
       context: context,
       useSafeArea: false,
       barrierColor: Colors.black.withValues(alpha: 0.92),
-      builder: (ctx) => Stack(
-        fit: StackFit.expand,
-        children: [
-          InteractiveViewer(
-            minScale: 0.5,
-            maxScale: 6.0,
-            child: Center(
-              child: Image.memory(
-                selected.bytes,
-                fit: BoxFit.contain,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-          ),
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
+      builder: (_) => ImagePreviewFrame(
+        child: Builder(
+          builder: (ctx) => Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                onSecondaryTapUp: (d) => showGeneratedImageActions(
+                  ctx,
+                  c,
+                  selected,
+                  position: d.globalPosition,
+                  inZoom: true,
                 ),
-                child: Row(
-                  children: [
-                    Text(
-                      'Seed ${selected.seed}',
-                      style: StudioFonts.monoStyle(
-                        size: 13,
-                        color: Colors.white,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
+                onLongPressStart: (d) => showGeneratedImageActions(
+                  ctx,
+                  c,
+                  selected,
+                  position: d.globalPosition,
+                  inZoom: true,
                 ),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FilledButton.tonalIcon(
-                        onPressed: () {
-                          c.updateConfig(
-                            c.config.copyWith(seed: selected.seed),
-                          );
-                          Navigator.pop(ctx);
-                          showStudioFeedback(
-                            context,
-                            zh
-                                ? '已锁定种子 Seed ${selected.seed}'
-                                : 'Locked Seed ${selected.seed}',
-                          );
-                        },
-                        icon: const Icon(Icons.lock_outline_rounded, size: 15),
-                        label: Text(zh ? '锁定此种子' : 'Lock Seed'),
-                      ),
-                      if (selected.savedPath != null &&
-                          c.stories.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        FilledButton.icon(
-                          onPressed: () {
-                            final task = c.pendingStoryIllustration;
-                            final targetStoryId =
-                                task?.storyId ?? c.activeStory.id;
-                            final targetTitle =
-                                task?.storyTitle ?? c.activeStory.title;
-                            c.attachImageToStory(
-                              storyId: targetStoryId,
-                              imagePath: selected.savedPath!,
-                              caption: 'Seed ${selected.seed}',
-                              excerpt: task?.excerpt ?? '',
-                              setAsCover: task?.setAsCover ?? false,
-                            );
-                            c.clearPendingStoryIllustration();
-                            Navigator.pop(ctx);
-                            showStudioFeedback(
-                              context,
-                              zh
-                                  ? '已将插图关联到《$targetTitle》'
-                                  : 'Attached to "$targetTitle"',
-                              actionLabel: zh ? '返回写文' : 'Open Story',
-                              onAction: () =>
-                                  c.returnToStoryStudio(storyId: targetStoryId),
-                            );
-                          },
-                          icon: const Icon(
-                            Icons.auto_stories_outlined,
-                            size: 15,
-                          ),
-                          label: Text(zh ? '插回当前故事' : 'Attach to Story'),
-                        ),
-                      ],
-                    ],
+                child: InteractiveViewer(
+                  minScale: 0.5,
+                  maxScale: 6.0,
+                  child: Center(
+                    child: Image.memory(
+                      selected.bytes,
+                      fit: BoxFit.contain,
+                      filterQuality: FilterQuality.high,
+                    ),
                   ),
                 ),
               ),
-            ),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Seed ${selected.seed}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: StudioFonts.monoStyle(
+                              size: 13,
+                              color: Colors.white,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: c.strings.t('复制图片', 'Copy image'),
+                          onPressed: () => copyImageToClipboard(
+                            ctx,
+                            c,
+                            () async => selected.bytes,
+                          ),
+                          icon: const Icon(
+                            Icons.copy_rounded,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Builder(
+                          builder: (button) => IconButton(
+                            tooltip: c.strings.t('图片操作', 'Image actions'),
+                            onPressed: () => showGeneratedImageActions(
+                              button,
+                              c,
+                              selected,
+                              inZoom: true,
+                            ),
+                            icon: const Icon(
+                              Icons.more_horiz_rounded,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () {
+                              c.updateConfig(
+                                c.config.copyWith(seed: selected.seed),
+                              );
+                              Navigator.pop(ctx);
+                              showStudioFeedback(
+                                context,
+                                zh
+                                    ? '已锁定种子 Seed ${selected.seed}'
+                                    : 'Locked Seed ${selected.seed}',
+                              );
+                            },
+                            icon: const Icon(
+                              Icons.lock_outline_rounded,
+                              size: 15,
+                            ),
+                            label: Text(zh ? '锁定此种子' : 'Lock Seed'),
+                          ),
+                          if (selected.savedPath != null &&
+                              c.stories.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            FilledButton.icon(
+                              onPressed: () {
+                                final task = c.pendingStoryIllustration;
+                                final targetStoryId =
+                                    task?.storyId ?? c.activeStory.id;
+                                final targetTitle =
+                                    task?.storyTitle ?? c.activeStory.title;
+                                c.attachImageToStory(
+                                  storyId: targetStoryId,
+                                  imagePath: selected.savedPath!,
+                                  caption: 'Seed ${selected.seed}',
+                                  excerpt: task?.excerpt ?? '',
+                                  setAsCover: task?.setAsCover ?? false,
+                                );
+                                c.clearPendingStoryIllustration();
+                                Navigator.pop(ctx);
+                                showStudioFeedback(
+                                  context,
+                                  zh
+                                      ? '已将插图关联到《$targetTitle》'
+                                      : 'Attached to "$targetTitle"',
+                                  actionLabel: zh ? '返回写文' : 'Open Story',
+                                  onAction: () => c.returnToStoryStudio(
+                                    storyId: targetStoryId,
+                                  ),
+                                );
+                              },
+                              icon: const Icon(
+                                Icons.auto_stories_outlined,
+                                size: 15,
+                              ),
+                              label: Text(zh ? '插回当前故事' : 'Attach to Story'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -634,6 +690,7 @@ class _StudioPageState extends State<StudioPage> {
         MediaQuery.sizeOf(context).width <
         30 * MediaQuery.textScalerOf(context).scale(11);
     final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
+    final comparison = canCompare ? c.sessionResults[compareIndex] : null;
     final mod = DesktopPlatform.primaryModifierLabel;
     final isTouchCompact =
         DesktopPlatform.isMobile || MediaQuery.sizeOf(context).width < 760;
@@ -757,13 +814,30 @@ class _StudioPageState extends State<StudioPage> {
                       borderRadius: BorderRadius.circular(10),
                       child: SplitImageCompare(
                         leftBytes: selected.bytes,
-                        rightBytes: c.sessionResults[compareIndex].bytes,
+                        rightBytes: comparison!.bytes,
+                        onImageMenu: (left, point) => showGeneratedImageActions(
+                          context,
+                          c,
+                          left ? selected : comparison,
+                          position: point,
+                        ),
                         leftLabel: 'Seed ${selected.seed}',
-                        rightLabel:
-                            'Seed ${c.sessionResults[compareIndex].seed}',
+                        rightLabel: 'Seed ${comparison.seed}',
                       ),
                     )
                   : GestureDetector(
+                      onSecondaryTapUp: (d) => showGeneratedImageActions(
+                        context,
+                        c,
+                        selected,
+                        position: d.globalPosition,
+                      ),
+                      onLongPressStart: (d) => showGeneratedImageActions(
+                        context,
+                        c,
+                        selected,
+                        position: d.globalPosition,
+                      ),
                       onTap: DesktopPlatform.isMobile
                           ? () => _openCanvasZoom(selected, zh)
                           : null,
@@ -900,8 +974,31 @@ class _StudioPageState extends State<StudioPage> {
                               ),
                             ),
                             StudioTopPill(
+                              icon: Icons.copy_rounded,
+                              tooltip: c.strings.t('复制图片', 'Copy image'),
+                              onTap: () => copyImageToClipboard(
+                                context,
+                                c,
+                                () async => selected.bytes,
+                              ),
+                            ),
+                            Builder(
+                              builder: (button) => StudioTopPill(
+                                icon: Icons.more_horiz_rounded,
+                                tooltip: c.strings.t('图片操作', 'Image actions'),
+                                onTap: () => showGeneratedImageActions(
+                                  button,
+                                  c,
+                                  selected,
+                                ),
+                              ),
+                            ),
+                            StudioTopPill(
                               icon: Icons.lock_outline_rounded,
-                              label: zh ? '锁种子' : 'Lock',
+                              label: barBox.maxWidth < 400
+                                  ? null
+                                  : (zh ? '锁种子' : 'Lock'),
+                              tooltip: zh ? '锁种子' : 'Lock seed',
                               onTap: () {
                                 c.updateConfig(
                                   c.config.copyWith(seed: selected.seed),
@@ -966,7 +1063,10 @@ class _StudioPageState extends State<StudioPage> {
                             if (canCompare)
                               StudioTopPill(
                                 icon: Icons.compare_rounded,
-                                label: zh ? '对比' : 'Compare',
+                                label: barBox.maxWidth < 400
+                                    ? null
+                                    : (zh ? '对比' : 'Compare'),
+                                tooltip: zh ? '对比' : 'Compare',
                                 active: _compareMode,
                                 onTap: () => setState(
                                   () => _compareMode = !_compareMode,
@@ -1043,6 +1143,18 @@ class _StudioPageState extends State<StudioPage> {
                         cursor: SystemMouseCursors.click,
                         child: GestureDetector(
                           onTap: () => c.selectSessionResult(idx),
+                          onSecondaryTapUp: (d) => showGeneratedImageActions(
+                            context,
+                            c,
+                            item,
+                            position: d.globalPosition,
+                          ),
+                          onLongPressStart: (d) => showGeneratedImageActions(
+                            context,
+                            c,
+                            item,
+                            position: d.globalPosition,
+                          ),
                           child: AnimatedContainer(
                             duration: const Duration(milliseconds: 130),
                             width: 42,

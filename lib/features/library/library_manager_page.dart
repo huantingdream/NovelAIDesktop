@@ -9,6 +9,7 @@ import '../../core/services/file_transfer_service.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/responsive_pair.dart';
@@ -1257,8 +1258,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                           (selectedSnippet?.id == root.id ||
                               selectedSnippet?.parentId == root.id);
                       final meta = _targetVisual(root.target, zh);
-                      return Padding(
-                        key: ValueKey('mgr-${root.id}'),
+                      Widget card(Key menuKey) => Padding(
                         padding: const EdgeInsets.only(bottom: 7),
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
@@ -1361,6 +1361,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                       ),
                                     ),
                                     PopupMenuButton<String>(
+                                      key: menuKey,
                                       tooltip: zh ? '词块操作' : 'Actions',
                                       padding: EdgeInsets.zero,
                                       iconSize: 16,
@@ -1496,6 +1497,10 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                           ),
                         ),
                       );
+                      return ActionMenuRegion(
+                        key: ValueKey('mgr-${root.id}'),
+                        builder: card,
+                      );
                     },
                   )
                 : ListView.separated(
@@ -1516,8 +1521,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                       final meta = _targetVisual(root.target, zh);
                       final checked = _batchSelectedIds.contains(root.id);
 
-                      return GestureDetector(
-                        key: ValueKey(root.id),
+                      Widget card(Key menuKey) => GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
                           if (_batchMode) {
@@ -1627,6 +1631,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                   ),
                                   if (!_batchMode)
                                     PopupMenuButton<String>(
+                                      key: menuKey,
                                       tooltip: zh ? '词块操作' : 'Actions',
                                       padding: EdgeInsets.zero,
                                       iconSize: 16,
@@ -1733,6 +1738,10 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                             ],
                           ),
                         ),
+                      );
+                      return ActionMenuRegion(
+                        key: ValueKey(root.id),
+                        builder: card,
                       );
                     },
                   ),
@@ -2945,8 +2954,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                 final active = _batchMode
                     ? _selectedIds.contains(p.id)
                     : !_creatingDraft && selected?.id == p.id;
-                return GestureDetector(
-                  key: ValueKey(p.id),
+                Widget card(Key menuKey) => GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => _batchMode ? _toggleSelected(p.id) : _edit(p.id),
                   child: Container(
@@ -3041,6 +3049,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                 child: Text(zh ? '整套应用' : 'Apply'),
                               ),
                               PopupMenuButton<String>(
+                                key: menuKey,
                                 tooltip: zh ? '预设操作' : 'Preset actions',
                                 padding: EdgeInsets.zero,
                                 iconSize: 16,
@@ -3136,6 +3145,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                     ),
                   ),
                 );
+                return ActionMenuRegion(key: ValueKey(p.id), builder: card);
               },
             ),
           );
@@ -3867,6 +3877,7 @@ class _TreeNavTileState extends State<_TreeNavTile> {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final menu = widget.trailing;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -3875,6 +3886,14 @@ class _TreeNavTileState extends State<_TreeNavTile> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
+        onSecondaryTapUp: menu is PopupMenuButton<String>
+            ? (details) =>
+                  showButtonMenuAt(context, details.globalPosition, menu)
+            : null,
+        onLongPressStart: menu is PopupMenuButton<String>
+            ? (details) =>
+                  showButtonMenuAt(context, details.globalPosition, menu)
+            : null,
         child: Container(
           height: 30,
           padding: const EdgeInsets.symmetric(horizontal: 8),

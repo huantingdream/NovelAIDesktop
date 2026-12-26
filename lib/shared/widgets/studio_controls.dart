@@ -72,6 +72,7 @@ void showStudioFeedback(
   VoidCallback? onAction,
   Duration? duration,
   bool haptic = true,
+  double bottomClearance = 0,
 }) {
   if (haptic && DesktopPlatform.isMobile) {
     unawaited(HapticFeedback.selectionClick());
@@ -83,6 +84,10 @@ void showStudioFeedback(
   messenger.showSnackBar(
     SnackBar(
       content: Text(message, maxLines: 4, overflow: TextOverflow.ellipsis),
+      behavior: bottomClearance > 0 ? SnackBarBehavior.floating : null,
+      margin: bottomClearance > 0
+          ? EdgeInsets.fromLTRB(14, 10, 14, bottomClearance + 10)
+          : null,
       persist: false,
       duration: duration ?? Duration(milliseconds: hasAction ? 4000 : 2200),
       action: hasAction

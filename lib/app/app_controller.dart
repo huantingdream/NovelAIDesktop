@@ -40,6 +40,31 @@ import 'app_destinations.dart';
 
 typedef CloudThumbState = ({Uint8List? bytes, bool loading});
 
+typedef _UploadOwner = ({
+  String root,
+  String client,
+  String email,
+  Object? grant,
+});
+
+// Session-only receipts. A renamed Drive file still has the same ID. Two
+// identical PNGs or two files with the same name need not be the same upload.
+class _GeneratedCopies {
+  _GeneratedCopies(this.batch, this.index, this.preset);
+
+  final String batch;
+  final int index;
+  final String preset;
+  String? path;
+  String? localKey;
+  _UploadOwner? owner;
+  Future<void>? upload;
+  DriveCloudImage? receipt;
+  bool uploadUnconfirmed = false;
+  Future<String>? saving;
+  Future<void>? deleting;
+}
+
 class StudioSnapshot {
   const StudioSnapshot({
     required this.config,
@@ -141,6 +166,7 @@ class AppController extends ChangeNotifier {
   bool _isGenerating = false;
   String? _generationError;
   final List<GeneratedImageResult> _sessionResults = [];
+  final _generatedCopies = Expando<_GeneratedCopies>();
   int _selectedResultIndex = 0;
 
   // Workshop: snippets, categories, presets, AI
@@ -186,6 +212,11 @@ class AppController extends ChangeNotifier {
   String? _pendingDriveAuthUrl;
   bool _isSyncingDrive = false;
   int _pendingDriveUploads = 0;
+  Object _anonymousGrant = Object();
+  final _removedCloudIds = <String>{};
+  final _cloudDeletes = <String, Future<void>>{};
+  int _cloudDeleteVersion = 0;
+  int _galleryScanVersion = 0;
   String? _driveStatusMessage;
   List<DriveCloudImage> _cloudImages = [];
   bool _isLoadingCloudImages = false;
@@ -197,7 +228,7 @@ class AppController extends ChangeNotifier {
   bool _isScanningLegacyDrive = false;
   bool _isMigratingDrive = false;
   final Map<String, Uint8List> _cloudImageCache = {};
-  final Set<String> _loadingCloudImageIds = {};
+  final Map<String, Future<Uint8List?>> _cloudDownloads = {};
   final Map<String, Uint8List> _cloudThumbCache = {};
   final Map<String, ValueNotifier<CloudThumbState>> _cloudThumbNotifiers = {};
   final Set<String> _loadingCloudThumbKeys = {};
@@ -412,7 +443,7 @@ class AppController extends ChangeNotifier {
   bool get isMigratingDrive => _isMigratingDrive;
   Uint8List? cachedCloudImageBytes(String fileId) => _cloudImageCache[fileId];
   bool isLoadingCloudImage(String fileId) =>
-      _loadingCloudImageIds.contains(fileId);
+      _cloudDownloads.containsKey(fileId);
   String get effectiveSaveRootDir {
     final custom = _archive.saveRootDir.trim();
     if (custom.isNotEmpty && !custom.toLowerCase().startsWith('content://')) {
@@ -2206,34 +2237,33 @@ class AppController extends ChangeNotifier {
       GeneratedImageResult rawItem,
       int index,
     ) async {
-      var item = rawItem;
-      if (_archive.autoSave) {
+      final archive = _archive;
+      final copies = _GeneratedCopies(
+        batchId,
+        index,
+        _activePresetName.isEmpty ? '默认' : _activePresetName,
+      );
+      if (archive.autoSave) {
         try {
-          final saved = await _archiveService.savePng(
-            bytes: item.bytes,
-            config: _archive,
-            when: item.createdAt,
-            presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
-            batchId: batchId,
-            index: index,
-            seed: item.seed,
-          );
-          item = item.copyWith(savedPath: saved);
+          await _saveGeneratedPng(rawItem, copies, archive);
         } catch (_) {
           // Keep generated image even if disk write fails
         }
       }
+      final item = rawItem.copyWith(savedPath: copies.path);
+      _generatedCopies[item] = copies;
       if (_drive.isConnected && _drive.uploadImages) {
         final relPath = ImageArchiveService.buildRelativePath(
-          dirTemplate: _archive.dirTemplate,
-          fileTemplate: _archive.fileTemplate,
+          dirTemplate: archive.dirTemplate,
+          fileTemplate: archive.fileTemplate,
           when: item.createdAt,
-          presetName: _activePresetName.isEmpty ? '默认' : _activePresetName,
+          presetName: copies.preset,
           batchId: batchId,
           index: index,
           seed: item.seed,
         );
-        unawaited(_uploadPngToDriveInBackground(relPath, item.bytes));
+        copies.owner = _uploadOwner;
+        copies.upload = _uploadPngToDriveInBackground(relPath, item, copies);
       }
       return item;
     }
@@ -2336,6 +2366,248 @@ class AppController extends ChangeNotifier {
       _cancelBatchRequested = false;
       notifyListeners();
     }
+  }
+
+  _UploadOwner get _uploadOwner => (
+    root: _drive.rootFolderId,
+    client: _drive.clientId,
+    email: _drive.accountEmail.trim().toLowerCase(),
+    grant: _drive.accountEmail.trim().isEmpty ? _anonymousGrant : null,
+  );
+
+  bool hasGeneratedCloudCopy(GeneratedImageResult image) {
+    final copies = _generatedCopies[image];
+    return copies?.owner != null &&
+        !_removedCloudIds.contains(copies?.receipt?.id);
+  }
+
+  bool isGeneratedUploadUnconfirmed(GeneratedImageResult image) =>
+      _generatedCopies[image]?.uploadUnconfirmed ?? false;
+
+  int _resultIndex(_GeneratedCopies copies) => _sessionResults.indexWhere(
+    (image) => identical(_generatedCopies[image], copies),
+  );
+
+  /// Saving an image can replace its immutable result while a preview is open.
+  GeneratedImageResult currentGeneratedImage(GeneratedImageResult image) {
+    final copies = _generatedCopies[image];
+    final index = copies == null ? -1 : _resultIndex(copies);
+    return index < 0 ? image : _sessionResults[index];
+  }
+
+  Future<String> _saveGeneratedPng(
+    GeneratedImageResult image,
+    _GeneratedCopies copies,
+    ArchiveConfig archive,
+  ) async {
+    final path = await _archiveService.savePng(
+      bytes: image.bytes,
+      config: archive,
+      when: image.createdAt,
+      presetName: copies.preset,
+      batchId: copies.batch,
+      index: copies.index,
+      seed: image.seed,
+    );
+    copies.path = path;
+    copies.localKey = _computeLocalKey(
+      path,
+      archive.saveRootDir.trim().isEmpty
+          ? _resolvedSaveRootDir
+          : archive.saveRootDir.trim(),
+    );
+    return path;
+  }
+
+  Future<String> ensureGeneratedImageSaved(GeneratedImageResult image) async {
+    final copies = _generatedCopies[image];
+    if (copies == null || _resultIndex(copies) < 0 || copies.deleting != null) {
+      throw GoogleDriveException(
+        strings.zh
+            ? '图片已移除或正在删除。'
+            : 'The image was removed or is being deleted.',
+      );
+    }
+    return copies.saving ??= _saveSessionImage(image, copies).whenComplete(() {
+      copies.saving = null;
+    });
+  }
+
+  Future<String> _saveSessionImage(
+    GeneratedImageResult image,
+    _GeneratedCopies copies,
+  ) async {
+    final path = copies.path;
+    if (path != null && await _checkGeneratedFile(path, image.bytes)) {
+      return path;
+    }
+    try {
+      final saved = await _saveGeneratedPng(image, copies, _archive);
+      final index = _resultIndex(copies);
+      if (index >= 0 && !_disposed) {
+        final updated = image.copyWith(savedPath: saved);
+        _generatedCopies[updated] = copies;
+        _sessionResults[index] = updated;
+        notifyListeners();
+        unawaited(refreshGallery());
+      }
+      return saved;
+    } catch (_) {
+      throw GoogleDriveException(
+        strings.zh
+            ? '保存图片失败，请检查保存目录和写入权限。'
+            : 'Could not save image. Check the output folder and permissions.',
+      );
+    }
+  }
+
+  // Refuse to operate on a replacement, including a symlink. The same
+  // preflight runs again after any network wait and immediately before unlink.
+  Future<bool> _checkGeneratedFile(
+    String path,
+    Uint8List expected, {
+    bool remove = false,
+  }) async {
+    try {
+      final type = await FileSystemEntity.type(path, followLinks: false);
+      if (type == FileSystemEntityType.notFound) return false;
+      final file = File(path);
+      final stat = await file.stat();
+      if (type == FileSystemEntityType.file &&
+          stat.size == expected.length &&
+          listEquals(await file.readAsBytes(), expected) &&
+          FileSystemEntity.typeSync(path, followLinks: false) ==
+              FileSystemEntityType.file &&
+          file.statSync().modified == stat.modified) {
+        if (remove) file.deleteSync();
+        return true;
+      }
+    } on FileSystemException {
+      // Keep OS errors, paths and user names out of the UI.
+    }
+    throw GoogleDriveException(
+      strings.zh ? '本地文件已被替换或无法访问，请检查文件后重试。' : 'The local file changed or is inaccessible. Check the file and retry.',
+    );
+  }
+
+  void dismissGeneratedImage(GeneratedImageResult image) {
+    final copies = _generatedCopies[image];
+    if (copies != null && copies.saving == null && copies.deleting == null) {
+      _removeSessionImage(copies);
+    }
+  }
+
+  // A later archive write may reuse this name, even with identical PNG bytes.
+  // Detach the old session result as soon as the gallery deletes its file.
+  void _forgetGeneratedPath(String path) {
+    _archiveService.forgetMetadata(path);
+    for (var i = 0; i < _sessionResults.length; i++) {
+      final current = _sessionResults[i];
+      final copies = _generatedCopies[current];
+      if (copies == null || copies.path != path) continue;
+      copies.path = null;
+      copies.localKey = null;
+      final detached = current.copyWith(clearSavedPath: true);
+      _generatedCopies[detached] = copies;
+      _sessionResults[i] = detached;
+    }
+  }
+
+  void _removeSessionImage(_GeneratedCopies copies) {
+    final index = _resultIndex(copies);
+    if (index < 0) return;
+    _sessionResults.removeAt(index);
+    if (index < _selectedResultIndex) _selectedResultIndex--;
+    _selectedResultIndex = _selectedResultIndex.clamp(
+      0,
+      max(0, _sessionResults.length - 1),
+    );
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> deleteGeneratedImage(GeneratedImageResult image) async {
+    final copies = _generatedCopies[image];
+    if (copies == null || _resultIndex(copies) < 0) return;
+    return copies.deleting ??= _deleteSessionImage(image, copies).whenComplete(
+      () {
+        copies.deleting = null;
+      },
+    );
+  }
+
+  Future<void> _deleteSessionImage(
+    GeneratedImageResult image,
+    _GeneratedCopies copies,
+  ) async {
+    await copies.saving;
+    await copies.upload;
+    final path = copies.path;
+    final receipt = copies.receipt;
+    if (hasGeneratedCloudCopy(image)) {
+      if (receipt == null) {
+        throw GoogleDriveException(
+          strings.zh ? '未收到 Drive 上传回执，已保留本地图片。请在画廊核实并手动处理。' : 'Drive did not confirm the upload. Local image kept. Check the gallery manually.',
+        );
+      }
+      if (path != null) await _checkGeneratedFile(path, image.bytes);
+      if (_disposed || !_drive.isConnected || _uploadOwner != copies.owner) {
+        throw GoogleDriveException(
+          strings.zh ? '请重新连接上传时的 Google Drive 账号和文件夹后重试。' : 'Reconnect the original Google Drive account and folder and retry.',
+        );
+      }
+      final remote =
+          _cloudImages.where((img) => img.id == receipt.id).firstOrNull ??
+          receipt;
+      try {
+        await deleteCloudImage(remote);
+      } catch (_) {
+        throw GoogleDriveException(
+          strings.zh ? '未能确认 Drive 已移入回收站，已保留本地图片，请重试。' : 'Drive trash operation not confirmed. Local image kept. Please retry.',
+        );
+      }
+    }
+    if (path != null && copies.path == path) {
+      try {
+        await _checkGeneratedFile(path, image.bytes, remove: true);
+      } on GoogleDriveException {
+        if (receipt == null) rethrow;
+        throw GoogleDriveException(
+          strings.zh ? 'Drive 副本已删除。本地文件已变更或无法删除，请检查后重试。' : 'Drive copy removed. Local file changed or could not be removed. Check it and retry.',
+        );
+      }
+      _favoriteImagePaths.remove(path);
+      copies.path = null;
+      _archiveService.forgetMetadata(path);
+      _galleryItems = _galleryItems.where((i) => i.path != path).toList();
+      if (_isScanningGallery && !_disposed) unawaited(refreshGallery());
+    }
+    // Never use the gallery's name/size matching heuristics to erase tags.
+    final keys = <String>{
+      ?copies.localKey,
+      if (receipt != null) ...{
+        'cloud:${receipt.id}',
+        _computeCloudKey(receipt),
+      },
+    };
+    keys.removeAll(_cloudImages.map(_computeCloudKey));
+    for (final other in _sessionResults) {
+      final sibling = _generatedCopies[other];
+      if (sibling != null && sibling != copies) keys.remove(sibling.localKey);
+    }
+    keys.removeAll(
+      _galleryItems.map((i) => _computeLocalKey(i.path, effectiveSaveRootDir)),
+    );
+    final tags = Map<String, List<String>>.from(_galleryImageCollections);
+    final stamps = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
+    for (final key in keys) {
+      if (!tags.containsKey(key)) continue;
+      tags[key] = const [];
+      stamps[key] = _nextEdit(stamps[key]);
+    }
+    _galleryImageCollections = tags;
+    _galleryImageCollectionsUpdatedAt = stamps;
+    await _persist(reportFailure: true);
+    _removeSessionImage(copies);
   }
 
   // ---- Snippets & Parent-Branch Management ----
@@ -3553,6 +3825,11 @@ class AppController extends ChangeNotifier {
   }
 
   void updateDriveConfig(GoogleDriveConfig next) {
+    if (_drive.refreshToken != next.refreshToken ||
+        (_drive.refreshToken.isEmpty &&
+            _drive.accessToken != next.accessToken)) {
+      _anonymousGrant = Object();
+    }
     final sameFolder =
         _drive.rootFolderId == next.rootFolderId &&
         _drive.accountEmail == next.accountEmail &&
@@ -3603,6 +3880,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         },
         onAuthorized: (authorized) {
+          _anonymousGrant = Object();
           // Persist the OAuth grant before binding the folder so transient
           // folder errors do not force the user through browser OAuth again.
           if (previous.accountEmail != authorized.accountEmail) _clearDrive();
@@ -3637,10 +3915,12 @@ class AppController extends ChangeNotifier {
   }
 
   void _clearDrive() {
+    _anonymousGrant = Object();
     _driveAutoSyncTimer?.cancel();
     _drive = _drive.disconnected();
     _cloudImages = [];
     _cloudImageCache.clear();
+    _cloudDownloads.clear();
     _cloudThumbCache.clear();
     for (final n in _cloudThumbNotifiers.values) {
       n.dispose();
@@ -3793,7 +4073,7 @@ class AppController extends ChangeNotifier {
         final file = File(p.join(dir.path, _safeThumbFileName(key)));
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          if (bytes.isNotEmpty) {
+          if (bytes.isNotEmpty && !_removedCloudIds.contains(img.id)) {
             _storeThumbInMemory(key, bytes);
             _loadingCloudThumbKeys.remove(key);
             _emitThumbState(key, bytes: bytes, loading: false);
@@ -3826,13 +4106,20 @@ class AppController extends ChangeNotifier {
     Uint8List? loadedBytes;
     try {
       final link = img.thumbnailLink?.trim() ?? '';
-      if (link.isEmpty || !_drive.isConnected) return;
+      if (link.isEmpty ||
+          !_drive.isConnected ||
+          _removedCloudIds.contains(img.id)) {
+        return;
+      }
       final res = await _driveService.fetchThumbnailBytes(
         config: _drive,
         thumbnailLink: link,
         fileId: img.id,
       );
-      if (!_acceptDriveToken(res.updatedConfig)) return;
+      if (!_acceptDriveToken(res.updatedConfig) ||
+          _removedCloudIds.contains(img.id)) {
+        return;
+      }
       if (res.refreshedThumbnailLink != null &&
           res.refreshedThumbnailLink!.isNotEmpty) {
         final idx = _cloudImages.indexWhere((e) => e.id == img.id);
@@ -3849,7 +4136,7 @@ class AppController extends ChangeNotifier {
         loadedBytes = bytes;
         _storeThumbInMemory(key, bytes);
         final dir = await _resolveThumbCacheDir();
-        if (dir != null) {
+        if (dir != null && !_removedCloudIds.contains(img.id)) {
           final file = File(p.join(dir.path, _safeThumbFileName(key)));
           unawaited(
             file.writeAsBytes(bytes, flush: false).catchError((_) => file),
@@ -3957,10 +4244,14 @@ class AppController extends ChangeNotifier {
     var changedAnything = false;
     try {
       if (shouldShowSpinner) notifyListeners();
+      final version = _cloudDeleteVersion;
       final res = await _driveService.listCloudImages(config: _drive);
-      if (_disposed || !_acceptDriveToken(res.updatedConfig)) {
+      if (_disposed ||
+          version != _cloudDeleteVersion ||
+          !_acceptDriveToken(res.updatedConfig)) {
         return const CloudGalleryRefreshResult();
       }
+      _removedCloudIds.removeAll(res.images.map((img) => img.id));
       final diff = _mergeCloudImagesDiff(res.images);
       _cloudChangesPageToken = _driveService.lastChangesStartPageToken;
       _lastCloudCheckAt = DateTime.now();
@@ -4008,11 +4299,14 @@ class AppController extends ChangeNotifier {
     _isCheckingCloudUpdates = true;
     if (!silent) notifyListeners();
     try {
+      final version = _cloudDeleteVersion;
       final delta = await _driveService.listDriveChanges(
         config: _drive,
         pageToken: pageToken,
       );
-      if (_disposed || !_acceptDriveToken(delta.updatedConfig)) {
+      if (_disposed ||
+          version != _cloudDeleteVersion ||
+          !_acceptDriveToken(delta.updatedConfig)) {
         return const CloudGalleryRefreshResult(usedIncremental: true);
       }
       if (delta.changes.isEmpty) {
@@ -4079,6 +4373,7 @@ class AppController extends ChangeNotifier {
           thumbnailLink: ch.thumbnailLink,
           webViewLink: ch.webViewLink,
         );
+        _removedCloudIds.remove(ch.fileId);
         final old = byId[ch.fileId];
         if (old == null) {
           byId[ch.fileId] = nextImg;
@@ -4125,28 +4420,53 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<Uint8List?> loadCloudImageBytes(DriveCloudImage img) async {
-    final cached = _cloudImageCache[img.id];
-    if (cached != null) return cached;
-    if (!_drive.isConnected || _loadingCloudImageIds.contains(img.id)) {
-      return null;
-    }
-    _loadingCloudImageIds.add(img.id);
+  Future<Uint8List?> loadCloudImageBytes(DriveCloudImage img) =>
+      loadCloudImageBytesById(img.id);
+
+  Future<Uint8List?> loadCloudImageBytesById(String id) {
+    if (_disposed || _removedCloudIds.contains(id)) return Future.value();
+    final cached = _cloudImageCache[id];
+    if (cached != null) return Future.value(cached);
+    if (!_drive.isConnected) return Future.value();
+    // Opening a preview can already have started the download when the user
+    // chooses Copy. All callers should receive the same original image.
+    final pending = _cloudDownloads[id];
+    if (pending != null) return pending;
+    late final Future<Uint8List?> download;
+    download = _downloadCloudOriginal(id).whenComplete(() {
+      if (_cloudDownloads[id] != download) return;
+      _cloudDownloads.remove(id);
+      if (!_disposed) notifyListeners();
+    });
+    _cloudDownloads[id] = download;
     notifyListeners();
+    return download;
+  }
+
+  Future<Uint8List?> _downloadCloudOriginal(String id) async {
+    final owner = _uploadOwner;
     try {
       final res = await _driveService.downloadFileBytes(
         config: _drive,
-        fileId: img.id,
+        fileId: id,
       );
-      if (!_acceptDriveToken(res.updatedConfig)) return null;
+      if (_disposed ||
+          owner != _uploadOwner ||
+          !_acceptDriveToken(res.updatedConfig) ||
+          _removedCloudIds.contains(id)) {
+        return null;
+      }
       if (_cloudImageCache.length >= 24) {
         _cloudImageCache.remove(_cloudImageCache.keys.first);
       }
-      _cloudImageCache[img.id] = res.bytes;
+      _cloudImageCache[id] = res.bytes;
       // Parse PNG metadata off the UI isolate so large PNGs never drop frames.
       final parsed = await compute(PngMetadataParser.tryParse, res.bytes);
+      if (_disposed || owner != _uploadOwner || _removedCloudIds.contains(id)) {
+        return null;
+      }
       if (parsed != null) {
-        final idx = _cloudImages.indexWhere((e) => e.id == img.id);
+        final idx = _cloudImages.indexWhere((e) => e.id == id);
         if (idx >= 0) {
           final updated = List<DriveCloudImage>.from(_cloudImages);
           updated[idx] = updated[idx].copyWith(meta: parsed);
@@ -4156,9 +4476,6 @@ class AppController extends ChangeNotifier {
       return res.bytes;
     } catch (_) {
       return null;
-    } finally {
-      _loadingCloudImageIds.remove(img.id);
-      notifyListeners();
     }
   }
 
@@ -4195,10 +4512,49 @@ class AppController extends ChangeNotifier {
     return targetFile.path;
   }
 
-  Future<void> deleteCloudImage(
-    DriveCloudImage img, {
-    bool permanent = false,
-  }) async {
+  bool isCurrentDrive(GoogleDriveConfig start) {
+    final now = drive;
+    return !_disposed &&
+        start.isConnected &&
+        now.isConnected &&
+        now.rootFolderId == start.rootFolderId &&
+        now.clientId == start.clientId &&
+        now.accountEmail == start.accountEmail;
+  }
+
+  /// Snapshot and de-duplicate the selection. Continue on per-file failures,
+  /// but never carry a deletion over to a new Drive connection.
+  Future<Set<String>> trashCloudImages(Iterable<DriveCloudImage> images) async {
+    final start = drive;
+    final grant = _anonymousGrant;
+    final targets = {for (final image in images) image.id: image};
+    final removed = <String>{};
+    for (final image in targets.values) {
+      if (!isCurrentDrive(start) ||
+          (start.accountEmail.trim().isEmpty && grant != _anonymousGrant)) {
+        break;
+      }
+      try {
+        await deleteCloudImage(image);
+        removed.add(image.id);
+      } catch (_) {
+        // Leave failed items selected for retry.
+      }
+    }
+    return removed;
+  }
+
+  Future<void> deleteCloudImage(DriveCloudImage img, {bool permanent = false}) {
+    if (!permanent && _removedCloudIds.contains(img.id)) return Future.value();
+    return _cloudDeletes.putIfAbsent(
+      img.id,
+      () => _deleteCloudImage(img, permanent).whenComplete(() {
+        _cloudDeletes.remove(img.id);
+      }),
+    );
+  }
+
+  Future<void> _deleteCloudImage(DriveCloudImage img, bool permanent) async {
     if (!_drive.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
@@ -4207,12 +4563,25 @@ class AppController extends ChangeNotifier {
       fileId: img.id,
       permanent: permanent,
     );
-    if (_disposed || !_acceptDriveToken(updated)) return;
+    if (_disposed) return;
+    _removedCloudIds.add(img.id);
+    _cloudDeleteVersion++;
+    _favoriteImagePaths.remove('cloud:${img.id}');
+    if (!_acceptDriveToken(updated)) {
+      await _persist();
+      return;
+    }
     _cloudImages = _cloudImages.where((e) => e.id != img.id).toList();
     _evictThumbFor(img);
     _driveStatusMessage = permanent
-        ? '已从 Google Drive 永久删除：${img.name}'
-        : '已将云端图片移入 Google Drive 回收站：${img.name}';
+        ? strings.t(
+            '已从 Google Drive 永久删除：${img.name}',
+            'Permanently deleted from Google Drive: ${img.name}',
+          )
+        : strings.t(
+            '已将云端图片移入 Google Drive 回收站：${img.name}',
+            'Moved to Google Drive Trash: ${img.name}',
+          );
     notifyListeners();
     await _persist();
   }
@@ -4280,17 +4649,38 @@ class AppController extends ChangeNotifier {
 
   Future<void> _uploadPngToDriveInBackground(
     String relativePath,
-    Uint8List bytes,
+    GeneratedImageResult item,
+    _GeneratedCopies copies,
   ) async {
+    final config = _drive;
+    final bytes = item.bytes;
     _pendingDriveUploads++;
     notifyListeners();
     try {
       final res = await _driveService.uploadPng(
-        config: _drive,
+        config: config,
         relativePath: relativePath,
         bytes: bytes,
       );
-      if (!_acceptDriveToken(res.updatedConfig)) return;
+      if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(res.fileId) ||
+          res.fileId == 'null') {
+        throw const GoogleDriveException('Invalid upload receipt');
+      }
+      copies.receipt = DriveCloudImage(
+        id: res.fileId,
+        name: res.fileName,
+        folderPath: p.dirname(relativePath) == '.'
+            ? ''
+            : p.dirname(relativePath),
+        size: bytes.length,
+        modifiedAt: item.createdAt,
+      );
+      if (_disposed ||
+          copies.owner != _uploadOwner ||
+          !_acceptDriveToken(res.updatedConfig) ||
+          _removedCloudIds.contains(res.fileId)) {
+        return;
+      }
       if (_cloudImageCache.length >= 24) {
         _cloudImageCache.remove(_cloudImageCache.keys.first);
       }
@@ -4299,10 +4689,11 @@ class AppController extends ChangeNotifier {
       await _persist();
       unawaited(checkCloudImagesForUpdates(silent: true, force: true));
     } catch (e) {
-      _driveStatusMessage = 'Drive 上传失败：$e';
+      copies.uploadUnconfirmed = copies.receipt == null;
+      if (copies.owner == _uploadOwner) _driveStatusMessage = 'Drive 上传失败：$e';
     } finally {
       _pendingDriveUploads = (_pendingDriveUploads - 1).clamp(0, 999);
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -4697,22 +5088,34 @@ class AppController extends ChangeNotifier {
 
   Future<void> refreshGallery() async {
     final root = effectiveSaveRootDir;
-    if (root.isEmpty) return;
+    final version = ++_galleryScanVersion;
+    if (root.isEmpty) {
+      _isScanningGallery = false;
+      return;
+    }
     _isScanningGallery = true;
     notifyListeners();
     try {
-      _galleryItems = await _archiveService.scanGallery(
+      final items = await _archiveService.scanGallery(
         rootDir: root,
-        favoritePaths: _favoriteImagePaths,
+        favoritePaths: _favoriteImagePaths
+            .where((key) => !key.startsWith('cloud:'))
+            .toSet(),
       );
+      if (_disposed || version != _galleryScanVersion) return;
+      _galleryItems = items
+          .map((i) => i.copyWith(isFavorite: isFavoriteImage(i.path)))
+          .toList();
       if (_reconcileGalleryImageCollectionKeys()) {
         unawaited(_persist());
       }
     } catch (_) {
-      _galleryItems = [];
+      if (version == _galleryScanVersion) _galleryItems = [];
     } finally {
-      _isScanningGallery = false;
-      notifyListeners();
+      if (!_disposed && version == _galleryScanVersion) {
+        _isScanningGallery = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -4726,6 +5129,24 @@ class AppController extends ChangeNotifier {
     if (latestIdx < 0) return;
     _galleryItems[latestIdx] = _galleryItems[latestIdx].copyWith(meta: parsed);
     notifyListeners();
+  }
+
+  bool isFavoriteImage(String path) => _favoriteImagePaths.contains(path);
+
+  bool isCloudFavorite(DriveCloudImage image) =>
+      _favoriteImagePaths.contains('cloud:${image.id}');
+
+  void favoriteCloudImages(Iterable<String> fileIds) {
+    setFavoriteImagesBatch([
+      for (final id in fileIds)
+        if (!_removedCloudIds.contains(id)) 'cloud:$id',
+    ], true);
+  }
+
+  void toggleCloudFavorite(DriveCloudImage image) {
+    if (!_removedCloudIds.contains(image.id)) {
+      toggleFavoriteImage('cloud:${image.id}');
+    }
   }
 
   void toggleFavoriteImage(String path) {
@@ -5285,6 +5706,7 @@ class AppController extends ChangeNotifier {
       if (await file.exists()) {
         await file.delete();
       }
+      _forgetGeneratedPath(path);
       _favoriteImagePaths.remove(path);
       final key = galleryKeyForLocalPath(path);
       final keepForCloud =
@@ -5309,6 +5731,7 @@ class AppController extends ChangeNotifier {
     if (await file.exists()) {
       await file.delete();
     }
+    _forgetGeneratedPath(path);
     _favoriteImagePaths.remove(path);
     final key = galleryKeyForLocalPath(path);
     final stillInCloud = _cloudImages.any(

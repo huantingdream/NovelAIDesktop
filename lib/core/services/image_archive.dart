@@ -111,16 +111,25 @@ class ImageArchiveService {
     }
 
     var suffixIdx = 1;
-    while (await File(targetPath).exists()) {
-      final base = p.withoutExtension(p.join(root, rel));
-      final ext = p.extension(targetPath);
-      targetPath = '${base}_$suffixIdx$ext';
-      suffixIdx++;
+    while (true) {
+      try {
+        // Reserve the filename atomically. A manual save can overlap a batch
+        // save using the same template, even within the same isolate.
+        await File(targetPath).create(exclusive: true);
+        break;
+      } on PathExistsException {
+        final base = p.withoutExtension(p.join(root, rel));
+        final ext = p.extension(targetPath);
+        targetPath = '${base}_$suffixIdx$ext';
+        suffixIdx++;
+      }
     }
 
     await File(targetPath).writeAsBytes(bytes, flush: true);
     return targetPath;
   }
+
+  void forgetMetadata(String path) => _metaCache.remove(path);
 
   /// Fast phase-1 scan: lists image files without blocking on full PNG reads,
   /// reusing cached metadata where available for instant gallery rendering.

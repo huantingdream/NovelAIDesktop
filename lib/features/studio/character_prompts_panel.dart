@@ -5,6 +5,7 @@ import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/studio_controls.dart';
@@ -20,6 +21,43 @@ class CharacterPromptsPanel extends StatefulWidget {
 }
 
 class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
+  Future<void> _removeRole(int index, CharacterPrompt role, bool zh) async {
+    final c = widget.controller;
+    final name = role.name.isEmpty ? '#${index + 1}' : role.name;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(zh ? '移除角色「$name」？' : 'Remove character “$name”?'),
+        content: Text(
+          zh
+              ? '此角色的提示词和积木块也会移除。'
+              : 'This will also remove the character’s prompts and blocks.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(zh ? '移除角色' : 'Remove'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        !identical(widget.controller, c) ||
+        !identical(c.config.characters.elementAtOrNull(index), role)) {
+      return;
+    }
+    final active = c.activeCharacterIndex;
+    c.removeCharacter(index);
+    if (active > index) c.selectActiveCharacter(active - 1);
+    showStudioFeedback(context, zh ? '已移除角色 $name' : 'Removed $name');
+  }
+
   Future<void> _renameRole(int index, CharacterPrompt role, bool zh) async {
     final controller = widget.controller;
     final ctrl = TextEditingController(text: role.name);
@@ -89,16 +127,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
               onChangedRaw: (updated) =>
                   c.updateCharacter(i, updated, syncBlocksFromRaw: true),
               onChangedNegative: (updated) => c.updateCharacter(i, updated),
-              onDelete: () {
-                final name = roles[i].name.isEmpty
-                    ? '#${i + 1}'
-                    : roles[i].name;
-                c.removeCharacter(i);
-                showStudioFeedback(
-                  context,
-                  zh ? '已移除角色 $name' : 'Removed $name',
-                );
-              },
+              onDelete: () => _removeRole(i, roles[i], zh),
               onDropSnippets: (bundle) {
                 final mapped = bundle.items.map((s) {
                   final target =
@@ -346,6 +375,53 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
   late final TextEditingController _posCtrl;
   late final TextEditingController _negCtrl;
 
+  Future<void> _showRoleMenu(Offset point) async {
+    final original = widget;
+    final zh = original.zh;
+    final choice = await showMenu<String>(
+      context: context,
+      position: actionMenuPosition(context, point),
+      items: [
+        PopupMenuItem(
+          value: 'target',
+          enabled: !original.selected,
+          child: Text(zh ? '设为写入目标' : 'Set Target'),
+        ),
+        PopupMenuItem(
+          value: 'rename',
+          child: Text(zh ? '重命名角色' : 'Rename role'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'remove',
+          child: Text(
+            zh ? '移除角色' : 'Remove character',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
+    // Slots have no persistent ID. If the list changed, a numeric index can
+    // now refer to a completely different character.
+    if (!mounted ||
+        choice == null ||
+        !identical(original.controller, widget.controller) ||
+        !identical(
+          original.controller.config.characters.elementAtOrNull(original.index),
+          original.role,
+        )) {
+      return;
+    }
+    switch (choice) {
+      case 'target':
+        original.onSelect();
+      case 'rename':
+        original.onRename();
+      case 'remove':
+        original.onDelete();
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -497,6 +573,33 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                         : null;
 
                     final isNarrowHeader = headerBox.maxWidth < 400;
+                    final title = GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onSecondaryTapUp: (details) =>
+                          _showRoleMenu(details.globalPosition),
+                      onLongPressStart: (details) =>
+                          _showRoleMenu(details.globalPosition),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: DesktopPlatform.isMobile ? 44 : 24,
+                        ),
+                        child: Align(
+                          widthFactor: 1,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            widget.role.name.isEmpty
+                                ? (zh
+                                      ? '角色 #${widget.index + 1}'
+                                      : 'Character #${widget.index + 1}')
+                                : widget.role.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                    );
                     if (isNarrowHeader) {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -521,19 +624,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                                 ),
                               ),
                               const SizedBox(width: 7),
-                              Expanded(
-                                child: Text(
-                                  widget.role.name.isEmpty
-                                      ? (zh
-                                            ? '角色 #${widget.index + 1}'
-                                            : 'Character #${widget.index + 1}')
-                                      : widget.role.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context).textTheme.labelMedium
-                                      ?.copyWith(fontWeight: FontWeight.w700),
-                                ),
-                              ),
+                              Expanded(child: title),
                               IconButton(
                                 visualDensity: VisualDensity.compact,
                                 iconSize: 13,
@@ -594,19 +685,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                           ),
                         ),
                         const SizedBox(width: 7),
-                        Flexible(
-                          child: Text(
-                            widget.role.name.isEmpty
-                                ? (zh
-                                      ? '角色 #${widget.index + 1}'
-                                      : 'Character #${widget.index + 1}')
-                                : widget.role.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.labelMedium
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                        ),
+                        Flexible(child: title),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           iconSize: 13,

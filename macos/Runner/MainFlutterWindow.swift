@@ -78,6 +78,24 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         }
       case "getSystemProxy":
         result(Self.readSystemProxySettings())
+      case "copyPng":
+        guard let png = call.arguments as? FlutterStandardTypedData,
+              let image = NSImage(data: png.data), image.isValid else {
+          result(false)
+          return
+        }
+        let item = NSPasteboardItem()
+        guard item.setData(png.data, forType: .png) else {
+          result(false)
+          return
+        }
+        // Older AppKit editors may request only TIFF.
+        if let tiff = image.tiffRepresentation {
+          item.setData(tiff, forType: .tiff)
+        }
+        let board = NSPasteboard.general
+        board.clearContents()
+        result(board.writeObjects([item]))
       default:
         result(FlutterMethodNotImplemented)
       }

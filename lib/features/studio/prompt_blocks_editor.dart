@@ -6,6 +6,7 @@ import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 /// Base Positive Prompt Blocks Editor wired directly to [AppController].
@@ -221,6 +222,7 @@ class _PromptBlockCard extends StatefulWidget {
 }
 
 class _PromptBlockCardState extends State<_PromptBlockCard> {
+  final _titleFocus = FocusNode();
   late final TextEditingController _titleCtrl;
   late final TextEditingController _contentCtrl;
   bool _manualTitle = false;
@@ -248,10 +250,147 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
 
   @override
   void dispose() {
+    _titleFocus.dispose();
     _titleCtrl.dispose();
     _contentCtrl.dispose();
     super.dispose();
   }
+
+  void _toggleMute() {
+    final b = widget.block;
+    final zh = widget.zh;
+    widget.onChanged(b.copyWith(muted: !b.muted));
+    showStudioFeedback(
+      context,
+      b.muted
+          ? (zh ? '已启用积木块「${b.title}」' : 'Unmuted')
+          : (zh ? '已静音积木块「${b.title}」' : 'Muted'),
+    );
+  }
+
+  Future<void> _copyWeighted() async {
+    final b = widget.block;
+    final zh = widget.zh;
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: PromptTools.applyWeight(b.content, b.weight)),
+      );
+    } on PlatformException {
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          zh ? '无法写入剪贴板' : 'Could not copy to clipboard',
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      showStudioFeedback(context, zh ? '已复制积木块「${b.title}」' : 'Copied block');
+    }
+  }
+
+  Future<void> _removeBlock() async {
+    final block = widget.block;
+    final zh = widget.zh;
+    final name = block.title.trim().isEmpty
+        ? '#${widget.index + 1}'
+        : block.title;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(zh ? '删除积木块「$name」？' : 'Delete block “$name”?'),
+        content: block.content.trim().isEmpty
+            ? null
+            : Text(block.content, maxLines: 3, overflow: TextOverflow.ellipsis),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(zh ? '取消' : 'Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(zh ? '删除' : 'Delete'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !identical(widget.block, block)) {
+      return;
+    }
+    widget.onDelete();
+    showStudioFeedback(context, zh ? '已移除积木块「$name」' : 'Removed block');
+  }
+
+  Future<void> _showBlockMenu(Offset point) async {
+    final b = widget.block;
+    final zh = widget.zh;
+    final choice = await showMenu<String>(
+      context: context,
+      position: actionMenuPosition(context, point),
+      items: [
+        PopupMenuItem(
+          value: 'mute',
+          child: Text(b.muted ? (zh ? '启用' : 'Unmute') : (zh ? '静音' : 'Mute')),
+        ),
+        PopupMenuItem(
+          value: 'copy',
+          enabled: b.content.trim().isNotEmpty,
+          child: Text(zh ? '带权重复制' : 'Copy with weight'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            zh ? '删除积木块' : 'Delete block',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || choice == null || !identical(widget.block, b)) return;
+    switch (choice) {
+      case 'mute':
+        _toggleMute();
+      case 'copy':
+        await _copyWeighted();
+      case 'delete':
+        await _removeBlock();
+    }
+  }
+
+  Widget _menuSurface(HitTestBehavior behavior) => GestureDetector(
+    behavior: behavior,
+    onSecondaryTapUp: (details) => _showBlockMenu(details.globalPosition),
+    onLongPressStart: (details) => _showBlockMenu(details.globalPosition),
+  );
+
+  // The surface sits behind the controls so it only handles empty toolbar
+  // space. The reorder grip and the weight buttons keep their own gestures.
+  Widget _blockToolbar({required LayoutWidgetBuilder builder}) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      Positioned.fill(child: _menuSurface(HitTestBehavior.opaque)),
+      LayoutBuilder(builder: builder),
+    ],
+  );
+
+  // Primary taps still reach the text field at their original coordinates.
+  // Once focused, all gestures belong to the native text editing menu.
+  Widget _editableTitle(Widget field) => Stack(
+    fit: StackFit.passthrough,
+    children: [
+      field,
+      Positioned.fill(
+        child: ListenableBuilder(
+          listenable: _titleFocus,
+          builder: (_, _) => _titleFocus.hasFocus
+              ? const SizedBox.shrink()
+              : _menuSurface(HitTestBehavior.translucent),
+        ),
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -300,18 +439,21 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                         5,
                         1,
                       ),
-                      child: LayoutBuilder(
+                      child: _blockToolbar(
                         builder: (ctx, headerBox) {
                           final narrowCard = headerBox.maxWidth < 330;
                           final titleField = TextField(
+                            focusNode: _titleFocus,
                             controller: _titleCtrl,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
                               filled: false,
                               isDense: true,
-                              contentPadding: EdgeInsets.zero,
+                              contentPadding: DesktopPlatform.isMobile
+                                  ? const EdgeInsets.symmetric(vertical: 14)
+                                  : EdgeInsets.zero,
                             ),
                             style: Theme.of(context).textTheme.labelMedium
                                 ?.copyWith(
@@ -450,21 +592,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   tooltip: b.muted
                                       ? (zh ? '启用' : 'Unmute')
                                       : (zh ? '静音' : 'Mute'),
-                                  onPressed: () {
-                                    widget.onChanged(
-                                      b.copyWith(muted: !b.muted),
-                                    );
-                                    showStudioFeedback(
-                                      context,
-                                      b.muted
-                                          ? (zh
-                                                ? '已启用积木块「${b.title}」'
-                                                : 'Unmuted')
-                                          : (zh
-                                                ? '已静音积木块「${b.title}」'
-                                                : 'Muted'),
-                                    );
-                                  },
+                                  onPressed: _toggleMute,
                                   icon: Icon(
                                     b.muted
                                         ? Icons.visibility_off_outlined
@@ -480,22 +608,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   iconSize: 14,
                                   tooltip: zh ? '复制' : 'Copy',
-                                  onPressed: () {
-                                    Clipboard.setData(
-                                      ClipboardData(
-                                        text: PromptTools.applyWeight(
-                                          b.content,
-                                          b.weight,
-                                        ),
-                                      ),
-                                    );
-                                    showStudioFeedback(
-                                      context,
-                                      zh
-                                          ? '已复制积木块「${b.title}」'
-                                          : 'Copied block',
-                                    );
-                                  },
+                                  onPressed: _copyWeighted,
                                   icon: const Icon(Icons.content_copy_rounded),
                                 ),
                                 IconButton(
@@ -507,15 +620,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   iconSize: 15,
                                   tooltip: zh ? '删除' : 'Delete',
-                                  onPressed: () {
-                                    widget.onDelete();
-                                    showStudioFeedback(
-                                      context,
-                                      zh
-                                          ? '已移除积木块「${b.title}」'
-                                          : 'Removed block',
-                                    );
-                                  },
+                                  onPressed: _removeBlock,
                                   icon: const Icon(Icons.close_rounded),
                                 ),
                               ],
@@ -540,7 +645,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                       ),
                                     ),
                                     const SizedBox(width: 2),
-                                    Expanded(child: titleField),
+                                    Expanded(child: _editableTitle(titleField)),
                                     actionButtons,
                                   ],
                                 ),
@@ -572,7 +677,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 ),
                               ),
                               const SizedBox(width: 2),
-                              Expanded(child: titleField),
+                              Expanded(child: _editableTitle(titleField)),
                               weightStepper,
                               const SizedBox(width: 3),
                               actionButtons,

@@ -1,7 +1,13 @@
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
+import 'package:novel_ai_desktop/core/models/ai_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
+import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 import 'package:novel_ai_desktop/features/studio/character_prompts_panel.dart';
@@ -10,6 +16,42 @@ import 'package:novel_ai_desktop/features/studio/studio_library_panel.dart';
 class _Storage extends StorageService {
   @override
   Future<void> save(AppPersistedState state) async {}
+}
+
+class _AiFixture extends AppController {
+  _AiFixture() : super(storage: _Storage());
+
+  @override
+  Future<AiConvertResult> convertWithAi({
+    required String input,
+    required AiConvertMode mode,
+    required AiStyle style,
+    required AiSyntax syntax,
+    required bool includeNegative,
+    required bool splitCharacters,
+  }) async => AiConvertResult(
+    positive: 'sunset',
+    negative: 'noise',
+    roles: const [],
+    summary: 'Result',
+    model: 'test',
+    elapsedMs: 1,
+    sourceInput: input,
+    createdAt: DateTime.utc(2026),
+  );
+}
+
+Future<void> _contextMenu(WidgetTester tester, Finder target) async {
+  if (DesktopPlatform.isMobile) {
+    await tester.longPress(target);
+  } else {
+    await tester.tap(
+      target,
+      kind: PointerDeviceKind.mouse,
+      buttons: kSecondaryMouseButton,
+    );
+  }
+  await tester.pumpAndSettle();
 }
 
 const _snippet = Snippet(
@@ -57,6 +99,78 @@ void main() {
     TargetPlatform.windows,
     TargetPlatform.macOS,
   });
+
+  const allPlatforms = TargetPlatformVariant({
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  });
+  for (final presets in [false, true]) {
+    testWidgets(
+      '${presets ? 'Preset' : 'Snippet'} context menu stars the original without applying it',
+      (tester) async {
+        final c = await _showPanel(tester, presets: presets);
+        if (!DesktopPlatform.isMobile) {
+          tester.view.physicalSize = const Size(1150, 740);
+          await tester.pumpAndSettle();
+        }
+        final config = c.config;
+        await _contextMenu(tester, find.text('Original'));
+        await tester.tap(find.textContaining('星标置顶').hitTestable());
+        await tester.pumpAndSettle();
+        expect(
+          presets ? c.presets.single.pinned : c.snippets.single.pinned,
+          isTrue,
+        );
+        expect(c.config, same(config));
+        expect(tester.takeException(), isNull);
+      },
+      variant: allPlatforms,
+    );
+  }
+
+  testWidgets(
+    'AI result header lets users copy the negative prompt and keeps the positive text selectable',
+    (tester) async {
+      final c = _AiFixture()..setLibraryTabIndex(1);
+      addTearDown(c.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(AppThemePreset.obsidian),
+          home: Scaffold(body: StudioLibraryPanel(controller: c)),
+        ),
+      );
+      await tester.enterText(find.byType(TextField).last, 'test');
+      await tester.ensureVisible(find.text('生成提示词'));
+      await tester.tap(find.text('生成提示词'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Result'));
+      await tester.pumpAndSettle();
+      expect(find.byType(SelectableText), findsOneWidget);
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+      await _contextMenu(tester, find.text('Result'));
+      await tester.tap(find.text('复制反向提示词'));
+      await tester.pumpAndSettle();
+      expect(copied, 'noise');
+    },
+    variant: allPlatforms,
+  );
 
   testWidgets('A rename can finish after resize removes the character panel', (
     tester,

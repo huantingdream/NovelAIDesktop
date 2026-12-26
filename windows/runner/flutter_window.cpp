@@ -12,6 +12,7 @@
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "image_clipboard.h"
 #include "resource.h"
 #include "utils.h"
 
@@ -223,6 +224,12 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
         HWND hwnd_handle = GetHandle();
+        if (call.method_name() == "copyPng") {
+          const auto* png = std::get_if<std::vector<uint8_t>>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              png != nullptr && CopyPngToClipboard(hwnd_handle, *png)));
+          return;
+        }
         if (!hwnd_handle) {
           result->Success();
           return;

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +28,9 @@ class _Controller extends AppController {
   _Controller() : super(storage: _Storage());
 
   final pending = <String, Completer<void>>{};
+  final trashRequests = <String, bool>{};
+  final failures = <String>{};
+  bool completeImmediately = false;
   final batch = Completer<int>();
   List<String>? batchTargets;
   final png = base64Decode(
@@ -66,8 +70,12 @@ class _Controller extends AppController {
     DriveCloudImage img, {
     bool permanent = false,
   }) async {
-    final request = pending[img.id] = Completer<void>();
-    await request.future;
+    trashRequests[img.id] = permanent;
+    if (failures.contains(img.id)) throw StateError('Drive unavailable');
+    if (!completeImmediately) {
+      final request = pending[img.id] = Completer<void>();
+      await request.future;
+    }
     cloudImages.removeWhere((image) => image.id == img.id);
     notifyListeners();
   }
@@ -106,6 +114,25 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
   await tester.tap(target.hitTestable());
   await tester.pumpAndSettle();
 }
+
+Future<void> _rightClick(WidgetTester tester, Finder target) async {
+  await tester.tap(
+    target.hitTestable(),
+    buttons: kSecondaryMouseButton,
+    kind: PointerDeviceKind.mouse,
+  );
+  await tester.pumpAndSettle();
+}
+
+Finder _cloudTile(String id) => find.byKey(ValueKey('cloud-tile-$id'));
+
+GalleryItem _local(String path) => GalleryItem(
+  path: path,
+  fileName: path,
+  folderName: 'test',
+  modifiedAt: DateTime.utc(2026),
+  fileSize: 68,
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -147,6 +174,10 @@ void main() {
       }
 
       expect(find.byIcon(Icons.more_horiz_rounded).hitTestable(), findsNothing);
+      await _rightClick(tester, find.text('A'));
+      await click(find.text('编辑分类'));
+      expect(find.text('编辑画廊分类'), findsOneWidget);
+      await click(find.text('取消'));
       await choose('A', '编辑分类');
       expect(find.text('编辑画廊分类'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField), '  ');
@@ -189,7 +220,15 @@ void main() {
       await _tap(tester, find.byKey(const ValueKey('cloud-tile-a')));
 
       Future<void> delete(String id) async {
-        await _tap(tester, find.text('删除'));
+        if (id == 'b') {
+          await _rightClick(tester, find.byType(PageView));
+          await _tap(tester, find.text('删除图片'));
+        } else if (id == 'c') {
+          await _tap(tester, find.byTooltip('图片操作'));
+          await _tap(tester, find.text('删除图片'));
+        } else {
+          await _tap(tester, find.text('删除'));
+        }
         expect(find.text('将删除云端文件：$id.png'), findsOneWidget);
         await _tap(tester, find.text('移入回收站'));
         expect(c.pending, contains(id));
@@ -272,6 +311,9 @@ void main() {
         final tile = find.byKey(const ValueKey('cloud-tile-a'));
         await tester.longPress(tile.hitTestable());
         await tester.pumpAndSettle();
+        expect(find.text('复制图片'), findsOneWidget);
+        expect(find.text('已选 1 张'), findsNothing);
+        await _tap(tester, find.text('多选'));
         expect(find.text('已选 1 张'), findsOneWidget);
         await _tap(tester, find.text('退出多选'));
         await _tap(tester, tile);
@@ -335,19 +377,180 @@ void main() {
     variant: _desktop,
   );
 
+  testWidgets(
+    'local and Drive thumbnails expose the same menu with visible actions and favorite filtering',
+    (tester) async {
+      final c = _Controller();
+      c.galleryItems.add(_local('one.png'));
+      await _showGallery(tester, c);
+      await _rightClick(
+        tester,
+        find.byKey(const ValueKey('local-tile-one.png')),
+      );
+      expect(find.text('复制图片'), findsOneWidget);
+      expect(find.text('加入分类'), findsOneWidget);
+      expect(find.text('下载到本地'), findsNothing);
+      await _tap(tester, find.text('多选'));
+      expect(find.text('已选 1 张'), findsOneWidget);
+      await _tap(tester, find.text('退出多选'));
+      await _tap(tester, find.byTooltip('图片操作'));
+      await _tap(tester, find.text('删除图片'));
+      expect(find.textContaining('永久删除：one.png'), findsOneWidget);
+      await _tap(tester, find.text('取消'));
+
+      await _tap(tester, find.text('Drive (3)'));
+      await _rightClick(tester, _cloudTile('b'));
+      expect(find.text('下载到本地'), findsOneWidget);
+      await _tap(tester, find.text('加入收藏'));
+      expect(c.isCloudFavorite(c.cloudImages[1]), isTrue);
+      await _tap(tester, find.text('我的收藏'));
+      expect(_cloudTile('b'), findsOneWidget);
+      expect(_cloudTile('a'), findsNothing);
+      await _tap(tester, find.byTooltip('图片操作'));
+      await _tap(tester, find.text('取消收藏'));
+      expect(_cloudTile('b'), findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: _desktop,
+  );
+
+  testWidgets(
+    'fast desktop sweep covers skipped thumbnails once and reverses on the next drag',
+    (tester) async {
+      final c = _Controller();
+      await _showGallery(tester, c);
+      await _tap(tester, find.text('Drive (3)'));
+      await _tap(tester, find.text('多选整理'));
+      final start = tester.getCenter(_cloudTile('a'));
+      final end = tester.getCenter(_cloudTile('c'));
+      for (final expected in [3, 0]) {
+        final gesture = await tester.startGesture(
+          start,
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.moveTo(end);
+        await tester.pump();
+        expect(find.text('已选 $expected 张'), findsOneWidget);
+        await gesture.moveTo(start);
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(find.text('已选 $expected 张'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: _desktop,
+  );
+
+  testWidgets(
+    'mobile preview long press selects the displayed cloud image and supports swiping across the grid',
+    (tester) async {
+      final c = _Controller();
+      await _showGallery(tester, c, size: const Size(390, 844));
+      await _tap(tester, find.text('Drive (3)'));
+      await _tap(tester, _cloudTile('b'));
+      await tester.longPress(find.byType(PageView));
+      await tester.pumpAndSettle();
+      await _tap(tester, find.text('多选'));
+      expect(find.byType(PageView), findsNothing);
+      expect(find.text('已选 1 张'), findsOneWidget);
+      final gesture = await tester.startGesture(
+        tester.getCenter(_cloudTile('b')),
+      );
+      await tester.pump(const Duration(milliseconds: 650));
+      await gesture.moveTo(tester.getCenter(_cloudTile('a')));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('已选 0 张'), findsOneWidget);
+      await tester.dragFrom(
+        tester.getCenter(_cloudTile('a')),
+        tester.getCenter(_cloudTile('b')) - tester.getCenter(_cloudTile('a')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 张'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets(
+    'Drive batch confirmation only trashes selected files and keeps failures selected for retry',
+    (tester) async {
+      final c = _Controller()..completeImmediately = true;
+      c.failures.add('b');
+      await _showGallery(tester, c, size: const Size(320, 568));
+      await _tap(tester, find.text('Drive (3)'));
+      await _tap(tester, find.text('多选整理'));
+      await _tap(tester, _cloudTile('a'));
+      await _tap(tester, _cloudTile('b'));
+      await _tap(tester, find.text('收藏'));
+      expect(c.cloudImages.where(c.isCloudFavorite).map((img) => img.id), [
+        'a',
+        'b',
+      ]);
+      await _tap(tester, find.text('删除'));
+      expect(find.text('批量删除 2 张云端图片？'), findsOneWidget);
+      expect(find.byType(CheckboxListTile), findsNothing);
+      await _tap(tester, find.text('取消'));
+      expect(c.trashRequests, isEmpty);
+      await _tap(tester, find.text('删除'));
+      await _tap(tester, find.text('移入回收站'));
+      expect(c.trashRequests, {'a': false, 'b': false});
+      expect(find.text('已选 1 张'), findsOneWidget);
+      expect(find.textContaining('1 张失败'), findsOneWidget);
+      // The feedback must leave the retry button usable immediately.
+      expect(find.text('删除').hitTestable(), findsOneWidget);
+      c.trashRequests.clear();
+      c.failures.clear();
+      await _tap(tester, find.text('删除'));
+      await _tap(tester, find.text('移入回收站'));
+      expect(c.trashRequests, {'b': false});
+      expect(c.cloudImages.single.id, 'c');
+      expect(find.text('多选整理'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets(
+    'a pending Drive trash request cannot clear a new local selection',
+    (tester) async {
+      final c = _Controller();
+      c.galleryItems.add(_local('a'));
+      await _showGallery(tester, c);
+      await _tap(tester, find.text('Drive (3)'));
+      await _tap(tester, find.text('多选整理'));
+      await _tap(tester, _cloudTile('a'));
+      await _tap(tester, find.text('删除'));
+      await _tap(tester, find.text('移入回收站'));
+      expect(c.trashRequests, {'a': false});
+      await _tap(tester, find.text('本地 (1)'));
+      await _tap(tester, find.text('多选整理'));
+      await _tap(tester, find.text('全选当前'));
+      c.pending['a']!.complete();
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 张'), findsOneWidget);
+      expect(c.batchTargets, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: _desktop,
+  );
+
   testWidgets('a pending local delete cannot clear a new Drive selection', (
     tester,
   ) async {
     final c = _Controller();
-    c.galleryItems.add(
-      GalleryItem(
-        path: 'one.png',
-        fileName: 'one.png',
-        folderName: 'test',
-        modifiedAt: DateTime.utc(2026),
-        fileSize: 68,
-      ),
-    );
+    c.galleryItems.add(_local('one.png'));
     await _showGallery(tester, c);
     await _tap(tester, find.text('多选整理'));
     await _tap(tester, find.text('全选当前'));
