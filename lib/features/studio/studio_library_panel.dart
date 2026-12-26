@@ -1,13 +1,12 @@
-import 'dart:io';
 import 'dart:math';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
-import '../../app/app_destinations.dart';
 import '../../core/models/ai_models.dart';
 import '../../core/models/prompt_models.dart';
+import '../../core/platform/desktop_platform.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
@@ -21,9 +20,14 @@ import '../../shared/widgets/studio_controls.dart';
 /// `AI` (Multi-protocol Natural Language -> Prompt Converter)
 /// `预设` (1-Click Full Presets + Partial Apply + PNG Preset Import)
 class StudioLibraryPanel extends StatelessWidget {
-  const StudioLibraryPanel({super.key, required this.controller});
+  const StudioLibraryPanel({
+    super.key,
+    required this.controller,
+    this.onNavigateToStudio,
+  });
 
   final AppController controller;
+  final VoidCallback? onNavigateToStudio;
 
   @override
   Widget build(BuildContext context) {
@@ -71,14 +75,17 @@ class StudioLibraryPanel extends StatelessWidget {
                 0 => _InlineSnippetsView(
                   key: const ValueKey('lib-snippets'),
                   controller: controller,
+                  onNavigateToStudio: onNavigateToStudio,
                 ),
                 1 => _InlineAiView(
                   key: const ValueKey('lib-ai'),
                   controller: controller,
+                  onNavigateToStudio: onNavigateToStudio,
                 ),
                 _ => _InlinePresetsView(
                   key: const ValueKey('lib-presets'),
                   controller: controller,
+                  onNavigateToStudio: onNavigateToStudio,
                 ),
               },
             ),
@@ -96,8 +103,13 @@ class StudioLibraryPanel extends StatelessWidget {
 enum _ReorderMode { snippets, categories }
 
 class _InlineSnippetsView extends StatefulWidget {
-  const _InlineSnippetsView({super.key, required this.controller});
+  const _InlineSnippetsView({
+    super.key,
+    required this.controller,
+    this.onNavigateToStudio,
+  });
   final AppController controller;
+  final VoidCallback? onNavigateToStudio;
 
   @override
   State<_InlineSnippetsView> createState() => _InlineSnippetsViewState();
@@ -189,19 +201,19 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
               ? c.config.characters[resolved].name.trim()
               : (zh ? '角色 #${resolved + 1}' : 'Role #${resolved + 1}'))
         : '';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 1600),
-        content: Text(
-          hasChar
-              ? (zh
-                    ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块 → $roleName'
-                    : 'Applied ${items.length} snippet(s) → $roleName')
-              : (zh
-                    ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块到下方提示词'
-                    : 'Applied ${items.length} snippet(s) to prompt'),
-        ),
-      ),
+    showStudioFeedback(
+      context,
+      hasChar
+          ? (zh
+                ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块 → $roleName'
+                : 'Applied ${items.length} snippet(s) → $roleName')
+          : (zh
+                ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块到创作台'
+                : 'Applied ${items.length} snippet(s) to Studio'),
+      actionLabel: widget.onNavigateToStudio != null
+          ? (zh ? '去创作台' : 'Open Studio')
+          : null,
+      onAction: widget.onNavigateToStudio,
     );
   }
 
@@ -1469,6 +1481,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                           .whereType<Snippet>(),
                     ];
                     final isPickedInComposer = _composerIds.contains(root.id);
+                    final isTouchOrCompact =
+                        DesktopPlatform.isMobile ||
+                        MediaQuery.sizeOf(context).width < 920;
 
                     return _CompactSnippetItem(
                       root: root,
@@ -1479,6 +1494,8 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       compact: _compactView,
                       composerMode: _composerMode,
                       pickedInComposer: isPickedInComposer,
+                      enableDrag: !isTouchOrCompact,
+                      showInlineMenu: isTouchOrCompact,
                       bundle: DraggedSnippetBundle(
                         title: root.name,
                         items: activeBundleItems,
@@ -1506,8 +1523,40 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                           }
                         });
                       },
-                      onTogglePin: () => c.toggleSnippetPin(root.id),
+                      onTogglePin: () {
+                        c.toggleSnippetPin(root.id);
+                        showStudioFeedback(
+                          context,
+                          root.pinned
+                              ? (zh ? '已取消星标' : 'Unstarred')
+                              : (zh
+                                    ? '已星标置顶「${root.name}」'
+                                    : 'Starred "${root.name}"'),
+                        );
+                      },
                       onEdit: () => _openEditor(existing: root),
+                      onDuplicate: () {
+                        final dup = c.duplicateSnippet(root.id);
+                        if (dup != null) {
+                          showStudioFeedback(
+                            context,
+                            zh
+                                ? '已复制词块「${dup.name}」'
+                                : 'Duplicated "${dup.name}"',
+                          );
+                        }
+                      },
+                      onDelete: () {
+                        final removed = c.deleteSnippet(root.id);
+                        if (removed != null) {
+                          showDeleteUndo(
+                            context,
+                            name: removed.name,
+                            zh: zh,
+                            onUndo: () => c.restoreSnippet(removed),
+                          );
+                        }
+                      },
                       onAddBranch: () => _openEditor(
                         presetParent: root,
                         presetBranchGroup: '服装',
@@ -1641,12 +1690,16 @@ class _CompactSnippetItem extends StatefulWidget {
     required this.compact,
     required this.composerMode,
     required this.pickedInComposer,
+    required this.enableDrag,
+    required this.showInlineMenu,
     required this.bundle,
     required this.zh,
     required this.onTapCard,
     required this.onToggleExpand,
     required this.onTogglePin,
     required this.onEdit,
+    required this.onDuplicate,
+    required this.onDelete,
     required this.onAddBranch,
     required this.onToggleBranchMode,
     required this.onToggleBranchPick,
@@ -1661,12 +1714,16 @@ class _CompactSnippetItem extends StatefulWidget {
   final bool compact;
   final bool composerMode;
   final bool pickedInComposer;
+  final bool enableDrag;
+  final bool showInlineMenu;
   final DraggedSnippetBundle bundle;
   final bool zh;
   final VoidCallback onTapCard;
   final VoidCallback onToggleExpand;
   final VoidCallback onTogglePin;
   final VoidCallback onEdit;
+  final VoidCallback onDuplicate;
+  final VoidCallback onDelete;
   final VoidCallback onAddBranch;
   final ValueChanged<String> onToggleBranchMode;
   final void Function(Snippet branch, List<Snippet> siblings, BranchMode mode)
@@ -1679,6 +1736,100 @@ class _CompactSnippetItem extends StatefulWidget {
 
 class _CompactSnippetItemState extends State<_CompactSnippetItem> {
   bool _hovered = false;
+
+  void _openMobileActionsSheet(BuildContext context) {
+    final zh = widget.zh;
+    final root = widget.root;
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: StudioPalette.of(context).panelBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                root.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              subtitle: Text(
+                root.content,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: StudioFonts.monoStyle(size: 11),
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.add_circle_outline_rounded),
+              title: Text(zh ? '插入到创作台' : 'Insert to Studio'),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onApplyBundle();
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                root.pinned ? Icons.star_rounded : Icons.star_border_rounded,
+              ),
+              title: Text(
+                root.pinned
+                    ? (zh ? '取消星标置顶' : 'Unstar')
+                    : (zh ? '星标置顶' : 'Star & Pin'),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onTogglePin();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: Text(zh ? '编辑词块' : 'Edit Snippet'),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onEdit();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.account_tree_outlined),
+              title: Text(zh ? '添加换装 / 配饰分支' : 'Add Branch'),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onAddBranch();
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: Text(zh ? '复制一份词块' : 'Duplicate'),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onDuplicate();
+              },
+            ),
+            ListTile(
+              leading: Icon(
+                Icons.delete_outline_rounded,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                zh ? '删除词块' : 'Delete Snippet',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                widget.onDelete();
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1718,17 +1869,22 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
             GestureDetector(
               behavior: HitTestBehavior.opaque,
               onTap: widget.onTapCard,
+              onLongPress: widget.showInlineMenu
+                  ? () => _openMobileActionsSheet(context)
+                  : null,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Icon(
-                        Icons.drag_indicator_rounded,
-                        size: 13,
-                        color: palette.mutedText.withValues(alpha: 0.7),
-                      ),
-                      const SizedBox(width: 3),
+                      if (widget.enableDrag) ...[
+                        Icon(
+                          Icons.drag_indicator_rounded,
+                          size: 13,
+                          color: palette.mutedText.withValues(alpha: 0.7),
+                        ),
+                        const SizedBox(width: 3),
+                      ],
                       if (root.pinned) ...[
                         Icon(Icons.star_rounded, size: 11.5, color: primary),
                         const SizedBox(width: 3),
@@ -1744,7 +1900,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                           ),
                         ),
                       ),
-                      if (_hovered) ...[
+                      if (_hovered && !widget.showInlineMenu) ...[
                         GestureDetector(
                           onTap: widget.onTogglePin,
                           child: Padding(
@@ -1766,6 +1922,17 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                               Icons.edit_outlined,
                               size: 13,
                               color: palette.mutedText,
+                            ),
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: widget.onDelete,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 2),
+                            child: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 13,
+                              color: Theme.of(context).colorScheme.error,
                             ),
                           ),
                         ),
@@ -1791,6 +1958,60 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                           ),
                         ),
                       ),
+                      if (widget.showInlineMenu)
+                        PopupMenuButton<String>(
+                          tooltip: zh ? '词块操作' : 'Snippet actions',
+                          padding: EdgeInsets.zero,
+                          iconSize: 17,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          icon: Icon(
+                            Icons.more_vert_rounded,
+                            size: 16,
+                            color: palette.mutedText,
+                          ),
+                          onSelected: (v) {
+                            if (v == 'pin') widget.onTogglePin();
+                            if (v == 'edit') widget.onEdit();
+                            if (v == 'branch') widget.onAddBranch();
+                            if (v == 'dup') widget.onDuplicate();
+                            if (v == 'delete') widget.onDelete();
+                          },
+                          itemBuilder: (_) => [
+                            PopupMenuItem(
+                              value: 'edit',
+                              child: Text(zh ? '编辑词块' : 'Edit'),
+                            ),
+                            PopupMenuItem(
+                              value: 'pin',
+                              child: Text(
+                                root.pinned
+                                    ? (zh ? '取消星标' : 'Unstar')
+                                    : (zh ? '星标置顶' : 'Star'),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'branch',
+                              child: Text(zh ? '添加分支' : 'Add Branch'),
+                            ),
+                            PopupMenuItem(
+                              value: 'dup',
+                              child: Text(zh ? '复制一份' : 'Duplicate'),
+                            ),
+                            const PopupMenuDivider(),
+                            PopupMenuItem(
+                              value: 'delete',
+                              child: Text(
+                                zh ? '删除词块' : 'Delete',
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                   if (!widget.compact) ...[
@@ -1847,14 +2068,20 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                     ),
                   ),
                   const Spacer(),
-                  if (_hovered)
+                  if (_hovered || widget.showInlineMenu)
                     GestureDetector(
                       onTap: widget.onAddBranch,
-                      child: Text(
-                        zh ? '+ 分支' : '+ Branch',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: palette.mutedText,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          zh ? '+ 分支' : '+ Branch',
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: palette.mutedText,
+                          ),
                         ),
                       ),
                     ),
@@ -1963,6 +2190,10 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
       ),
     );
 
+    if (!widget.enableDrag) {
+      return card;
+    }
+
     return Draggable<DraggedSnippetBundle>(
       data: widget.bundle,
       feedback: Material(
@@ -2026,8 +2257,13 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
 // ---------------------------------------------------------------------------
 
 class _InlineAiView extends StatefulWidget {
-  const _InlineAiView({super.key, required this.controller});
+  const _InlineAiView({
+    super.key,
+    required this.controller,
+    this.onNavigateToStudio,
+  });
   final AppController controller;
+  final VoidCallback? onNavigateToStudio;
 
   @override
   State<_InlineAiView> createState() => _InlineAiViewState();
@@ -2125,8 +2361,7 @@ class _InlineAiViewState extends State<_InlineAiView> {
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton(
-                    onPressed: () =>
-                        c.selectDestination(AppDestination.settings),
+                    onPressed: () => c.openSettingsTab(2),
                     child: Text(zh ? '前往设置配置 AI' : 'Configure AI'),
                   ),
                 ],
@@ -2302,16 +2537,34 @@ class _InlineAiViewState extends State<_InlineAiView> {
                     children: [
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () =>
-                              c.applyAiResultToStudio(_latest!, replace: false),
+                          onPressed: () {
+                            c.applyAiResultToStudio(_latest!, replace: false);
+                            showStudioFeedback(
+                              context,
+                              zh ? '已追加 AI 提示词到创作台' : 'Appended AI prompt',
+                              actionLabel: widget.onNavigateToStudio != null
+                                  ? (zh ? '去创作台' : 'Open Studio')
+                                  : null,
+                              onAction: widget.onNavigateToStudio,
+                            );
+                          },
                           child: Text(zh ? '追加填入' : 'Append'),
                         ),
                       ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: FilledButton(
-                          onPressed: () =>
-                              c.applyAiResultToStudio(_latest!, replace: true),
+                          onPressed: () {
+                            c.applyAiResultToStudio(_latest!, replace: true);
+                            showStudioFeedback(
+                              context,
+                              zh ? '已覆盖填入 AI 提示词' : 'Replaced with AI prompt',
+                              actionLabel: widget.onNavigateToStudio != null
+                                  ? (zh ? '去创作台' : 'Open Studio')
+                                  : null,
+                              onAction: widget.onNavigateToStudio,
+                            );
+                          },
                           child: Text(zh ? '覆盖填入' : 'Replace'),
                         ),
                       ),
@@ -2332,8 +2585,13 @@ class _InlineAiViewState extends State<_InlineAiView> {
 // ---------------------------------------------------------------------------
 
 class _InlinePresetsView extends StatefulWidget {
-  const _InlinePresetsView({super.key, required this.controller});
+  const _InlinePresetsView({
+    super.key,
+    required this.controller,
+    this.onNavigateToStudio,
+  });
   final AppController controller;
+  final VoidCallback? onNavigateToStudio;
 
   @override
   State<_InlinePresetsView> createState() => _InlinePresetsViewState();
@@ -2350,12 +2608,12 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
 
   Future<void> _importPngPreset() async {
     final zh = widget.controller.strings.zh;
-    const typeGroup = XTypeGroup(label: 'PNG', extensions: ['png']);
-    final file = await openFile(acceptedTypeGroups: [typeGroup]);
-    if (file == null) return;
     try {
-      final bytes = await File(file.path).readAsBytes();
-      final meta = PngMetadataParser.parse(bytes);
+      final file = await FileTransferService.pickBinaryFile(
+        acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
+      );
+      if (file == null) return;
+      final meta = PngMetadataParser.parse(file.bytes);
       final split = PromptTools.splitPromptParts(meta.prompt);
       final name = file.name.replaceAll(
         RegExp(r'\.png$', caseSensitive: false),
@@ -2381,13 +2639,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
         ),
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(zh ? '已从 PNG 创建预设' : 'Preset created from PNG')),
+      showStudioFeedback(
+        context,
+        zh ? '已从 PNG 创建预设' : 'Preset created from PNG',
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.toString())));
+      showStudioFeedback(context, e.toString());
     }
   }
 
@@ -2425,7 +2683,15 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
       ),
     );
     if (ok == true) {
-      widget.controller.createPresetFromStudio(name: nameCtrl.text);
+      final created = widget.controller.createPresetFromStudio(
+        name: nameCtrl.text,
+      );
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          zh ? '已保存预设「${created.name}」' : 'Saved preset "${created.name}"',
+        );
+      }
     }
     nameCtrl.dispose();
   }
@@ -2508,13 +2774,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                       zh: zh,
                       onApplyFull: () {
                         c.applyPresetToStudio(p);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            duration: const Duration(milliseconds: 1600),
-                            content: Text(
-                              zh ? '已应用预设「${p.name}」' : 'Applied ${p.name}',
-                            ),
-                          ),
+                        showStudioFeedback(
+                          context,
+                          zh ? '已应用预设「${p.name}」' : 'Applied ${p.name}',
+                          actionLabel: widget.onNavigateToStudio != null
+                              ? (zh ? '去创作台' : 'Open Studio')
+                              : null,
+                          onAction: widget.onNavigateToStudio,
                         );
                       },
                       onApplyStyle: () {
@@ -2525,15 +2791,15 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                           applyParams: false,
                           applyRoles: false,
                         );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            duration: const Duration(milliseconds: 1600),
-                            content: Text(
-                              zh
-                                  ? '已仅套用「${p.name}」提示词与负面词'
-                                  : 'Applied prompts from ${p.name}',
-                            ),
-                          ),
+                        showStudioFeedback(
+                          context,
+                          zh
+                              ? '已仅套用「${p.name}」提示词与负面词'
+                              : 'Applied prompts from ${p.name}',
+                          actionLabel: widget.onNavigateToStudio != null
+                              ? (zh ? '去创作台' : 'Open Studio')
+                              : null,
+                          onAction: widget.onNavigateToStudio,
                         );
                       },
                       onApplyParams: () {
@@ -2544,15 +2810,15 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                           applyParams: true,
                           applyRoles: false,
                         );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            duration: const Duration(milliseconds: 1600),
-                            content: Text(
-                              zh
-                                  ? '已仅套用「${p.name}」尺寸与采样参数'
-                                  : 'Applied parameters from ${p.name}',
-                            ),
-                          ),
+                        showStudioFeedback(
+                          context,
+                          zh
+                              ? '已仅套用「${p.name}」尺寸与采样参数'
+                              : 'Applied parameters from ${p.name}',
+                          actionLabel: widget.onNavigateToStudio != null
+                              ? (zh ? '去创作台' : 'Open Studio')
+                              : null,
+                          onAction: widget.onNavigateToStudio,
                         );
                       },
                       onTogglePin: () => c.togglePresetPin(p.id),

@@ -77,88 +77,96 @@ class _UsageTrendChartState extends State<UsageTrendChart> {
         return MouseRegion(
           onHover: (e) => updateHover(e.localPosition),
           onExit: (_) => setState(() => _hoveredIndex = null),
-          child: SizedBox(
-            height: h,
-            width: w,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                CustomPaint(
-                  size: Size(w, h),
-                  painter: _TrendChartPainter(
-                    series: series,
-                    values: values,
-                    maxVal: maxVal,
-                    accent: accent,
-                    hairline: palette.hairline,
-                    mutedText: palette.mutedText,
-                    panelBg: palette.panelBg,
-                    hoveredIndex: _hoveredIndex,
-                    leftPad: leftPad,
-                    rightPad: rightPad,
-                    topPad: topPad,
-                    bottomPad: bottomPad,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (d) => updateHover(d.localPosition),
+            onHorizontalDragUpdate: (d) => updateHover(d.localPosition),
+            child: SizedBox(
+              height: h,
+              width: w,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  CustomPaint(
+                    size: Size(w, h),
+                    painter: _TrendChartPainter(
+                      series: series,
+                      values: values,
+                      maxVal: maxVal,
+                      accent: accent,
+                      hairline: palette.hairline,
+                      mutedText: palette.mutedText,
+                      panelBg: palette.panelBg,
+                      hoveredIndex: _hoveredIndex,
+                      leftPad: leftPad,
+                      rightPad: rightPad,
+                      topPad: topPad,
+                      bottomPad: bottomPad,
+                    ),
                   ),
-                ),
-                if (hoveredPt != null)
-                  Positioned(
-                    top: 2,
-                    left: (hoveredX - 78).clamp(leftPad, max(leftPad, w - 166)),
-                    child: IgnorePointer(
-                      child: Container(
-                        width: 158,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.elevatedBg.withValues(alpha: 0.96),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.45),
+                  if (hoveredPt != null)
+                    Positioned(
+                      top: 2,
+                      left: (hoveredX - 78).clamp(
+                        leftPad,
+                        max(leftPad, w - 166),
+                      ),
+                      child: IgnorePointer(
+                        child: Container(
+                          width: 158,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 6,
                           ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.22),
-                              blurRadius: 10,
-                              offset: const Offset(0, 3),
+                          decoration: BoxDecoration(
+                            color: palette.elevatedBg.withValues(alpha: 0.96),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.45),
                             ),
-                          ],
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              hoveredPt.dateKey,
-                              style: StudioFonts.monoStyle(
-                                size: 10,
-                                weight: FontWeight.w600,
-                                color: accent,
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.22),
+                                blurRadius: 10,
+                                offset: const Offset(0, 3),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              widget.zh
-                                  ? '出图：${hoveredPt.images} 张（${hoveredPt.batches} 批）'
-                                  : 'Images: ${hoveredPt.images} (${hoveredPt.batches} batches)',
-                              style: const TextStyle(fontSize: 10.5),
-                            ),
-                            Text(
-                              widget.zh
-                                  ? '消耗：${hoveredPt.cost} Anlas'
-                                  : 'Anlas: ${hoveredPt.cost}',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: palette.mutedText,
+                            ],
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                hoveredPt.dateKey,
+                                style: StudioFonts.monoStyle(
+                                  size: 10,
+                                  weight: FontWeight.w600,
+                                  color: accent,
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 2),
+                              Text(
+                                widget.zh
+                                    ? '出图：${hoveredPt.images} 张（${hoveredPt.batches} 批）'
+                                    : 'Images: ${hoveredPt.images} (${hoveredPt.batches} batches)',
+                                style: const TextStyle(fontSize: 10.5),
+                              ),
+                              Text(
+                                widget.zh
+                                    ? '消耗：${hoveredPt.cost} Anlas'
+                                    : 'Anlas: ${hoveredPt.cost}',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         );

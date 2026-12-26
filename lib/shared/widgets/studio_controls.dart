@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 
@@ -37,13 +39,52 @@ Future<bool> confirmCategoryRemoval(
       false;
 }
 
+void showStudioFeedback(
+  BuildContext context,
+  String message, {
+  String? actionLabel,
+  VoidCallback? onAction,
+  Duration duration = const Duration(milliseconds: 2200),
+  bool haptic = true,
+}) {
+  if (haptic && DesktopPlatform.isMobile) {
+    unawaited(HapticFeedback.selectionClick());
+  }
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(message),
+      persist: false,
+      duration: duration,
+      action: (actionLabel != null && onAction != null)
+          ? SnackBarAction(
+              label: actionLabel,
+              textColor: Theme.of(context)
+                  .snackBarTheme
+                  .contentTextStyle
+                  ?.color,
+              onPressed: onAction,
+            )
+          : null,
+    ),
+  );
+}
+
 void showDeleteUndo(
   BuildContext context, {
   required String name,
   required bool zh,
   required VoidCallback onUndo,
 }) {
-  ScaffoldMessenger.of(context).showSnackBar(
+  if (DesktopPlatform.isMobile) {
+    unawaited(HapticFeedback.mediumImpact());
+  }
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return;
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
     SnackBar(
       content: Text(zh ? '已删除「$name」' : 'Deleted'),
       // SnackBars with an action otherwise stay open indefinitely.
@@ -562,25 +603,27 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
                   ),
                 ),
               ),
-              const SizedBox(width: 5),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4.5,
-                  vertical: 2,
-                ),
-                decoration: BoxDecoration(
-                  color: cs.onPrimary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(5),
-                ),
-                child: Text(
-                  '$mod↵',
-                  style: TextStyle(
-                    color: cs.onPrimary.withValues(alpha: 0.9),
-                    fontSize: 9.5,
-                    fontWeight: FontWeight.w700,
+              if (!DesktopPlatform.isMobile) ...[
+                const SizedBox(width: 5),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4.5,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.onPrimary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    '$mod↵',
+                    style: TextStyle(
+                      color: cs.onPrimary.withValues(alpha: 0.9),
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -702,6 +745,233 @@ class _WinBtnState extends State<_WinBtn> {
           child: Icon(widget.icon, size: widget.size, color: fg),
         ),
       ),
+    );
+  }
+}
+
+/// Mobile-friendly sheet shown after exporting text/JSON into app-managed
+/// storage, offering instant Copy to Clipboard and native OS Share.
+Future<void> showSavedExportSheet(
+  BuildContext context, {
+  required String title,
+  required String savedPath,
+  required String content,
+  required String shareSubject,
+  required bool zh,
+  String? extraNote,
+}) async {
+  final palette = StudioPalette.of(context);
+  await showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: palette.panelBg,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+    ),
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.check_circle_rounded,
+                  size: 20,
+                  color: Theme.of(ctx).colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: Theme.of(ctx).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 18),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: palette.elevatedBg,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: palette.hairline),
+              ),
+              child: SelectableText(
+                savedPath,
+                style: StudioFonts.monoStyle(
+                  size: 11,
+                  color: palette.mutedText,
+                ),
+              ),
+            ),
+            if (extraNote != null && extraNote.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                extraNote,
+                style: Theme.of(ctx).textTheme.bodySmall
+                    ?.copyWith(color: palette.mutedText),
+              ),
+            ],
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: content));
+                    if (!ctx.mounted) return;
+                    Navigator.pop(ctx);
+                    showStudioFeedback(
+                      context,
+                      zh ? '已复制导出内容到剪贴板' : 'Copied exported text to clipboard',
+                    );
+                  },
+                  icon: const Icon(Icons.copy_rounded, size: 16),
+                  label: Text(zh ? '复制全文' : 'Copy Text'),
+                ),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final shared = await PlatformOpener.shareText(
+                      content,
+                      subject: shareSubject,
+                    );
+                    if (!shared) {
+                      await Clipboard.setData(ClipboardData(text: content));
+                    }
+                    if (!ctx.mounted) return;
+                    Navigator.pop(ctx);
+                    if (!shared) {
+                      showStudioFeedback(
+                        context,
+                        zh
+                            ? '当前环境不支持系统分享，已为你复制到剪贴板'
+                            : 'Share unavailable; copied to clipboard instead',
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.ios_share_rounded, size: 16),
+                  label: Text(zh ? '系统分享 / 发送' : 'Share'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// Dialog letting mobile & desktop users paste JSON or Markdown text directly
+/// from the clipboard without relying on system file pickers.
+Future<String?> showPasteImportDialog(
+  BuildContext context, {
+  required String title,
+  required String hintText,
+  required String confirmLabel,
+  required bool zh,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => _PasteImportDialog(
+      title: title,
+      hintText: hintText,
+      confirmLabel: confirmLabel,
+      zh: zh,
+    ),
+  );
+}
+
+class _PasteImportDialog extends StatefulWidget {
+  const _PasteImportDialog({
+    required this.title,
+    required this.hintText,
+    required this.confirmLabel,
+    required this.zh,
+  });
+
+  final String title;
+  final String hintText;
+  final String confirmLabel;
+  final bool zh;
+
+  @override
+  State<_PasteImportDialog> createState() => _PasteImportDialogState();
+}
+
+class _PasteImportDialogState extends State<_PasteImportDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 480,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  onPressed: () async {
+                    final data = await Clipboard.getData(Clipboard.kTextPlain);
+                    final pasted = data?.text ?? '';
+                    if (pasted.isNotEmpty && mounted) {
+                      _ctrl.text = pasted;
+                    }
+                  },
+                  icon: const Icon(Icons.content_paste_rounded, size: 15),
+                  label: Text(widget.zh ? '一键粘贴剪贴板' : 'Paste from Clipboard'),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _ctrl,
+                minLines: 6,
+                maxLines: 12,
+                style: StudioFonts.monoStyle(
+                  size: 11.5,
+                  color: Theme.of(context).colorScheme.onSurface,
+                ),
+                decoration: InputDecoration(hintText: widget.hintText),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(widget.zh ? '取消' : 'Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final raw = _ctrl.text.trim();
+            if (raw.isEmpty) return;
+            Navigator.pop(context, raw);
+          },
+          child: Text(widget.confirmLabel),
+        ),
+      ],
     );
   }
 }

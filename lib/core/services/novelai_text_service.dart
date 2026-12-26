@@ -541,6 +541,244 @@ class NovelAiTextService {
     return buf.toString();
   }
 
+  /// Rewrites, polishes, or expands a selected story excerpt using the user's
+  /// active Custom AI provider while keeping full story memory & style tone.
+  Future<String> rewriteExcerptWithCustomAi({
+    required AiProfile profile,
+    required StoryDocument doc,
+    required String excerpt,
+    required String instruction,
+    required StoryGenerationConfig config,
+  }) async {
+    final model = profile.model.trim();
+    if (model.isEmpty) {
+      throw const NovelAiTextException('当前自定义 AI 接口未配置模型名，请在「设置 → AI 接口」中完善。');
+    }
+    final cleanExcerpt = excerpt.trim();
+    if (cleanExcerpt.isEmpty) {
+      throw const NovelAiTextException('请先选中或提供需要润色/改写的段落。');
+    }
+
+    final systemPrompt =
+        'You are an expert literary editor inside a NovelAI writing studio. '
+        'Rewrite ONLY the provided excerpt according to the user instruction, preserving the story language, point of view, character voices, and continuity. '
+        'Output ONLY the rewritten prose. Do NOT output explanations, analysis, titles, quotes around the whole answer, or meta commentary.';
+    final userPrompt = StringBuffer();
+    if (doc.memory.trim().isNotEmpty) {
+      userPrompt
+        ..writeln('【故事背景与核心记忆】')
+        ..writeln(doc.memory.trim())
+        ..writeln();
+    }
+    if (doc.authorsNote.trim().isNotEmpty) {
+      userPrompt
+        ..writeln('【文风要求】')
+        ..writeln(doc.authorsNote.trim())
+        ..writeln();
+    }
+    userPrompt
+      ..writeln('【改写要求】')
+      ..writeln(
+        instruction.trim().isEmpty ? '润色文笔，提升画面感与流畅度' : instruction.trim(),
+      )
+      ..writeln()
+      ..writeln('【原文段落】')
+      ..writeln(cleanExcerpt);
+
+    final raw = await _runCustomAiOneShot(
+      profile: profile,
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt.toString(),
+      temperature: config.temperature.clamp(0.2, 1.3),
+      maxTokens: (config.maxLength * 8).clamp(1536, 4096),
+    );
+    final sanitizer = StoryStreamSanitizer();
+    return (sanitizer.addChunk(raw) + sanitizer.finish()).trim();
+  }
+
+  /// Extracts candidate Lorebook entries (characters, locations, key items)
+  /// from the current story prose using Custom AI.
+  Future<List<LorebookEntry>> extractLorebookWithCustomAi({
+    required AiProfile profile,
+    required StoryDocument doc,
+  }) async {
+    final model = profile.model.trim();
+    if (model.isEmpty) {
+      throw const NovelAiTextException('当前自定义 AI 接口未配置模型名，请在「设置 → AI 接口」中完善。');
+    }
+    final sample = doc.content.trim();
+    if (sample.isEmpty) {
+      throw const NovelAiTextException('当前故事正文为空，无法提取设定词条。');
+    }
+    final existingNames = doc.lorebook
+        .map((e) => e.name.trim())
+        .where((e) => e.isNotEmpty)
+        .join(', ');
+    final truncated = sample.length > 6000
+        ? sample.substring(sample.length - 6000)
+        : sample;
+
+    const systemPrompt =
+        'You extract NovelAI Lorebook entries from fiction prose. '
+        'Return ONLY a valid JSON array of up to 5 objects: '
+        '[{"name":"entry title","keys":["trigger1","trigger2"],"content":"concise 1-2 sentence lore description in the same language as the story"}]. '
+        'Skip entries that already exist. Do not include markdown fences or extra commentary.';
+    final userPrompt = StringBuffer()
+      ..writeln('故事标题：${doc.title}')
+      ..writeln(existingNames.isEmpty ? '' : '已有词条（请避免重复）：$existingNames')
+      ..writeln('正文节选：')
+      ..writeln(truncated);
+
+    final raw = await _runCustomAiOneShot(
+      profile: profile,
+      systemPrompt: systemPrompt,
+      userPrompt: userPrompt.toString(),
+      temperature: 0.35,
+      maxTokens: 2048,
+    );
+    final sanitizer = StoryStreamSanitizer();
+    final cleaned = (sanitizer.addChunk(raw) + sanitizer.finish()).trim();
+    final start = cleaned.indexOf('[');
+    final end = cleaned.lastIndexOf(']');
+    if (start < 0 || end <= start) {
+      throw const NovelAiTextException('未能解析出有效的设定集 JSON，请重试或更换模型。');
+    }
+    final decoded = jsonDecode(cleaned.substring(start, end + 1));
+    if (decoded is! List) return const [];
+    final entries = <LorebookEntry>[];
+    for (final item in decoded.whereType<Map>()) {
+      final name = (item['name'] ?? '').toString().trim();
+      final content = (item['content'] ?? '').toString().trim();
+      final keys = (item['keys'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (name.isEmpty || content.isEmpty) continue;
+      entries.add(
+        LorebookEntry(
+          id: '',
+          name: name,
+          keys: keys.isEmpty ? [name] : keys,
+          content: content,
+        ),
+      );
+    }
+    return entries;
+  }
+
+  Future<String> _runCustomAiOneShot({
+    required AiProfile profile,
+    required String systemPrompt,
+    required String userPrompt,
+    required double temperature,
+    required int maxTokens,
+  }) async {
+    final key = profile.apiKey.trim();
+    final model = profile.model.trim();
+    final base = profile.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    switch (profile.protocol) {
+      case AiProtocol.openai:
+        final uri = Uri.parse(
+          base.endsWith('/chat/completions') ? base : '$base/chat/completions',
+        );
+        final resp = await _client
+            .post(
+              uri,
+              headers: {
+                'Content-Type': 'application/json',
+                if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+              },
+              body: jsonEncode({
+                'model': model,
+                'temperature': temperature,
+                'max_tokens': maxTokens,
+                'messages': [
+                  {'role': 'system', 'content': systemPrompt},
+                  {'role': 'user', 'content': userPrompt},
+                ],
+              }),
+            )
+            .timeout(const Duration(seconds: 60));
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw NovelAiTextException(
+            '自定义 AI 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            statusCode: resp.statusCode,
+          );
+        }
+        return extractJsonText(resp.body);
+
+      case AiProtocol.gemini:
+        final root = base.isEmpty
+            ? 'https://generativelanguage.googleapis.com/v1beta'
+            : base;
+        final uri = Uri.parse('$root/models/$model:generateContent?key=$key');
+        final resp = await _client
+            .post(
+              uri,
+              headers: const {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'system_instruction': {
+                  'parts': [
+                    {'text': systemPrompt},
+                  ],
+                },
+                'contents': [
+                  {
+                    'role': 'user',
+                    'parts': [
+                      {'text': userPrompt},
+                    ],
+                  },
+                ],
+                'generationConfig': {
+                  'temperature': temperature,
+                  'maxOutputTokens': maxTokens,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 60));
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw NovelAiTextException(
+            'Gemini 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            statusCode: resp.statusCode,
+          );
+        }
+        return extractGeminiChunk(resp.body);
+
+      case AiProtocol.claude:
+        final root = base.isEmpty ? 'https://api.anthropic.com/v1' : base;
+        final uri = Uri.parse(
+          root.endsWith('/messages') ? root : '$root/messages',
+        );
+        final resp = await _client
+            .post(
+              uri,
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': key,
+                'anthropic-version': '2023-06-01',
+              },
+              body: jsonEncode({
+                'model': model,
+                'max_tokens': maxTokens,
+                'temperature': temperature.clamp(0.0, 1.0),
+                'system': systemPrompt,
+                'messages': [
+                  {'role': 'user', 'content': userPrompt},
+                ],
+              }),
+            )
+            .timeout(const Duration(seconds: 60));
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          throw NovelAiTextException(
+            'Claude 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            statusCode: resp.statusCode,
+          );
+        }
+        return extractClaudeChunk(resp.body);
+    }
+  }
+
   static String extractGeminiChunk(String rawJson) {
     try {
       final decoded = jsonDecode(rawJson);

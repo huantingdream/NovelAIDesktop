@@ -90,4 +90,24 @@ abstract final class PlatformOpener {
       return res.exitCode == 0;
     }
   }
+
+  /// Opens the native OS share sheet for plain text on Android & iOS.
+  /// Returns `false` on desktop or if unavailable so callers can fall back to
+  /// clipboard copy cleanly.
+  static Future<bool> shareText(String text, {String? subject}) async {
+    if (!Platform.isAndroid && !Platform.isIOS) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('shareText', {
+        'text': text,
+        if (subject != null && subject.isNotEmpty) 'subject': subject,
+      });
+      return ok == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

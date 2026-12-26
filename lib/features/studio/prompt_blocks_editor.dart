@@ -3,8 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/models/prompt_models.dart';
+import '../../core/platform/desktop_platform.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/studio_controls.dart';
 
 /// Base Positive Prompt Blocks Editor wired directly to [AppController].
 class PromptBlocksEditor extends StatelessWidget {
@@ -298,48 +300,32 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                         5,
                         1,
                       ),
-                      child: Row(
-                        children: [
-                          ReorderableDragStartListener(
-                            index: widget.index,
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.grab,
-                              child: Padding(
-                                padding: const EdgeInsets.all(3),
-                                child: Icon(
-                                  Icons.drag_indicator_rounded,
-                                  size: 14,
-                                  color: palette.mutedText,
+                      child: LayoutBuilder(
+                        builder: (ctx, headerBox) {
+                          final narrowCard = headerBox.maxWidth < 330;
+                          final titleField = TextField(
+                            controller: _titleCtrl,
+                            decoration: const InputDecoration(
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(
+                                  fontSize: widget.compact ? 11 : 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: widget.accent,
                                 ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Expanded(
-                            child: TextField(
-                              controller: _titleCtrl,
-                              decoration: const InputDecoration(
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                filled: false,
-                                isDense: true,
-                                contentPadding: EdgeInsets.zero,
-                              ),
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(
-                                    fontSize: widget.compact ? 11 : 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: widget.accent,
-                                  ),
-                              onChanged: (v) {
-                                _manualTitle = true;
-                                widget.onChanged(b.copyWith(title: v));
-                              },
-                            ),
-                          ),
-                          // Compact weight stepper with comfortable hit areas & click-to-reset
-                          Container(
+                            onChanged: (v) {
+                              _manualTitle = true;
+                              widget.onChanged(b.copyWith(title: v));
+                            },
+                          );
+
+                          final weightStepper = Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 3,
                               vertical: 1.5,
@@ -440,22 +426,45 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 ),
                               ],
                             ),
-                          ),
-                          const SizedBox(width: 3),
-                          Opacity(
-                            opacity: _hovered || b.muted ? 1.0 : 0.45,
+                          );
+
+                          final actionButtons = Opacity(
+                            opacity:
+                                _hovered ||
+                                    b.muted ||
+                                    DesktopPlatform.isMobile ||
+                                    MediaQuery.sizeOf(context).width < 920
+                                ? 1.0
+                                : 0.55,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  iconSize: 14,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  iconSize: 15,
                                   tooltip: b.muted
                                       ? (zh ? '启用' : 'Unmute')
                                       : (zh ? '静音' : 'Mute'),
-                                  onPressed: () => widget.onChanged(
-                                    b.copyWith(muted: !b.muted),
-                                  ),
+                                  onPressed: () {
+                                    widget.onChanged(
+                                      b.copyWith(muted: !b.muted),
+                                    );
+                                    showStudioFeedback(
+                                      context,
+                                      b.muted
+                                          ? (zh
+                                                ? '已启用积木块「${b.title}」'
+                                                : 'Unmuted')
+                                          : (zh
+                                                ? '已静音积木块「${b.title}」'
+                                                : 'Muted'),
+                                    );
+                                  },
                                   icon: Icon(
                                     b.muted
                                         ? Icons.visibility_off_outlined
@@ -464,7 +473,12 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                 ),
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  iconSize: 13.5,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  iconSize: 14,
                                   tooltip: zh ? '复制' : 'Copy',
                                   onPressed: () {
                                     Clipboard.setData(
@@ -475,20 +489,96 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                         ),
                                       ),
                                     );
+                                    showStudioFeedback(
+                                      context,
+                                      zh
+                                          ? '已复制积木块「${b.title}」'
+                                          : 'Copied block',
+                                    );
                                   },
                                   icon: const Icon(Icons.content_copy_rounded),
                                 ),
                                 IconButton(
                                   visualDensity: VisualDensity.compact,
-                                  iconSize: 14,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 28,
+                                    minHeight: 28,
+                                  ),
+                                  iconSize: 15,
                                   tooltip: zh ? '删除' : 'Delete',
-                                  onPressed: widget.onDelete,
+                                  onPressed: () {
+                                    widget.onDelete();
+                                    showStudioFeedback(
+                                      context,
+                                      zh
+                                          ? '已移除积木块「${b.title}」'
+                                          : 'Removed block',
+                                    );
+                                  },
                                   icon: const Icon(Icons.close_rounded),
                                 ),
                               ],
                             ),
-                          ),
-                        ],
+                          );
+
+                          if (narrowCard) {
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    ReorderableDragStartListener(
+                                      index: widget.index,
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(3),
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 14,
+                                          color: palette.mutedText,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    Expanded(child: titleField),
+                                    actionButtons,
+                                  ],
+                                ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 2),
+                                    child: weightStepper,
+                                  ),
+                                ),
+                              ],
+                            );
+                          }
+
+                          return Row(
+                            children: [
+                              ReorderableDragStartListener(
+                                index: widget.index,
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.grab,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(3),
+                                    child: Icon(
+                                      Icons.drag_indicator_rounded,
+                                      size: 14,
+                                      color: palette.mutedText,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Expanded(child: titleField),
+                              weightStepper,
+                              const SizedBox(width: 3),
+                              actionButtons,
+                            ],
+                          );
+                        },
                       ),
                     ),
                     Padding(

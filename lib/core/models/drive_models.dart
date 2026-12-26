@@ -179,6 +179,8 @@ class DriveSyncResult {
     required this.pulledPresets,
     required this.pulledSnippets,
     required this.pulledEvents,
+    this.pulledStories = 0,
+    this.pulledGalleryCollections = 0,
     required this.uploadedSnapshot,
     required this.remoteFileCount,
   });
@@ -186,6 +188,8 @@ class DriveSyncResult {
   final int pulledPresets;
   final int pulledSnippets;
   final int pulledEvents;
+  final int pulledStories;
+  final int pulledGalleryCollections;
   final bool uploadedSnapshot;
   final int remoteFileCount;
 }

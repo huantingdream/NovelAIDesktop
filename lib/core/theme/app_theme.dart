@@ -576,7 +576,7 @@ abstract final class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        width: 400,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         backgroundColor: isDark
             ? const Color(0xFF1E2233)
             : const Color(0xFF1A1E2B),

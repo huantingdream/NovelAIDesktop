@@ -33,6 +33,38 @@ import UIKit
         }
       case "getSystemProxy":
         result(Self.readSystemProxySettings())
+      case "shareText":
+        guard let args = call.arguments as? [String: Any],
+              let text = args["text"] as? String,
+              !text.isEmpty else {
+          result(false)
+          return
+        }
+        let subject = args["subject"] as? String
+        DispatchQueue.main.async {
+          guard let presenter = Self.topViewController() else {
+            result(false)
+            return
+          }
+          let itemSource = ShareTextItemSource(text: text, subject: subject)
+          let controller = UIActivityViewController(
+            activityItems: [itemSource],
+            applicationActivities: nil
+          )
+          if let popover = controller.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+              x: presenter.view.bounds.midX,
+              y: presenter.view.bounds.midY,
+              width: 1,
+              height: 1
+            )
+            popover.permittedArrowDirections = []
+          }
+          presenter.present(controller, animated: true) {
+            result(true)
+          }
+        }
       case "openPath", "revealFile":
         result(false)
       default:
@@ -74,5 +106,48 @@ import UIKit
     }
 
     return payload
+  }
+
+  private static func topViewController() -> UIViewController? {
+    let scene = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .first { $0.activationState == .foregroundActive }
+      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    guard var top = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+            ?? scene?.windows.first?.rootViewController else {
+      return nil
+    }
+    while let presented = top.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+}
+
+private final class ShareTextItemSource: NSObject, UIActivityItemSource {
+  private let text: String
+  private let subject: String?
+
+  init(text: String, subject: String?) {
+    self.text = text
+    self.subject = subject
+  }
+
+  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
+    return text
+  }
+
+  func activityViewController(
+    _ activityViewController: UIActivityViewController,
+    itemForActivityType activityType: UIActivity.ActivityType?
+  ) -> Any? {
+    return text
+  }
+
+  func activityViewController(
+    _ activityViewController: UIActivityViewController,
+    subjectForActivityType activityType: UIActivity.ActivityType?
+  ) -> String {
+    return subject ?? ""
   }
 }

@@ -3,9 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
+import '../../core/platform/desktop_platform.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
+import '../../shared/widgets/studio_controls.dart';
 import 'prompt_blocks_editor.dart';
 
 class CharacterPromptsPanel extends StatefulWidget {
@@ -85,7 +87,16 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
               onChangedRaw: (updated) =>
                   c.updateCharacter(i, updated, syncBlocksFromRaw: true),
               onChangedNegative: (updated) => c.updateCharacter(i, updated),
-              onDelete: () => c.removeCharacter(i),
+              onDelete: () {
+                final name = roles[i].name.isEmpty
+                    ? '#${i + 1}'
+                    : roles[i].name;
+                c.removeCharacter(i);
+                showStudioFeedback(
+                  context,
+                  zh ? '已移除角色 $name' : 'Removed $name',
+                );
+              },
               onDropSnippets: (bundle) {
                 final mapped = bundle.items.map((s) {
                   final target =
@@ -226,7 +237,17 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: roles.length >= 6 ? null : c.addCharacter,
+                  onPressed: roles.length >= 6
+                      ? null
+                      : () {
+                          c.addCharacter();
+                          showStudioFeedback(
+                            context,
+                            zh
+                                ? '已添加角色 #${c.config.characters.length}'
+                                : 'Added Role #${c.config.characters.length}',
+                          );
+                        },
                   icon: const Icon(Icons.person_add_alt_1_rounded, size: 14),
                   label: Text(zh ? '添加角色' : 'Add Role'),
                 ),
@@ -244,9 +265,14 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
               border: Border.all(color: palette.hairline),
             ),
             child: Text(
-              zh
-                  ? '暂无独立角色。直接点击或拖入左侧「人物」词块会自动创建角色积木块，也可点右上角「添加角色」配合 2D 画布自由拖拽站位。'
-                  : 'No characters yet. Click/drag character snippets from the left library to create character prompt blocks automatically, or click Add Role.',
+              (DesktopPlatform.isMobile ||
+                      MediaQuery.sizeOf(context).width < 760)
+                  ? (zh
+                        ? '暂无独立角色。切换到「词库 · 预设」轻点「人物」词块会自动创建角色积木块，也可点上方「添加角色」并开启 2D 站位触控定位。'
+                        : 'No characters yet. Tap character snippets in Library to create roles automatically, or tap Add Role above.')
+                  : (zh
+                        ? '暂无独立角色。直接点击或拖入左侧「人物」词块会自动创建角色积木块，也可点右上角「添加角色」配合 2D 画布自由拖拽站位。'
+                        : 'No characters yet. Click/drag character snippets from the left library to create character prompt blocks automatically, or click Add Role.'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
           )
@@ -378,149 +404,239 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 22,
-                      height: 22,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Text(
-                        '${widget.index + 1}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        widget.role.name.isEmpty
-                            ? (zh
-                                  ? '角色 #${widget.index + 1}'
-                                  : 'Character #${widget.index + 1}')
-                            : widget.role.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 13,
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      constraints: const BoxConstraints(
-                        minWidth: 22,
-                        minHeight: 22,
-                      ),
-                      tooltip: zh ? '重命名角色' : 'Rename role',
-                      onPressed: widget.onRename,
-                      icon: Icon(Icons.edit_outlined, color: palette.mutedText),
-                    ),
-                    if (widget.useCoords) ...[
-                      const SizedBox(width: 4),
-                      Text(
-                        '(${widget.role.x.round()}%, ${widget.role.y.round()}%)',
-                        style: StudioFonts.monoStyle(
-                          size: 10.5,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 6),
-                    if (hoveringDrop)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          zh ? '松手放入此角色' : 'Drop here',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: accent,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      )
-                    else if (widget.selected)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: accent.withValues(alpha: 0.55),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.check_circle_rounded,
-                              size: 11,
-                              color: accent,
+                LayoutBuilder(
+                  builder: (ctx, headerBox) {
+                    final targetBadge = hoveringDrop
+                        ? Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
                             ),
-                            const SizedBox(width: 3),
-                            Text(
-                              zh ? '当前写入目标' : 'Active Target',
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.2),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              zh ? '松手放入此角色' : 'Drop here',
                               style: TextStyle(
                                 fontSize: 10.5,
                                 color: accent,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
-                          ],
-                        ),
-                      )
-                    else
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: widget.onSelect,
-                          child: Container(
+                          )
+                        : widget.selected
+                        ? Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 7,
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: palette.inputBg,
+                              color: accent.withValues(alpha: 0.18),
                               borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: palette.hairline),
-                            ),
-                            child: Text(
-                              zh ? '设为写入目标' : 'Set Target',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                color: palette.mutedText,
-                                fontWeight: FontWeight.w500,
+                              border: Border.all(
+                                color: accent.withValues(alpha: 0.55),
                               ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 11,
+                                  color: accent,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  zh ? '当前写入目标' : 'Active Target',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: accent,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: widget.onSelect,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.inputBg,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: palette.hairline),
+                                ),
+                                child: Text(
+                                  zh ? '设为写入目标' : 'Set Target',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: palette.mutedText,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+
+                    final coordsText = widget.useCoords
+                        ? Text(
+                            '(${widget.role.x.round()}%, ${widget.role.y.round()}%)',
+                            style: StudioFonts.monoStyle(
+                              size: 10.5,
+                              color: palette.mutedText,
+                            ),
+                          )
+                        : null;
+
+                    final isNarrowHeader = headerBox.maxWidth < 400;
+                    if (isNarrowHeader) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 22,
+                                height: 22,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Text(
+                                  '${widget.index + 1}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Text(
+                                  widget.role.name.isEmpty
+                                      ? (zh
+                                            ? '角色 #${widget.index + 1}'
+                                            : 'Character #${widget.index + 1}')
+                                      : widget.role.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelMedium
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                iconSize: 13,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                tooltip: zh ? '重命名角色' : 'Rename role',
+                                onPressed: widget.onRename,
+                                icon: Icon(
+                                  Icons.edit_outlined,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                iconSize: 15,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 28,
+                                  minHeight: 28,
+                                ),
+                                tooltip: zh ? '移除角色' : 'Remove',
+                                onPressed: widget.onDelete,
+                                icon: const Icon(Icons.close_rounded),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [targetBadge, ?coordsText],
+                          ),
+                        ],
+                      );
+                    }
+
+                    return Row(
+                      children: [
+                        Container(
+                          width: 22,
+                          height: 22,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: accent,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Text(
+                            '${widget.index + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
                         ),
-                      ),
-                    const Spacer(),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 15,
-                      tooltip: zh ? '移除角色' : 'Remove',
-                      onPressed: widget.onDelete,
-                      icon: const Icon(Icons.close_rounded),
-                    ),
-                  ],
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            widget.role.name.isEmpty
+                                ? (zh
+                                      ? '角色 #${widget.index + 1}'
+                                      : 'Character #${widget.index + 1}')
+                                : widget.role.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.labelMedium
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 13,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          constraints: const BoxConstraints(
+                            minWidth: 22,
+                            minHeight: 22,
+                          ),
+                          tooltip: zh ? '重命名角色' : 'Rename role',
+                          onPressed: widget.onRename,
+                          icon: Icon(
+                            Icons.edit_outlined,
+                            color: palette.mutedText,
+                          ),
+                        ),
+                        if (coordsText != null) ...[
+                          const SizedBox(width: 4),
+                          coordsText,
+                        ],
+                        const SizedBox(width: 6),
+                        targetBadge,
+                        const Spacer(),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 15,
+                          tooltip: zh ? '移除角色' : 'Remove',
+                          onPressed: widget.onDelete,
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 7),
                 if (c.useBlocksMode)

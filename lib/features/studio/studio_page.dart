@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +7,7 @@ import '../../core/models/account_models.dart';
 import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/novelai_api.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
@@ -61,6 +59,9 @@ class _StudioPageState extends State<StudioPage> {
     _seedCtrl = TextEditingController(text: cfg.seed?.toString() ?? '');
     _widthCtrl = TextEditingController(text: cfg.width.toString());
     _heightCtrl = TextEditingController(text: cfg.height.toString());
+    if (widget.controller.hasPendingAiSourceText) {
+      _mobileSubTab = 1;
+    }
     widget.controller.addListener(_syncControllers);
   }
 
@@ -76,6 +77,11 @@ class _StudioPageState extends State<StudioPage> {
     if (_widthCtrl.text != wStr) _widthCtrl.text = wStr;
     final hStr = cfg.height.toString();
     if (_heightCtrl.text != hStr) _heightCtrl.text = hStr;
+    if (widget.controller.hasPendingAiSourceText &&
+        _mobileSubTab != 1 &&
+        mounted) {
+      setState(() => _mobileSubTab = 1);
+    }
   }
 
   @override
@@ -133,27 +139,23 @@ class _StudioPageState extends State<StudioPage> {
 
   Future<void> _importFromPng() async {
     final zh = widget.controller.strings.zh;
-    const typeGroup = XTypeGroup(label: 'PNG', extensions: ['png']);
-    final file = await openFile(acceptedTypeGroups: [typeGroup]);
-    if (file == null) return;
     try {
-      final bytes = await File(file.path).readAsBytes();
-      final meta = PngMetadataParser.parse(bytes);
+      final file = await FileTransferService.pickBinaryFile(
+        acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
+      );
+      if (file == null) return;
+      final meta = PngMetadataParser.parse(file.bytes);
       widget.controller.importMetadataToStudio(meta);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            zh
-                ? '已导入「${file.name}」参数（可点顶栏「撤回」还原）'
-                : 'Imported metadata from ${file.name}',
-          ),
-        ),
+      showStudioFeedback(
+        context,
+        zh
+            ? '已导入「${file.name}」参数（可点顶栏「撤回」还原）'
+            : 'Imported metadata from ${file.name}',
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.toString())));
+      showStudioFeedback(context, e.toString());
     }
   }
 
@@ -271,6 +273,187 @@ class _StudioPageState extends State<StudioPage> {
     );
   }
 
+  void _openCanvasZoom(GeneratedImageResult selected, bool zh) {
+    final c = widget.controller;
+    showDialog<void>(
+      context: context,
+      useSafeArea: false,
+      barrierColor: Colors.black.withValues(alpha: 0.92),
+      builder: (ctx) => Stack(
+        fit: StackFit.expand,
+        children: [
+          InteractiveViewer(
+            minScale: 0.5,
+            maxScale: 6.0,
+            child: Center(
+              child: Image.memory(
+                selected.bytes,
+                fit: BoxFit.contain,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      'Seed ${selected.seed}',
+                      style: StudioFonts.monoStyle(
+                        size: 13,
+                        color: Colors.white,
+                        weight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () {
+                          c.updateConfig(
+                            c.config.copyWith(seed: selected.seed),
+                          );
+                          Navigator.pop(ctx);
+                          showStudioFeedback(
+                            context,
+                            zh
+                                ? '已锁定种子 Seed ${selected.seed}'
+                                : 'Locked Seed ${selected.seed}',
+                          );
+                        },
+                        icon: const Icon(Icons.lock_outline_rounded, size: 15),
+                        label: Text(zh ? '锁定此种子' : 'Lock Seed'),
+                      ),
+                      if (selected.savedPath != null &&
+                          c.stories.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        FilledButton.icon(
+                          onPressed: () {
+                            final task = c.pendingStoryIllustration;
+                            final targetStoryId =
+                                task?.storyId ?? c.activeStory.id;
+                            final targetTitle =
+                                task?.storyTitle ?? c.activeStory.title;
+                            c.attachImageToStory(
+                              storyId: targetStoryId,
+                              imagePath: selected.savedPath!,
+                              caption: 'Seed ${selected.seed}',
+                              excerpt: task?.excerpt ?? '',
+                              setAsCover: task?.setAsCover ?? false,
+                            );
+                            c.clearPendingStoryIllustration();
+                            Navigator.pop(ctx);
+                            showStudioFeedback(
+                              context,
+                              zh
+                                  ? '已将插图关联到《$targetTitle》'
+                                  : 'Attached to "$targetTitle"',
+                              actionLabel: zh ? '返回写文' : 'Open Story',
+                              onAction: () =>
+                                  c.returnToStoryStudio(storyId: targetStoryId),
+                            );
+                          },
+                          icon: const Icon(
+                            Icons.auto_stories_outlined,
+                            size: 15,
+                          ),
+                          label: Text(zh ? '插回当前故事' : 'Attach to Story'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStoryIllustrationBanner(BuildContext context, AppController c) {
+    final task = c.pendingStoryIllustration;
+    if (task == null) return const SizedBox.shrink();
+    final zh = c.strings.zh;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.accentSoft,
+        border: Border(
+          bottom: BorderSide(color: primary.withValues(alpha: 0.35)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.auto_stories_rounded, size: 15, color: primary),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              zh
+                  ? '正在为故事《${task.storyTitle}》配图${task.setAsCover ? "（封面）" : ""} · 出图后点画布上方「插回故事」即可关联'
+                  : 'Illustrating "${task.storyTitle}" · Tap "Attach" after generating',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: primary,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => c.returnToStoryStudio(storyId: task.storyId),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: Text(zh ? '返回写文' : 'Back to Story'),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 15),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+            onPressed: c.clearPendingStoryIllustration,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
@@ -304,6 +487,7 @@ class _StudioPageState extends State<StudioPage> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                _buildStoryIllustrationBanner(context, c),
                 Container(
                   padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
                   decoration: BoxDecoration(
@@ -335,7 +519,11 @@ class _StudioPageState extends State<StudioPage> {
                 ),
                 Expanded(
                   child: switch (_mobileSubTab) {
-                    1 => StudioLibraryPanel(controller: c),
+                    1 => StudioLibraryPanel(
+                      controller: c,
+                      onNavigateToStudio: () =>
+                          setState(() => _mobileSubTab = 0),
+                    ),
                     2 => _buildParamsInspector(context),
                     _ => Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -345,12 +533,12 @@ class _StudioPageState extends State<StudioPage> {
                             padding: const EdgeInsets.all(10),
                             children: [
                               SizedBox(
-                                height: (totalH * 0.40).clamp(240.0, 380.0),
+                                height: (totalH * 0.36).clamp(210.0, 340.0),
                                 child: _buildCanvasStage(context),
                               ),
                               const SizedBox(height: 10),
                               SizedBox(
-                                height: 320,
+                                height: (totalH * 0.48).clamp(320.0, 480.0),
                                 child: _buildPromptDock(context),
                               ),
                             ],
@@ -392,86 +580,95 @@ class _StudioPageState extends State<StudioPage> {
           final maxDockH = (totalH - 210).clamp(170.0, 480.0);
           final clampedDockH = _promptDockHeight.clamp(170.0, maxDockH);
 
-          return Row(
+          return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 1. Left Docked Creation Library (Snippets / AI / Presets)
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                width: showLibrary ? clampedLib : 0,
-                clipBehavior: Clip.hardEdge,
-                decoration: const BoxDecoration(),
-                child: OverflowBox(
-                  alignment: Alignment.topLeft,
-                  minWidth: clampedLib,
-                  maxWidth: clampedLib,
-                  child: StudioLibraryPanel(controller: c),
-                ),
-              ),
-              if (showLibrary)
-                ResizableSplitHandle(
-                  axis: Axis.vertical,
-                  onDragDelta: (dx) {
-                    setState(() {
-                      _libraryWidth = (_libraryWidth + dx).clamp(236.0, maxLib);
-                    });
-                  },
-                  onDoubleTap: () => setState(() => _libraryWidth = 282),
-                ),
-
-              // 2. Center Primary Stage (Expansive Canvas TOP + Prompt Dock BOTTOM)
+              _buildStoryIllustrationBanner(context, c),
               Expanded(
-                child: Column(
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(child: _buildCanvasStage(context)),
-                    ResizableSplitHandle(
-                      axis: Axis.horizontal,
-                      onDragDelta: (dy) {
-                        setState(() {
-                          _promptDockHeight = (_promptDockHeight - dy).clamp(
-                            170.0,
-                            maxDockH,
-                          );
-                        });
-                      },
-                      onDoubleTap: () =>
-                          setState(() => _promptDockHeight = 268),
+                    // 1. Left Docked Creation Library (Snippets / AI / Presets)
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      width: showLibrary ? clampedLib : 0,
+                      clipBehavior: Clip.hardEdge,
+                      decoration: const BoxDecoration(),
+                      child: OverflowBox(
+                        alignment: Alignment.topLeft,
+                        minWidth: clampedLib,
+                        maxWidth: clampedLib,
+                        child: StudioLibraryPanel(controller: c),
+                      ),
                     ),
-                    SizedBox(
-                      height: clampedDockH,
-                      child: _buildPromptDock(context),
+                    if (showLibrary)
+                      ResizableSplitHandle(
+                        axis: Axis.vertical,
+                        onDragDelta: (dx) {
+                          setState(() {
+                            _libraryWidth = (_libraryWidth + dx).clamp(
+                              236.0,
+                              maxLib,
+                            );
+                          });
+                        },
+                        onDoubleTap: () => setState(() => _libraryWidth = 282),
+                      ),
+
+                    // 2. Center Primary Stage (Expansive Canvas TOP + Prompt Dock BOTTOM)
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(child: _buildCanvasStage(context)),
+                          ResizableSplitHandle(
+                            axis: Axis.horizontal,
+                            onDragDelta: (dy) {
+                              setState(() {
+                                _promptDockHeight = (_promptDockHeight - dy)
+                                    .clamp(170.0, maxDockH);
+                              });
+                            },
+                            onDoubleTap: () =>
+                                setState(() => _promptDockHeight = 268),
+                          ),
+                          SizedBox(
+                            height: clampedDockH,
+                            child: _buildPromptDock(context),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // 3. Right Compact Parameters Inspector + Sticky Bottom Generate CTA
+                    if (showParams)
+                      ResizableSplitHandle(
+                        axis: Axis.vertical,
+                        onDragDelta: (dx) {
+                          setState(() {
+                            _paramsWidth = (_paramsWidth - dx).clamp(
+                              232.0,
+                              maxParams,
+                            );
+                          });
+                        },
+                        onDoubleTap: () => setState(() => _paramsWidth = 264),
+                      ),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      width: showParams ? clampedParams : 0,
+                      clipBehavior: Clip.hardEdge,
+                      decoration: const BoxDecoration(),
+                      child: OverflowBox(
+                        alignment: Alignment.topRight,
+                        minWidth: clampedParams,
+                        maxWidth: clampedParams,
+                        child: _buildParamsInspector(context),
+                      ),
                     ),
                   ],
-                ),
-              ),
-
-              // 3. Right Compact Parameters Inspector + Sticky Bottom Generate CTA
-              if (showParams)
-                ResizableSplitHandle(
-                  axis: Axis.vertical,
-                  onDragDelta: (dx) {
-                    setState(() {
-                      _paramsWidth = (_paramsWidth - dx).clamp(
-                        232.0,
-                        maxParams,
-                      );
-                    });
-                  },
-                  onDoubleTap: () => setState(() => _paramsWidth = 264),
-                ),
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                width: showParams ? clampedParams : 0,
-                clipBehavior: Clip.hardEdge,
-                decoration: const BoxDecoration(),
-                child: OverflowBox(
-                  alignment: Alignment.topRight,
-                  minWidth: clampedParams,
-                  maxWidth: clampedParams,
-                  child: _buildParamsInspector(context),
                 ),
               ),
             ],
@@ -497,6 +694,8 @@ class _StudioPageState extends State<StudioPage> {
         30 * MediaQuery.textScalerOf(context).scale(11);
     final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
     final mod = DesktopPlatform.primaryModifierLabel;
+    final isTouchCompact =
+        DesktopPlatform.isMobile || MediaQuery.sizeOf(context).width < 760;
 
     final saveBadgeText = () {
       final localOn = c.archive.autoSave;
@@ -557,9 +756,13 @@ class _StudioPageState extends State<StudioPage> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                zh
-                                    ? '点击或拖拽左侧词块即可直接拼装下方提示词 · 拖入任意 NovelAI 原图 PNG 可一键读图导参'
-                                    : 'Click or drag snippets from the left library into the prompt dock below · Drop any NovelAI PNG anywhere to import metadata',
+                                isTouchCompact
+                                    ? (zh
+                                          ? '切换到上方「词库 · 预设」轻点词块即可拼装提示词 · 点击下方「读图导参」可导入任意 NovelAI 原图参数'
+                                          : 'Switch to Library above to tap snippets into prompts · Tap Import PNG below to parse NovelAI metadata')
+                                    : (zh
+                                          ? '点击或拖拽左侧词块即可直接拼装下方提示词 · 拖入任意 NovelAI 原图 PNG 可一键读图导参'
+                                          : 'Click or drag snippets from the left library into the prompt dock below · Drop any NovelAI PNG anywhere to import metadata'),
                                 textAlign: TextAlign.center,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
@@ -568,20 +771,39 @@ class _StudioPageState extends State<StudioPage> {
                                 spacing: 6,
                                 runSpacing: 6,
                                 alignment: WrapAlignment.center,
-                                children: [
-                                  _HintBadge(
-                                    icon: Icons.widgets_outlined,
-                                    label: zh ? '左侧词块单击即用' : '1-Click Snippets',
-                                  ),
-                                  _HintBadge(
-                                    icon: Icons.file_download_outlined,
-                                    label: zh ? '拖入 PNG 导参' : 'Drop PNG',
-                                  ),
-                                  _HintBadge(
-                                    icon: Icons.keyboard_return_rounded,
-                                    label: zh ? '$mod↵ 立即生图' : '$mod↵ Generate',
-                                  ),
-                                ],
+                                children: isTouchCompact
+                                    ? [
+                                        _HintBadge(
+                                          icon: Icons.widgets_outlined,
+                                          label: zh ? '词库轻点即用' : 'Tap Snippets',
+                                        ),
+                                        _HintBadge(
+                                          icon: Icons.image_search_outlined,
+                                          label: zh ? '读图导入参数' : 'Import PNG',
+                                        ),
+                                        _HintBadge(
+                                          icon: Icons.zoom_in_rounded,
+                                          label: zh ? '点击画布放大' : 'Tap to Zoom',
+                                        ),
+                                      ]
+                                    : [
+                                        _HintBadge(
+                                          icon: Icons.widgets_outlined,
+                                          label: zh
+                                              ? '左侧词块单击即用'
+                                              : '1-Click Snippets',
+                                        ),
+                                        _HintBadge(
+                                          icon: Icons.file_download_outlined,
+                                          label: zh ? '拖入 PNG 导参' : 'Drop PNG',
+                                        ),
+                                        _HintBadge(
+                                          icon: Icons.keyboard_return_rounded,
+                                          label: zh
+                                              ? '$mod↵ 立即生图'
+                                              : '$mod↵ Generate',
+                                        ),
+                                      ],
                               ),
                             ],
                           ),
@@ -600,29 +822,37 @@ class _StudioPageState extends State<StudioPage> {
                             'Seed ${c.sessionResults[compareIndex].seed}',
                       ),
                     )
-                  : InteractiveViewer(
-                      key: ValueKey(
-                        'img-${selected.seed}-${selected.createdAt.millisecondsSinceEpoch}',
-                      ),
-                      minScale: 0.4,
-                      maxScale: 5.0,
-                      child: Center(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.28),
-                                blurRadius: 24,
-                                offset: const Offset(0, 8),
-                              ),
-                            ],
-                          ),
-                          clipBehavior: Clip.antiAlias,
-                          child: Image.memory(
-                            selected.bytes,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.medium,
+                  : GestureDetector(
+                      onTap: DesktopPlatform.isMobile
+                          ? () => _openCanvasZoom(selected, zh)
+                          : null,
+                      onDoubleTap: DesktopPlatform.isMobile
+                          ? null
+                          : () => _openCanvasZoom(selected, zh),
+                      child: InteractiveViewer(
+                        key: ValueKey(
+                          'img-${selected.seed}-${selected.createdAt.millisecondsSinceEpoch}',
+                        ),
+                        minScale: 0.4,
+                        maxScale: 5.0,
+                        child: Center(
+                          child: Container(
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.28),
+                                  blurRadius: 24,
+                                  offset: const Offset(0, 8),
+                                ),
+                              ],
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Image.memory(
+                              selected.bytes,
+                              fit: BoxFit.contain,
+                              filterQuality: FilterQuality.medium,
+                            ),
                           ),
                         ),
                       ),
@@ -635,131 +865,213 @@ class _StudioPageState extends State<StudioPage> {
             top: 8,
             left: 12,
             right: 12,
-            child: Row(
-              children: [
-                // Active model + resolution + auto-save pill
-                Flexible(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Container(
-                      height: 28,
-                      padding: const EdgeInsets.symmetric(horizontal: 9),
-                      decoration: BoxDecoration(
-                        color: palette.panelBg.withValues(alpha: 0.92),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: palette.hairline),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            compactModelLabel
-                                ? c.config.model.shortLabel
-                                : c.config.model.label.replaceFirst(
-                                    'NovelAI Diffusion ',
-                                    '',
-                                  ),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: Container(
-                              width: 1,
-                              height: 11,
-                              color: palette.hairline,
-                            ),
-                          ),
-                          Text(
-                            '${c.config.width}×${c.config.height}',
-                            style: StudioFonts.monoStyle(
-                              size: 10.5,
-                              color: palette.mutedText,
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: Container(
-                              width: 1,
-                              height: 11,
-                              color: palette.hairline,
-                            ),
-                          ),
-                          Icon(
-                            c.archive.autoSave ||
-                                    (c.drive.isConnected &&
-                                        c.drive.uploadImages)
-                                ? Icons.cloud_done_outlined
-                                : Icons.pause_circle_outline_rounded,
-                            size: 12,
-                            color: c.archive.autoSave
-                                ? primary
-                                : palette.mutedText,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            saveBadgeText,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: palette.mutedText,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+            child: LayoutBuilder(
+              builder: (ctx, barBox) {
+                final statusPill = Container(
+                  height: 28,
+                  padding: const EdgeInsets.symmetric(horizontal: 9),
+                  decoration: BoxDecoration(
+                    color: palette.panelBg.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: palette.hairline),
                   ),
-                ),
-                const SizedBox(width: 6),
-                if (selected != null)
-                  Container(
-                    height: 28,
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    decoration: BoxDecoration(
-                      color: palette.panelBg.withValues(alpha: 0.92),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: palette.hairline),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        compactModelLabel
+                            ? c.config.model.shortLabel
+                            : c.config.model.label.replaceFirst(
+                                'NovelAI Diffusion ',
+                                '',
+                              ),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Container(
+                          width: 1,
+                          height: 11,
+                          color: palette.hairline,
+                        ),
+                      ),
+                      Text(
+                        '${c.config.width}×${c.config.height}',
+                        style: StudioFonts.monoStyle(
+                          size: 10.5,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Container(
+                          width: 1,
+                          height: 11,
+                          color: palette.hairline,
+                        ),
+                      ),
+                      Icon(
+                        c.archive.autoSave ||
+                                (c.drive.isConnected && c.drive.uploadImages)
+                            ? Icons.cloud_done_outlined
+                            : Icons.pause_circle_outline_rounded,
+                        size: 12,
+                        color: c.archive.autoSave ? primary : palette.mutedText,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        saveBadgeText,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+
+                final actionsPill = selected == null
+                    ? null
+                    : Container(
+                        height: 28,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: palette.panelBg.withValues(alpha: 0.92),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.hairline),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Text(
+                                'Seed ${selected.seed}',
+                                style: StudioFonts.monoStyle(
+                                  size: 10.5,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                            ),
+                            StudioTopPill(
+                              icon: Icons.lock_outline_rounded,
+                              label: zh ? '锁种子' : 'Lock',
+                              onTap: () {
+                                c.updateConfig(
+                                  c.config.copyWith(seed: selected.seed),
+                                );
+                                showStudioFeedback(
+                                  context,
+                                  zh
+                                      ? '已锁定种子 Seed ${selected.seed}'
+                                      : 'Locked Seed ${selected.seed}',
+                                );
+                              },
+                            ),
+                            if (selected.savedPath != null &&
+                                c.stories.isNotEmpty)
+                              StudioTopPill(
+                                icon: Icons.auto_stories_outlined,
+                                label: c.pendingStoryIllustration != null
+                                    ? (zh ? '插回故事' : 'Attach')
+                                    : null,
+                                tooltip: zh ? '关联为当前故事插图' : 'Attach to Story',
+                                accent: c.pendingStoryIllustration != null,
+                                onTap: () {
+                                  final task = c.pendingStoryIllustration;
+                                  final targetStoryId =
+                                      task?.storyId ?? c.activeStory.id;
+                                  final targetTitle =
+                                      task?.storyTitle ?? c.activeStory.title;
+                                  c.attachImageToStory(
+                                    storyId: targetStoryId,
+                                    imagePath: selected.savedPath!,
+                                    caption: 'Seed ${selected.seed}',
+                                    excerpt: task?.excerpt ?? '',
+                                    setAsCover: task?.setAsCover ?? false,
+                                  );
+                                  c.clearPendingStoryIllustration();
+                                  showStudioFeedback(
+                                    context,
+                                    zh
+                                        ? '已将插图关联到《$targetTitle》'
+                                        : 'Attached to "$targetTitle"',
+                                    actionLabel: zh ? '返回写文' : 'Open Story',
+                                    onAction: () => c.returnToStoryStudio(
+                                      storyId: targetStoryId,
+                                    ),
+                                  );
+                                },
+                              ),
+                            if (selected.savedPath != null &&
+                                !DesktopPlatform.isMobile)
+                              StudioTopPill(
+                                icon: Icons.folder_open_rounded,
+                                tooltip: zh ? '在访达/资源管理器中定位' : 'Reveal file',
+                                onTap: () => PlatformOpener.revealFile(
+                                  selected.savedPath!,
+                                ),
+                              ),
+                            StudioTopPill(
+                              icon: Icons.zoom_in_rounded,
+                              tooltip: zh ? '全屏放大' : 'Zoom',
+                              onTap: () => _openCanvasZoom(selected, zh),
+                            ),
+                            if (canCompare)
+                              StudioTopPill(
+                                icon: Icons.compare_rounded,
+                                label: zh ? '对比' : 'Compare',
+                                active: _compareMode,
+                                onTap: () => setState(
+                                  () => _compareMode = !_compareMode,
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+
+                if (actionsPill == null) {
+                  return Align(
+                    alignment: Alignment.centerLeft,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: statusPill,
                     ),
+                  );
+                }
+
+                if (barBox.maxWidth < 560) {
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: Text(
-                            'Seed ${selected.seed}',
-                            style: StudioFonts.monoStyle(
-                              size: 10.5,
-                              color: palette.mutedText,
-                            ),
-                          ),
-                        ),
-                        StudioTopPill(
-                          icon: Icons.lock_outline_rounded,
-                          label: zh ? '锁种子' : 'Lock',
-                          onTap: () => c.updateConfig(
-                            c.config.copyWith(seed: selected.seed),
-                          ),
-                        ),
-                        if (selected.savedPath != null)
-                          StudioTopPill(
-                            icon: Icons.folder_open_rounded,
-                            tooltip: zh ? '在访达/资源管理器中定位' : 'Reveal file',
-                            onTap: () =>
-                                PlatformOpener.revealFile(selected.savedPath!),
-                          ),
-                        if (canCompare)
-                          StudioTopPill(
-                            icon: Icons.compare_rounded,
-                            label: zh ? '对比' : 'Compare',
-                            active: _compareMode,
-                            onTap: () =>
-                                setState(() => _compareMode = !_compareMode),
-                          ),
+                        actionsPill,
+                        const SizedBox(width: 6),
+                        statusPill,
                       ],
                     ),
-                  ),
-              ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Flexible(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: statusPill,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    actionsPill,
+                  ],
+                );
+              },
             ),
           ),
 
@@ -1556,54 +1868,17 @@ class _StudioPageState extends State<StudioPage> {
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         tooltip: zh ? '随机种子' : 'Randomize',
-                        onPressed: () =>
-                            c.updateConfig(cfg.copyWith(clearSeed: true)),
+                        onPressed: () {
+                          c.updateConfig(cfg.copyWith(clearSeed: true));
+                          showStudioFeedback(
+                            context,
+                            zh ? '已切换为随机种子' : 'Randomized seed',
+                          );
+                        },
                         icon: const Icon(Icons.shuffle_rounded, size: 16),
                       ),
                     ],
                   ),
-                  if (cfg.nSamples > 1) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Text(
-                          zh ? '批量方式' : 'Batch Mode',
-                          style: textTheme.labelSmall,
-                        ),
-                        const Spacer(),
-                        Text(
-                          billing.usesClientQueueBatch
-                              ? (zh ? 'Opus 免费连出生效' : 'Free queue active')
-                              : (zh ? '自动原生并发' : 'Auto native'),
-                          style: textTheme.labelSmall?.copyWith(
-                            fontSize: 10,
-                            color: billing.usesClientQueueBatch
-                                ? const Color(0xFF56C9A8)
-                                : palette.mutedText,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    StudioSegment<BatchGenerationMode>(
-                      compact: true,
-                      items: [
-                        (
-                          value: BatchGenerationMode.clientFreeFirst,
-                          label: zh ? '免费连出 (自动)' : 'Free Queue',
-                          icon: null,
-                        ),
-                        (
-                          value: BatchGenerationMode.native,
-                          label: zh ? '原生批量' : 'Native',
-                          icon: null,
-                        ),
-                      ],
-                      selected: cfg.batchMode,
-                      onChanged: (v) =>
-                          c.updateConfig(cfg.copyWith(batchMode: v)),
-                    ),
-                  ],
                   const SizedBox(height: 8),
                   Container(height: 1, color: palette.hairline),
                   const SizedBox(height: 4),

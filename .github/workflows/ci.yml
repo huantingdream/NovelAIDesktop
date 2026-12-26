@@ -86,10 +86,13 @@ jobs:
             test "$archs" = arm64
           done
 
-      - name: Build iOS release (unsigned IPA for sideloading / AltStore / TrollStore)
+      - name: Build iOS release (iOS 16+ arm64 unsigned IPA for sideloading / AltStore / TrollStore)
         if: matrix.platform == 'macos'
         run: |
           flutter build ios --release --no-codesign
+          archs=$(lipo -archs build/ios/iphoneos/Runner.app/Runner)
+          echo "iOS Runner: $archs"
+          test "$archs" = arm64
           mkdir -p dist-artifacts ios-ipa-staging/Payload
           cp -R build/ios/iphoneos/Runner.app ios-ipa-staging/Payload/Runner.app
           (cd ios-ipa-staging && zip -qr ../dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa Payload)
@@ -164,8 +167,17 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build unsigned Android release
-        run: flutter build apk --release
+      - name: Build unsigned Android 64-bit (arm64-v8a) release
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Verify Android 64-bit (arm64-v8a) APK
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          abis=$(unzip -Z1 "$apk" | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u)
+          echo "APK ABIs:"
+          echo "$abis"
+          test "$abis" = "arm64-v8a"
 
       - name: Pass the unsigned APK to the signing job
         if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
@@ -303,13 +315,13 @@ jobs:
           make_latest: ${{ github.ref_type == 'tag' && 'true' || 'false' }}
           generate_release_notes: true
           body: |
-            ### 多端安装包下载（macOS / Windows / Android / iOS）
+            ### 多端安装包下载（macOS Apple 芯片 / Windows 11 / Android 64 位 / iOS 16+）
 
-            - **macOS (Apple 芯片)**：下载 `NovelAI-Desktop-macOS.dmg`（双击拖入 Applications 即可，或用 `NovelAI-Desktop-macOS.zip` 免安装版）
+            - **macOS（Apple 芯片 arm64）**：下载 `NovelAI-Desktop-macOS.dmg`（双击拖入 Applications 即可，或用 `NovelAI-Desktop-macOS.zip` 免安装版）
               应用内更新使用 `NovelAI-Desktop-macOS.pkg`，请按系统安装器提示操作。
-            - **Windows (x64)**：下载 `NovelAI-Desktop-Windows-Setup.exe`（图形安装向导，自动创建桌面/开始菜单快捷方式），或下载 `NovelAI-Desktop-Windows-Portable.zip` 解压即用。
-            - **Android**：下载 `NovelAI-Studio-Android.apk`。正式版与 latest 使用同一固定签名。早期临时签名包需要先备份并确认数据可恢复，再卸载旧包并安装一次。
-            - **iOS**：下载 `NovelAI-Studio-iOS-unsigned.ipa`（未签名包，支持 AltStore / SideStore / TrollStore 自签安装，或本机 Xcode 运行 `flutter run` 直装真机）。
+            - **Windows 11（x64）**：下载 `NovelAI-Desktop-Windows-Setup.exe`（图形安装向导，自动创建桌面/开始菜单快捷方式），或下载 `NovelAI-Desktop-Windows-Portable.zip` 解压即用。
+            - **Android（64 位 arm64-v8a）**：下载 `NovelAI-Studio-Android.apk`（仅含 64 位原生库，体积更精简，支持 16KB 页对齐）。正式版与 latest 使用同一固定签名。
+            - **iOS（iOS 16+ arm64）**：下载 `NovelAI-Studio-iOS-unsigned.ipa`（未签名包，支持 AltStore / SideStore / TrollStore 自签安装，或本机 Xcode 运行 `flutter run` 直装真机）。
           files: |
             release-assets/*
 

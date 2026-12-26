@@ -445,6 +445,185 @@ class LorebookEntry {
   }
 }
 
+class StoryIllustration {
+  const StoryIllustration({
+    required this.id,
+    this.imagePath = '',
+    this.cloudFileId = '',
+    this.caption = '',
+    this.excerpt = '',
+    this.createdAtMs = 0,
+  });
+
+  final String id;
+  final String imagePath;
+  final String cloudFileId;
+  final String caption;
+  final String excerpt;
+  final int createdAtMs;
+
+  bool get isLocal => imagePath.trim().isNotEmpty;
+  bool get isCloud => cloudFileId.trim().isNotEmpty;
+
+  StoryIllustration copyWith({
+    String? id,
+    String? imagePath,
+    String? cloudFileId,
+    String? caption,
+    String? excerpt,
+    int? createdAtMs,
+  }) {
+    return StoryIllustration(
+      id: id ?? this.id,
+      imagePath: imagePath ?? this.imagePath,
+      cloudFileId: cloudFileId ?? this.cloudFileId,
+      caption: caption ?? this.caption,
+      excerpt: excerpt ?? this.excerpt,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    if (imagePath.isNotEmpty) 'imagePath': imagePath,
+    if (cloudFileId.isNotEmpty) 'cloudFileId': cloudFileId,
+    if (caption.isNotEmpty) 'caption': caption,
+    if (excerpt.isNotEmpty) 'excerpt': excerpt,
+    'createdAtMs': createdAtMs,
+  };
+
+  factory StoryIllustration.fromJson(Map<String, dynamic> json) {
+    return StoryIllustration(
+      id: (json['id'] ?? '').toString(),
+      imagePath: (json['imagePath'] ?? '').toString(),
+      cloudFileId: (json['cloudFileId'] ?? '').toString(),
+      caption: (json['caption'] ?? '').toString(),
+      excerpt: (json['excerpt'] ?? '').toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StorySnapshot {
+  const StorySnapshot({
+    required this.id,
+    required this.label,
+    required this.content,
+    this.createdAtMs = 0,
+  });
+
+  final String id;
+  final String label;
+  final String content;
+  final int createdAtMs;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'label': label,
+    'content': content,
+    'createdAtMs': createdAtMs,
+  };
+
+  factory StorySnapshot.fromJson(Map<String, dynamic> json) {
+    return StorySnapshot(
+      id: (json['id'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      content: (json['content'] ?? '').toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StoryChapterHeading {
+  const StoryChapterHeading({
+    required this.title,
+    required this.level,
+    required this.charOffset,
+    required this.lineIndex,
+  });
+
+  final String title;
+  final int level;
+  final int charOffset;
+  final int lineIndex;
+
+  static final RegExp _headingLineRe = RegExp(
+    r'^\s{0,3}(#{1,3})\s+(.+?)\s*#*\s*$',
+  );
+
+  static List<StoryChapterHeading> extract(String content) {
+    if (content.isEmpty) return const [];
+    final normalized = content.replaceAll('\r\n', '\n');
+    final lines = normalized.split('\n');
+    final result = <StoryChapterHeading>[];
+    var offset = 0;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final match = _headingLineRe.firstMatch(line);
+      if (match != null) {
+        result.add(
+          StoryChapterHeading(
+            title: match.group(2)!.trim(),
+            level: match.group(1)!.length,
+            charOffset: offset,
+            lineIndex: i,
+          ),
+        );
+      }
+      offset += line.length + 1;
+    }
+    return result;
+  }
+}
+
+class StoryUsageEvent {
+  const StoryUsageEvent({
+    required this.id,
+    required this.timestampMs,
+    required this.storyId,
+    required this.charsAdded,
+    this.modelId = '',
+  });
+
+  final String id;
+  final int timestampMs;
+  final String storyId;
+  final int charsAdded;
+  final String modelId;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'time': timestampMs,
+    'storyId': storyId,
+    'chars': charsAdded,
+    if (modelId.isNotEmpty) 'model': modelId,
+  };
+
+  factory StoryUsageEvent.fromJson(Map<String, dynamic> json) {
+    return StoryUsageEvent(
+      id: (json['id'] ?? '').toString(),
+      timestampMs: (json['time'] as num?)?.toInt() ?? 0,
+      storyId: (json['storyId'] ?? '').toString(),
+      charsAdded: (json['chars'] as num?)?.toInt() ?? 0,
+      modelId: (json['model'] ?? '').toString(),
+    );
+  }
+}
+
+class ActiveStoryIllustrationTask {
+  const ActiveStoryIllustrationTask({
+    required this.storyId,
+    required this.storyTitle,
+    required this.excerpt,
+    this.setAsCover = false,
+  });
+
+  final String storyId;
+  final String storyTitle;
+  final String excerpt;
+  final bool setAsCover;
+}
+
 class StoryDocument {
   const StoryDocument({
     required this.id,
@@ -454,6 +633,11 @@ class StoryDocument {
     this.authorsNote = '',
     this.lorebook = const [],
     this.adventureMode = false,
+    this.category = '',
+    this.pinned = false,
+    this.coverImagePath = '',
+    this.illustrations = const [],
+    this.snapshots = const [],
     this.createdAtMs = 0,
     this.updatedAtMs = 0,
   });
@@ -465,6 +649,11 @@ class StoryDocument {
   final String authorsNote;
   final List<LorebookEntry> lorebook;
   final bool adventureMode;
+  final String category;
+  final bool pinned;
+  final String coverImagePath;
+  final List<StoryIllustration> illustrations;
+  final List<StorySnapshot> snapshots;
   final int createdAtMs;
   final int updatedAtMs;
 
@@ -476,6 +665,11 @@ class StoryDocument {
     String? authorsNote,
     List<LorebookEntry>? lorebook,
     bool? adventureMode,
+    String? category,
+    bool? pinned,
+    String? coverImagePath,
+    List<StoryIllustration>? illustrations,
+    List<StorySnapshot>? snapshots,
     int? createdAtMs,
     int? updatedAtMs,
   }) {
@@ -487,6 +681,11 @@ class StoryDocument {
       authorsNote: authorsNote ?? this.authorsNote,
       lorebook: lorebook ?? this.lorebook,
       adventureMode: adventureMode ?? this.adventureMode,
+      category: category ?? this.category,
+      pinned: pinned ?? this.pinned,
+      coverImagePath: coverImagePath ?? this.coverImagePath,
+      illustrations: illustrations ?? this.illustrations,
+      snapshots: snapshots ?? this.snapshots,
       createdAtMs: createdAtMs ?? this.createdAtMs,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
     );
@@ -500,6 +699,13 @@ class StoryDocument {
     'authorsNote': authorsNote,
     'lorebook': lorebook.map((e) => e.toJson()).toList(),
     'adventureMode': adventureMode,
+    if (category.isNotEmpty) 'category': category,
+    if (pinned) 'pinned': true,
+    if (coverImagePath.isNotEmpty) 'coverImagePath': coverImagePath,
+    if (illustrations.isNotEmpty)
+      'illustrations': illustrations.map((e) => e.toJson()).toList(),
+    if (snapshots.isNotEmpty)
+      'snapshots': snapshots.map((e) => e.toJson()).toList(),
     'createdAtMs': createdAtMs,
     'updatedAtMs': updatedAtMs,
   };
@@ -517,11 +723,45 @@ class StoryDocument {
           .where((e) => e.id.isNotEmpty)
           .toList(),
       adventureMode: json['adventureMode'] == true,
+      category: (json['category'] ?? '').toString().trim(),
+      pinned: json['pinned'] == true,
+      coverImagePath: (json['coverImagePath'] ?? '').toString(),
+      illustrations: (json['illustrations'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(StoryIllustration.fromJson)
+          .where((e) => e.id.isNotEmpty)
+          .toList(),
+      snapshots: (json['snapshots'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(StorySnapshot.fromJson)
+          .where((e) => e.id.isNotEmpty)
+          .toList(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
     );
   }
 }
+
+const List<({String zh, String en, String guidance})> kStoryQuickSteeringChips =
+    [
+      (zh: '推进剧情', en: 'Advance Plot', guidance: '自然推进主线剧情，引入新的动作或线索'),
+      (zh: '增加对话', en: 'Add Dialogue', guidance: '通过生动自然的人物对话展开互动，展现各自性格'),
+      (zh: '画面细节', en: 'Vivid Scene', guidance: '细腻刻画光影、环境氛围、神态与动作细节'),
+      (zh: '剧情转折', en: 'Plot Twist', guidance: '引入一个出人意料但合乎情理的突发转折或悬念'),
+      (zh: '内心独白', en: 'Inner Thought', guidance: '深入描写人物当下的心理活动与情绪波动'),
+    ];
+
+const List<({String zh, String en, String instruction})>
+kStoryRewritePresets = [
+  (
+    zh: '扩写细节',
+    en: 'Expand Details',
+    instruction: '保留原意与人称，大幅丰富环境光影、微表情、动作与感官描写',
+  ),
+  (zh: '润色文笔', en: 'Polish Prose', instruction: '优化用词和节奏，让文风更流畅优美、更具画面感与小说质感'),
+  (zh: '精简紧凑', en: 'Tighten Pace', instruction: '精炼冗余词句，让叙事节奏更干脆利落、张力更强'),
+  (zh: '丰富对话', en: 'Enrich Dialogue', instruction: '把平铺直叙改写为更有代入感的人物对话与神态互动'),
+];
 
 class StoryStarterTemplate {
   const StoryStarterTemplate({

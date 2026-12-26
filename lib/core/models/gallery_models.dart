@@ -75,3 +75,98 @@ class GalleryItem {
     );
   }
 }
+
+enum GallerySortMode {
+  newest(zhLabel: '最新优先', enLabel: 'Newest'),
+  oldest(zhLabel: '最早优先', enLabel: 'Oldest'),
+  nameAsc(zhLabel: '文件名 A-Z', enLabel: 'Name A-Z'),
+  sizeDesc(zhLabel: '文件最大', enLabel: 'Largest');
+
+  const GallerySortMode({required this.zhLabel, required this.enLabel});
+
+  final String zhLabel;
+  final String enLabel;
+
+  String label(bool zh) => zh ? zhLabel : enLabel;
+}
+
+enum GalleryGroupMode {
+  flat(zhLabel: '平铺', enLabel: 'Grid'),
+  byDate(zhLabel: '按日期', enLabel: 'By Date');
+
+  const GalleryGroupMode({required this.zhLabel, required this.enLabel});
+
+  final String zhLabel;
+  final String enLabel;
+
+  String label(bool zh) => zh ? zhLabel : enLabel;
+}
+
+/// User-defined Gallery Collection (Album / Category) that works across both
+/// Local images and Google Drive Cloud images without moving disk files.
+class GalleryCollection {
+  const GalleryCollection({
+    required this.id,
+    required this.name,
+    this.colorIndex = 0,
+    this.iconKey = 'folder',
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String name;
+  final int colorIndex;
+  final String iconKey;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  static const List<String> iconKeys = [
+    'folder',
+    'star',
+    'person',
+    'palette',
+    'landscape',
+    'book',
+    'sparkles',
+    'favorite',
+  ];
+
+  GalleryCollection copyWith({
+    String? id,
+    String? name,
+    int? colorIndex,
+    String? iconKey,
+    int? createdAtMs,
+    int? updatedAtMs,
+  }) {
+    return GalleryCollection(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      colorIndex: colorIndex ?? this.colorIndex,
+      iconKey: iconKey ?? this.iconKey,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'colorIndex': colorIndex,
+    'iconKey': iconKey,
+    'createdAtMs': createdAtMs,
+    'updatedAtMs': updatedAtMs,
+  };
+
+  factory GalleryCollection.fromJson(Map<String, dynamic> json) {
+    return GalleryCollection(
+      id: (json['id'] ?? '').toString().trim(),
+      name: (json['name'] ?? '').toString().trim(),
+      colorIndex: (json['colorIndex'] as num?)?.toInt() ?? 0,
+      iconKey: (json['iconKey'] ?? 'folder').toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}

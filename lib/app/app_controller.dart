@@ -88,6 +88,8 @@ class AppController extends ChangeNotifier {
   bool _showStoryInspectorPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
   int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
+  int _settingsTabIndex =
+      0; // 0: Appearance, 1: Save & Drive, 2: AI, 3: Network & Backup
 
   // Account & endpoints
   String _novelAiToken = '';
@@ -132,9 +134,13 @@ class AppController extends ChangeNotifier {
   bool _cancelStoryRequested = false;
   String? _storyError;
   bool _storyNeedsSubscriptionHint = false;
-  String? _lastStoryUndoContent;
+  final List<String> _storyUndoStack = [];
+  final List<String> _storyRedoStack = [];
+  String? _lastStoryContinuationPrevContent;
   String _lastStoryGuidance = '';
   int _storyContentVersion = 0;
+  ActiveStoryIllustrationTask? _pendingStoryIllustration;
+  List<StoryUsageEvent> _storyEvents = [];
 
   // Archive, Google Drive, proxy, gallery & usage
   ArchiveConfig _archive = const ArchiveConfig();
@@ -157,6 +163,8 @@ class AppController extends ChangeNotifier {
   List<GalleryItem> _galleryItems = [];
   bool _isScanningGallery = false;
   Set<String> _favoriteImagePaths = {};
+  List<GalleryCollection> _galleryCollections = [];
+  Map<String, List<String>> _galleryImageCollections = {};
   List<UsageEvent> _usageEvents = [];
   int _customEstimateCost = 17;
 
@@ -174,6 +182,7 @@ class AppController extends ChangeNotifier {
   bool get showStoryInspectorPane => _showStoryInspectorPane;
   int get libraryTabIndex => _libraryTabIndex;
   int get managerTabIndex => _managerTabIndex;
+  int get settingsTabIndex => _settingsTabIndex;
 
   String get novelAiToken => _novelAiToken;
   bool get isLoggedIn => _novelAiToken.trim().isNotEmpty;
@@ -245,6 +254,7 @@ class AppController extends ChangeNotifier {
 
   List<AiConvertResult> get aiHistory => List.unmodifiable(_aiHistory);
   bool get isConvertingAi => _isConvertingAi;
+  bool get hasPendingAiSourceText => _pendingAiSourceText?.isNotEmpty ?? false;
   String? consumePendingAiSourceText() {
     final text = _pendingAiSourceText;
     _pendingAiSourceText = null;
@@ -266,8 +276,17 @@ class AppController extends ChangeNotifier {
   bool get isGeneratingStory => _isGeneratingStory;
   String? get storyError => _storyError;
   bool get storyNeedsSubscriptionHint => _storyNeedsSubscriptionHint;
-  bool get canUndoStory => _lastStoryUndoContent != null;
+  bool get canUndoStory => _storyUndoStack.isNotEmpty;
+  bool get canRedoStory => _storyRedoStack.isNotEmpty;
+  bool get canRetryStory => _lastStoryContinuationPrevContent != null;
   int get storyContentVersion => _storyContentVersion;
+  ActiveStoryIllustrationTask? get pendingStoryIllustration =>
+      _pendingStoryIllustration;
+  List<StoryUsageEvent> get storyEvents => List.unmodifiable(_storyEvents);
+  List<GalleryCollection> get galleryCollections =>
+      List.unmodifiable(_galleryCollections);
+  Map<String, List<String>> get galleryImageCollections =>
+      Map.unmodifiable(_galleryImageCollections);
 
   ArchiveConfig get archive => _archive;
   GoogleDriveConfig get drive => _drive;
@@ -288,9 +307,14 @@ class AppController extends ChangeNotifier {
   Uint8List? cachedCloudImageBytes(String fileId) => _cloudImageCache[fileId];
   bool isLoadingCloudImage(String fileId) =>
       _loadingCloudImageIds.contains(fileId);
-  String get effectiveSaveRootDir => _archive.saveRootDir.trim().isNotEmpty
-      ? _archive.saveRootDir.trim()
-      : _resolvedSaveRootDir;
+  String get effectiveSaveRootDir {
+    final custom = _archive.saveRootDir.trim();
+    if (custom.isNotEmpty && !custom.toLowerCase().startsWith('content://')) {
+      return custom;
+    }
+    return _resolvedSaveRootDir;
+  }
+
   List<GalleryItem> get galleryItems => List.unmodifiable(_galleryItems);
   bool get isScanningGallery => _isScanningGallery;
   List<UsageEvent> get usageEvents => List.unmodifiable(_usageEvents);
@@ -330,12 +354,20 @@ class AppController extends ChangeNotifier {
     _activeAiProfileId = state.activeAiProfileId;
     _usageEvents = List<UsageEvent>.from(state.usageEvents);
     _favoriteImagePaths = Set<String>.from(state.favoriteImagePaths);
+    _galleryCollections = List<GalleryCollection>.from(
+      state.galleryCollections,
+    );
+    _galleryImageCollections = {
+      for (final e in state.galleryImageCollections.entries)
+        e.key: List<String>.from(e.value),
+    };
     _customEstimateCost = state.customEstimateCost;
     _stories = state.stories.isEmpty
         ? StorageService.defaultStarterStories()
         : List<StoryDocument>.from(state.stories);
     _activeStoryId = state.activeStoryId ?? _stories.first.id;
     _storyConfig = state.storyConfig;
+    _storyEvents = List<StoryUsageEvent>.from(state.storyEvents);
     _storyContentVersion++;
 
     try {
@@ -413,10 +445,13 @@ class AppController extends ChangeNotifier {
           activeAiProfileId: _activeAiProfileId,
           usageEvents: _usageEvents,
           favoriteImagePaths: _favoriteImagePaths,
+          galleryCollections: _galleryCollections,
+          galleryImageCollections: _galleryImageCollections,
           customEstimateCost: _customEstimateCost,
           stories: _stories,
           activeStoryId: _activeStoryId,
           storyConfig: _storyConfig,
+          storyEvents: _storyEvents,
         ),
       );
     } catch (_) {
@@ -529,6 +564,19 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setSettingsTabIndex(int idx) {
+    final next = idx.clamp(0, 3);
+    if (_settingsTabIndex == next) return;
+    _settingsTabIndex = next;
+    notifyListeners();
+  }
+
+  void openSettingsTab(int tab) {
+    _settingsTabIndex = tab.clamp(0, 3);
+    _destination = AppDestination.settings;
+    notifyListeners();
+  }
+
   // ---- Account & Authentication ----
 
   Future<void> loginWithToken(String token) async {
@@ -632,10 +680,27 @@ class AppController extends ChangeNotifier {
 
   // ---- Storyteller (Text Generation) ----
 
+  void _clearStoryUndoHistory() {
+    _storyUndoStack.clear();
+    _storyRedoStack.clear();
+    _lastStoryContinuationPrevContent = null;
+  }
+
+  void _pushStoryUndo(String previousContent) {
+    if (_storyUndoStack.isNotEmpty && _storyUndoStack.last == previousContent) {
+      return;
+    }
+    _storyUndoStack.add(previousContent);
+    if (_storyUndoStack.length > 20) {
+      _storyUndoStack.removeAt(0);
+    }
+    _storyRedoStack.clear();
+  }
+
   void selectStory(String id) {
     if (_activeStoryId == id) return;
     _activeStoryId = id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
     _storyContentVersion++;
@@ -643,17 +708,18 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
-  StoryDocument createBlankStory({String? title}) {
+  StoryDocument createBlankStory({String? title, String category = ''}) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final doc = StoryDocument(
       id: _uuid.v4(),
       title: title ?? (strings.zh ? '未命名故事' : 'Untitled Story'),
+      category: category.trim(),
       createdAtMs: now,
       updatedAtMs: now,
     );
     _stories = [doc, ..._stories];
     _activeStoryId = doc.id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
     _storyContentVersion++;
@@ -674,12 +740,13 @@ class AppController extends ChangeNotifier {
           .map((e) => e.copyWith(id: _uuid.v4()))
           .toList(growable: false),
       adventureMode: tpl.adventureMode,
+      category: tpl.zhTag.split('/').first.trim(),
       createdAtMs: now,
       updatedAtMs: now,
     );
     _stories = [doc, ..._stories];
     _activeStoryId = doc.id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
     _storyContentVersion++;
@@ -696,15 +763,84 @@ class AppController extends ChangeNotifier {
     final copy = src.copyWith(
       id: _uuid.v4(),
       title: '${src.title} (${strings.zh ? "副本" : "Copy"})',
+      pinned: false,
       createdAtMs: now,
       updatedAtMs: now,
     );
     _stories = [copy, ..._stories];
     _activeStoryId = copy.id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyContentVersion++;
     notifyListeners();
     unawaited(_persist());
+  }
+
+  void toggleStoryPin(String id) {
+    final idx = _stories.indexWhere((s) => s.id == id);
+    if (idx < 0) return;
+    final list = List<StoryDocument>.from(_stories);
+    list[idx] = list[idx].copyWith(
+      pinned: !list[idx].pinned,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _stories = list;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void updateStoryCategory(String id, String category) {
+    final idx = _stories.indexWhere((s) => s.id == id);
+    if (idx < 0) return;
+    final list = List<StoryDocument>.from(_stories);
+    list[idx] = list[idx].copyWith(
+      category: category.trim(),
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _stories = list;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  StorySnapshot createStorySnapshot({String? label}) {
+    final cur = activeStory;
+    final now = DateTime.now();
+    String pad(int n) => n.toString().padLeft(2, '0');
+    final defaultLabel =
+        '${pad(now.month)}-${pad(now.day)} ${pad(now.hour)}:${pad(now.minute)}';
+    final snap = StorySnapshot(
+      id: _uuid.v4(),
+      label: (label?.trim().isNotEmpty ?? false) ? label!.trim() : defaultLabel,
+      content: cur.content,
+      createdAtMs: now.millisecondsSinceEpoch,
+    );
+    final nextSnapshots = [snap, ...cur.snapshots].take(15).toList();
+    updateActiveStory(
+      cur.copyWith(snapshots: nextSnapshots),
+      immediatePersist: true,
+    );
+    return snap;
+  }
+
+  void restoreStorySnapshot(String snapshotId) {
+    final cur = activeStory;
+    final target = cur.snapshots.where((s) => s.id == snapshotId).firstOrNull;
+    if (target == null) return;
+    _pushStoryUndo(cur.content);
+    updateActiveStory(
+      cur.copyWith(content: target.content),
+      bumpContentVersion: true,
+      immediatePersist: true,
+    );
+  }
+
+  void deleteStorySnapshot(String snapshotId) {
+    final cur = activeStory;
+    updateActiveStory(
+      cur.copyWith(
+        snapshots: cur.snapshots.where((s) => s.id != snapshotId).toList(),
+      ),
+      immediatePersist: true,
+    );
   }
 
   StoryDocument? deleteStory(String id) {
@@ -717,8 +853,11 @@ class AppController extends ChangeNotifier {
     }
     if (_activeStoryId == id) {
       _activeStoryId = _stories.first.id;
-      _lastStoryUndoContent = null;
+      _clearStoryUndoHistory();
       _storyContentVersion++;
+    }
+    if (_pendingStoryIllustration?.storyId == id) {
+      _pendingStoryIllustration = null;
     }
     notifyListeners();
     unawaited(_persist());
@@ -729,7 +868,7 @@ class AppController extends ChangeNotifier {
     if (_stories.any((s) => s.id == doc.id)) return;
     _stories = [doc, ..._stories];
     _activeStoryId = doc.id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyContentVersion++;
     notifyListeners();
     unawaited(_persist());
@@ -752,7 +891,7 @@ class AppController extends ChangeNotifier {
     );
     _stories = [doc, ..._stories];
     _activeStoryId = doc.id;
-    _lastStoryUndoContent = null;
+    _clearStoryUndoHistory();
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
     _storyContentVersion++;
@@ -831,17 +970,79 @@ class AppController extends ChangeNotifier {
   }
 
   void undoLastStoryContinuation() {
-    final prev = _lastStoryUndoContent;
-    if (prev == null || _isGeneratingStory) return;
-    _lastStoryUndoContent = null;
+    if (_storyUndoStack.isEmpty || _isGeneratingStory) return;
+    final currentContent = activeStory.content;
+    final prev = _storyUndoStack.removeLast();
+    _storyRedoStack.add(currentContent);
+    if (_storyRedoStack.length > 20) {
+      _storyRedoStack.removeAt(0);
+    }
     updateActiveStory(
       activeStory.copyWith(content: prev),
       bumpContentVersion: true,
+      immediatePersist: true,
+    );
+  }
+
+  void redoLastStoryChange() {
+    if (_storyRedoStack.isEmpty || _isGeneratingStory) return;
+    final currentContent = activeStory.content;
+    final next = _storyRedoStack.removeLast();
+    _storyUndoStack.add(currentContent);
+    updateActiveStory(
+      activeStory.copyWith(content: next),
+      bumpContentVersion: true,
+      immediatePersist: true,
+    );
+  }
+
+  void applyRewrittenStoryContent(String nextContent) {
+    final cur = activeStory;
+    if (cur.content == nextContent) return;
+    _pushStoryUndo(cur.content);
+    updateActiveStory(
+      cur.copyWith(content: nextContent),
+      bumpContentVersion: true,
+      immediatePersist: true,
+    );
+  }
+
+  Future<String> rewriteStoryExcerpt({
+    required String excerpt,
+    required String instruction,
+  }) async {
+    final profile = activeAiProfile;
+    if (profile == null) {
+      throw const NovelAiTextException(
+        '段落润色/改写需要配置自定义 AI 接口，请先在「设置 → AI 接口」中添加（支持 DeepSeek / OpenAI / Gemini / Claude）。',
+      );
+    }
+    return _textService.rewriteExcerptWithCustomAi(
+      profile: profile,
+      doc: activeStory,
+      excerpt: excerpt,
+      instruction: instruction,
+      config: _storyConfig,
+    );
+  }
+
+  Future<List<LorebookEntry>> extractStoryLorebook() async {
+    final profile = activeAiProfile;
+    if (profile == null) {
+      throw const NovelAiTextException(
+        'AI 自动提取设定集需要配置自定义 AI 接口，请先在「设置 → AI 接口」中添加。',
+      );
+    }
+    return _textService.extractLorebookWithCustomAi(
+      profile: profile,
+      doc: activeStory,
     );
   }
 
   Future<void> retryLastStoryContinuation() async {
-    final prev = _lastStoryUndoContent;
+    final prev =
+        _lastStoryContinuationPrevContent ??
+        (_storyUndoStack.isNotEmpty ? _storyUndoStack.last : null);
     if (prev == null || _isGeneratingStory) return;
     updateActiveStory(
       activeStory.copyWith(content: prev),
@@ -866,7 +1067,8 @@ class AppController extends ChangeNotifier {
     _cancelStoryRequested = false;
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
-    _lastStoryUndoContent = current.content;
+    _pushStoryUndo(current.content);
+    _lastStoryContinuationPrevContent = current.content;
     _lastStoryGuidance = cleanGuidance;
 
     // In Text Adventure mode, append the player's action cleanly into the story
@@ -922,6 +1124,7 @@ class AppController extends ChangeNotifier {
       }
 
       var buffer = workingDoc.content;
+      final baseLen = workingDoc.content.length;
       var receivedAny = false;
       var lastEmitMs = 0;
       final sanitizer = StoryStreamSanitizer(existingStory: workingDoc.content);
@@ -948,6 +1151,22 @@ class AppController extends ChangeNotifier {
       }
       if (receivedAny) {
         _applyStreamingStoryBuffer(workingDoc, buffer);
+        final addedChars = (buffer.length - baseLen).clamp(0, 100000);
+        if (addedChars > 0) {
+          final modelLabel = _storyConfig.backend == StoryEngineBackend.customAi
+              ? (activeAiProfile?.model ?? 'custom-ai')
+              : _storyConfig.model.id;
+          _storyEvents = [
+            StoryUsageEvent(
+              id: _uuid.v4(),
+              timestampMs: DateTime.now().millisecondsSinceEpoch,
+              storyId: workingDoc.id,
+              charsAdded: addedChars,
+              modelId: modelLabel,
+            ),
+            ..._storyEvents,
+          ].take(500).toList();
+        }
       } else if (!_cancelStoryRequested) {
         _storyError = strings.zh
             ? '模型未返回新正文（若使用思考型模型，可能仅输出了思考过程，可调大续写长度或更换非思考模型重试）。'
@@ -992,16 +1211,211 @@ class AppController extends ChangeNotifier {
   }
 
   /// Sends a story excerpt to Image Studio's AI Prompt Converter so the user
-  /// can illustrate any scene from their story in one click.
-  void sendStoryExcerptToImageStudio(String excerpt) {
+  /// can illustrate any scene from their story in one click, while keeping a
+  /// live link back to the story so generated images can attach directly.
+  void sendStoryExcerptToImageStudio(
+    String excerpt, {
+    bool setAsCover = false,
+  }) {
     final trimmed = excerpt.trim();
     if (trimmed.isEmpty) return;
+    final cur = activeStory;
+    _pendingStoryIllustration = ActiveStoryIllustrationTask(
+      storyId: cur.id,
+      storyTitle: cur.title,
+      excerpt: trimmed,
+      setAsCover: setAsCover,
+    );
     _pendingAiSourceText = trimmed;
     _destination = AppDestination.studio;
     _studioMode = StudioWorkspaceMode.image;
     _showLibraryPane = true;
     _libraryTabIndex = 1; // AI Converter tab
     notifyListeners();
+  }
+
+  void sendLorebookEntryToImageStudio(LorebookEntry entry) {
+    final desc = '${entry.name}：${entry.content}'.trim();
+    if (desc.isEmpty) return;
+    sendStoryExcerptToImageStudio(desc);
+  }
+
+  void clearPendingStoryIllustration() {
+    if (_pendingStoryIllustration == null) return;
+    _pendingStoryIllustration = null;
+    notifyListeners();
+  }
+
+  void returnToStoryStudio({String? storyId}) {
+    if (storyId != null && _stories.any((s) => s.id == storyId)) {
+      _activeStoryId = storyId;
+      _storyContentVersion++;
+    }
+    _destination = AppDestination.studio;
+    _studioMode = StudioWorkspaceMode.story;
+    notifyListeners();
+  }
+
+  /// Attaches a local or cloud image to a Story as a scene illustration (and
+  /// optionally as its cover), and optionally tags it under the "故事插图"
+  /// gallery collection so Story & Gallery stay seamlessly connected.
+  StoryIllustration? attachImageToStory({
+    required String storyId,
+    String imagePath = '',
+    String cloudFileId = '',
+    String caption = '',
+    String excerpt = '',
+    bool setAsCover = false,
+    bool alsoAddToStoryCollection = true,
+  }) {
+    final idx = _stories.indexWhere((s) => s.id == storyId);
+    if (idx < 0) return null;
+    if (imagePath.trim().isEmpty && cloudFileId.trim().isEmpty) return null;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final story = _stories[idx];
+    final ill = StoryIllustration(
+      id: _uuid.v4(),
+      imagePath: imagePath.trim(),
+      cloudFileId: cloudFileId.trim(),
+      caption: caption.trim().isNotEmpty ? caption.trim() : story.title,
+      excerpt: excerpt.trim(),
+      createdAtMs: now,
+    );
+    final nextList = [ill, ...story.illustrations];
+    final nextCover =
+        (setAsCover || story.coverImagePath.isEmpty) &&
+            imagePath.trim().isNotEmpty
+        ? imagePath.trim()
+        : story.coverImagePath;
+    final list = List<StoryDocument>.from(_stories);
+    list[idx] = story.copyWith(
+      illustrations: nextList,
+      coverImagePath: nextCover,
+      updatedAtMs: now,
+    );
+    _stories = list;
+
+    if (alsoAddToStoryCollection) {
+      final colName = strings.zh ? '故事插图' : 'Story Illustrations';
+      var existingCol = _galleryCollections
+          .where((c) => c.name == colName || c.name == '故事插图')
+          .firstOrNull;
+      existingCol ??= upsertGalleryCollection(
+        GalleryCollection(
+          id: '',
+          name: colName,
+          colorIndex: 5,
+          iconKey: 'book',
+        ),
+      );
+      final key = imagePath.trim().isNotEmpty
+          ? galleryKeyForLocalPath(imagePath.trim())
+          : galleryKeyForCloudId(cloudFileId.trim());
+      assignImagesToCollection([key], existingCol.id);
+    }
+
+    notifyListeners();
+    unawaited(_persist());
+    return ill;
+  }
+
+  void removeStoryIllustration(String storyId, String illustrationId) {
+    final idx = _stories.indexWhere((s) => s.id == storyId);
+    if (idx < 0) return;
+    final story = _stories[idx];
+    final removed = story.illustrations
+        .where((i) => i.id == illustrationId)
+        .firstOrNull;
+    final remaining = story.illustrations
+        .where((i) => i.id != illustrationId)
+        .toList();
+    var nextCover = story.coverImagePath;
+    if (removed != null && removed.imagePath == nextCover) {
+      nextCover = remaining
+          .map((i) => i.imagePath)
+          .firstWhere((p) => p.isNotEmpty, orElse: () => '');
+    }
+    final list = List<StoryDocument>.from(_stories);
+    list[idx] = story.copyWith(
+      illustrations: remaining,
+      coverImagePath: nextCover,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _stories = list;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setStoryCoverImage(String storyId, String imagePath) {
+    final idx = _stories.indexWhere((s) => s.id == storyId);
+    if (idx < 0) return;
+    final list = List<StoryDocument>.from(_stories);
+    list[idx] = list[idx].copyWith(
+      coverImagePath: imagePath.trim(),
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _stories = list;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  /// Imports a Snippet (including any default outfit/accessory branches) from
+  /// the Snippet Library directly into the active story's Lorebook.
+  LorebookEntry importSnippetToStoryLorebook(Snippet snippet) {
+    final tree = snippetTree;
+    final groups = tree.groupsByParent[snippet.id] ?? const [];
+    final children = tree.childrenByParent[snippet.id] ?? const [];
+    final byId = {for (final ch in children) ch.id: ch};
+    final defaults = groups.isNotEmpty
+        ? SnippetTreeHelper.defaultBranchSelection(snippet, groups)
+        : const <String>[];
+    final parts = <String>[
+      snippet.content.trim(),
+      for (final id in defaults)
+        if ((byId[id]?.content.trim() ?? '').isNotEmpty)
+          '${byId[id]!.name}: ${byId[id]!.content.trim()}',
+    ].where((e) => e.isNotEmpty).toList();
+    final keyCandidates = <String>{
+      snippet.name.trim(),
+      ...snippet.name
+          .split(RegExp(r'[·・\s/()（）-]+'))
+          .map((e) => e.trim())
+          .where((e) => e.length >= 2),
+    }.toList();
+    final entry = LorebookEntry(
+      id: _uuid.v4(),
+      name: snippet.name.trim(),
+      keys: keyCandidates,
+      content:
+          '${snippet.name.trim()}（来自词库·${snippet.category}）：${parts.join('; ')}',
+    );
+    upsertLorebookEntry(entry);
+    return entry;
+  }
+
+  /// Saves a Story Lorebook entry into the Snippet Library so character/world
+  /// definitions can be reused during Image Studio generation.
+  Snippet saveLorebookEntryToSnippets(
+    LorebookEntry entry, {
+    SnippetTarget target = SnippetTarget.character,
+  }) {
+    final catName = strings.zh ? '角色词' : 'Characters';
+    if (!categories.any((c) => c.name == catName)) {
+      addCategory(SnippetCategory(name: catName, target: target));
+    }
+    final snippet = Snippet(
+      id: _uuid.v4(),
+      name: entry.name.trim().isEmpty ? 'Lore' : entry.name.trim(),
+      category: catName,
+      subgroup: activeStory.title.trim().isEmpty
+          ? null
+          : activeStory.title.trim(),
+      target: target,
+      content: entry.content.trim(),
+    );
+    upsertSnippet(snippet);
+    return snippet;
   }
 
   void updateProxyConfig(NetworkProxyConfig next) {
@@ -2304,7 +2718,11 @@ class AppController extends ChangeNotifier {
   // ---- Archive & Gallery ----
 
   void updateArchiveConfig(ArchiveConfig next) {
-    _archive = next;
+    final sanitized =
+        next.saveRootDir.trim().toLowerCase().startsWith('content://')
+        ? next.copyWith(saveRootDir: '')
+        : next;
+    _archive = sanitized;
     notifyListeners();
     unawaited(_persist());
     unawaited(refreshGallery());
@@ -2731,7 +3149,18 @@ class AppController extends ChangeNotifier {
         ? Set.of(_deletedCategoryNames)
         : const {},
     presets: _drive.syncConfig ? List.of(_presets) : const [],
+    stories: _drive.syncConfig ? List.of(_stories) : const [],
+    galleryCollections: _drive.syncConfig
+        ? List.of(_galleryCollections)
+        : const [],
+    galleryImageCollections: _drive.syncConfig
+        ? {
+            for (final e in _galleryImageCollections.entries)
+              e.key: List<String>.from(e.value),
+          }
+        : const {},
     usageEvents: _drive.syncStats ? List.of(_usageEvents) : const [],
+    storyEvents: _drive.syncStats ? List.of(_storyEvents) : const [],
   );
 
   Future<DriveSyncResult> syncGoogleDriveNow({
@@ -2798,7 +3227,11 @@ class AppController extends ChangeNotifier {
         state.snippets,
         state.categories,
         state.deletedCategoryNames.toList()..sort(),
+        state.stories,
+        state.galleryCollections,
+        state.galleryImageCollections,
         state.usageEvents,
+        state.storyEvents,
       ]);
       final baseline = contents(local);
       bool unchanged() {
@@ -2823,8 +3256,23 @@ class AppController extends ChangeNotifier {
         _snippets = next.snippets;
         _categories = next.categories;
         _deletedCategoryNames.removeAll(_categories.map((c) => c.name));
+        if (next.stories.isNotEmpty) {
+          _stories = next.stories;
+          if (!_stories.any((s) => s.id == _activeStoryId)) {
+            _activeStoryId = _stories.first.id;
+          }
+          _storyContentVersion++;
+        }
+        _galleryCollections = next.galleryCollections;
+        _galleryImageCollections = {
+          for (final e in next.galleryImageCollections.entries)
+            e.key: List<String>.from(e.value),
+        };
       }
-      if (start.syncStats) _usageEvents = next.usageEvents;
+      if (start.syncStats) {
+        _usageEvents = next.usageEvents;
+        _storyEvents = next.storyEvents;
+      }
       _drive = _drive.copyWith(
         deviceId: saved.deviceId,
         lastSyncAtMs: saved.lastSyncAtMs,
@@ -2840,13 +3288,15 @@ class AppController extends ChangeNotifier {
                 ? '未读取到历史同步文件，请升级授权以读取 Chrome 插件目录'
                 : 'Upgrade authorization to read Chrome snapshots.')
           : (strings.zh
-                ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 统计 ${result.events}）'
-                : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.events} events)');
+                ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}）'
+                : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events)');
       await _persist();
       return DriveSyncResult(
         pulledPresets: result.presets,
         pulledSnippets: result.snippets,
         pulledEvents: result.events,
+        pulledStories: result.stories,
+        pulledGalleryCollections: result.galleryCollections,
         uploadedSnapshot: true,
         remoteFileCount: count,
       );
@@ -2907,12 +3357,186 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  // ---- Gallery Collections & Batch Operations ----
+
+  String galleryKeyForLocalPath(String fullPath) {
+    final root = effectiveSaveRootDir;
+    if (root.isNotEmpty) {
+      final rel = p.relative(fullPath, from: root).replaceAll(r'\', '/');
+      if (!rel.startsWith('..') && !p.isAbsolute(rel)) {
+        return 'local:$rel';
+      }
+    }
+    return 'local:${fullPath.replaceAll(r'\', '/')}';
+  }
+
+  String galleryKeyForCloudId(String fileId) => 'cloud:$fileId';
+
+  List<String> collectionIdsForImageKey(String key) {
+    final validIds = _galleryCollections.map((c) => c.id).toSet();
+    final raw = _galleryImageCollections[key];
+    if (raw == null || raw.isEmpty) return const [];
+    return raw.where(validIds.contains).toList(growable: false);
+  }
+
+  GalleryCollection upsertGalleryCollection(GalleryCollection collection) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final cleanName = collection.name.trim();
+    final resolved = collection.copyWith(
+      id: collection.id.isEmpty ? _uuid.v4() : collection.id,
+      name: cleanName.isEmpty
+          ? (strings.zh ? '未命名分类' : 'Untitled Album')
+          : cleanName,
+      createdAtMs: collection.createdAtMs == 0 ? now : collection.createdAtMs,
+      updatedAtMs: now,
+    );
+    final idx = _galleryCollections.indexWhere((c) => c.id == resolved.id);
+    if (idx >= 0) {
+      final list = List<GalleryCollection>.from(_galleryCollections);
+      list[idx] = resolved;
+      _galleryCollections = list;
+    } else {
+      _galleryCollections = [..._galleryCollections, resolved];
+    }
+    notifyListeners();
+    unawaited(_persist());
+    return resolved;
+  }
+
+  void deleteGalleryCollection(String id) {
+    if (!_galleryCollections.any((c) => c.id == id)) return;
+    _galleryCollections = _galleryCollections.where((c) => c.id != id).toList();
+    final nextMap = <String, List<String>>{};
+    for (final entry in _galleryImageCollections.entries) {
+      final remaining = entry.value.where((cid) => cid != id).toList();
+      if (remaining.isNotEmpty) {
+        nextMap[entry.key] = remaining;
+      }
+    }
+    _galleryImageCollections = nextMap;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void toggleImageCollection(String imageKey, String collectionId) {
+    if (!_galleryCollections.any((c) => c.id == collectionId)) return;
+    final current = List<String>.from(
+      _galleryImageCollections[imageKey] ?? const [],
+    );
+    if (current.contains(collectionId)) {
+      current.remove(collectionId);
+    } else {
+      current.add(collectionId);
+    }
+    final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    if (current.isEmpty) {
+      nextMap.remove(imageKey);
+    } else {
+      nextMap[imageKey] = current;
+    }
+    _galleryImageCollections = nextMap;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void assignImagesToCollection(
+    Iterable<String> imageKeys,
+    String collectionId, {
+    bool replaceExisting = false,
+  }) {
+    if (!_galleryCollections.any((c) => c.id == collectionId)) return;
+    final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    var changed = false;
+    for (final key in imageKeys) {
+      final cur = replaceExisting
+          ? <String>[collectionId]
+          : <String>{...(nextMap[key] ?? const []), collectionId}.toList();
+      nextMap[key] = cur;
+      changed = true;
+    }
+    if (!changed) return;
+    _galleryImageCollections = nextMap;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void removeImagesFromCollection(
+    Iterable<String> imageKeys,
+    String collectionId,
+  ) {
+    final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    var changed = false;
+    for (final key in imageKeys) {
+      final cur = nextMap[key];
+      if (cur == null || !cur.contains(collectionId)) continue;
+      final remaining = cur.where((c) => c != collectionId).toList();
+      if (remaining.isEmpty) {
+        nextMap.remove(key);
+      } else {
+        nextMap[key] = remaining;
+      }
+      changed = true;
+    }
+    if (!changed) return;
+    _galleryImageCollections = nextMap;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setFavoriteImagesBatch(Iterable<String> paths, bool favorite) {
+    final targetPaths = paths.toSet();
+    if (targetPaths.isEmpty) return;
+    if (favorite) {
+      _favoriteImagePaths.addAll(targetPaths);
+    } else {
+      _favoriteImagePaths.removeAll(targetPaths);
+    }
+    _galleryItems = _galleryItems
+        .map(
+          (item) => targetPaths.contains(item.path)
+              ? item.copyWith(isFavorite: favorite)
+              : item,
+        )
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<int> deleteGalleryImagesBatch(Iterable<String> paths) async {
+    final targets = paths.toSet();
+    if (targets.isEmpty) return 0;
+    var deleted = 0;
+    final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    for (final path in targets) {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+      _favoriteImagePaths.remove(path);
+      nextMap.remove(galleryKeyForLocalPath(path));
+      deleted++;
+    }
+    _galleryImageCollections = nextMap;
+    _galleryItems = _galleryItems
+        .where((i) => !targets.contains(i.path))
+        .toList();
+    notifyListeners();
+    unawaited(_persist());
+    return deleted;
+  }
+
   Future<void> deleteGalleryImage(String path) async {
     final file = File(path);
     if (await file.exists()) {
       await file.delete();
     }
     _favoriteImagePaths.remove(path);
+    final key = galleryKeyForLocalPath(path);
+    if (_galleryImageCollections.containsKey(key)) {
+      _galleryImageCollections = Map<String, List<String>>.from(
+        _galleryImageCollections,
+      )..remove(key);
+    }
     _galleryItems = _galleryItems.where((i) => i.path != path).toList();
     notifyListeners();
     unawaited(_persist());
@@ -2930,6 +3554,10 @@ class AppController extends ChangeNotifier {
         snippets: _snippets,
         categories: _categories,
         presets: _presets,
+        stories: _stories,
+        storyEvents: _storyEvents,
+        galleryCollections: _galleryCollections,
+        galleryImageCollections: _galleryImageCollections,
         usageEvents: _usageEvents,
       ),
     );
@@ -2959,17 +3587,58 @@ class AppController extends ChangeNotifier {
       ...parsed.categories,
     ]);
 
+    final existingStoryIds = _stories.map((e) => e.id).toSet();
+    final mergedStories = [..._stories];
+    for (final st in parsed.stories) {
+      if (!existingStoryIds.contains(st.id)) {
+        mergedStories.add(st);
+      }
+    }
+
+    final existingColIds = _galleryCollections.map((e) => e.id).toSet();
+    final mergedCols = [..._galleryCollections];
+    for (final col in parsed.galleryCollections) {
+      if (!existingColIds.contains(col.id)) {
+        mergedCols.add(col);
+      }
+    }
+    final validColIds = mergedCols.map((e) => e.id).toSet();
+    final mergedGalleryMap = <String, List<String>>{
+      for (final e in _galleryImageCollections.entries)
+        e.key: List<String>.from(e.value),
+    };
+    for (final e in parsed.galleryImageCollections.entries) {
+      final combined = <String>{
+        ...(mergedGalleryMap[e.key] ?? const []),
+        ...e.value,
+      }.where(validColIds.contains).toList();
+      if (combined.isNotEmpty) {
+        mergedGalleryMap[e.key] = combined;
+      }
+    }
+
     final eventMap = {for (final e in _usageEvents) e.id: e};
     for (final e in parsed.events) {
       eventMap.putIfAbsent(e.id, () => e);
+    }
+
+    final storyEventMap = {for (final e in _storyEvents) e.id: e};
+    for (final e in parsed.storyEvents) {
+      storyEventMap.putIfAbsent(e.id, () => e);
     }
 
     _presets = mergedPresets;
     _snippets = mergedSnippets;
     _categories = mergedCats;
     _deletedCategoryNames.removeAll(mergedCats.map((c) => c.name));
+    _stories = mergedStories;
+    _galleryCollections = mergedCols;
+    _galleryImageCollections = mergedGalleryMap;
     _usageEvents = eventMap.values.toList()
       ..sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
+    _storyEvents = storyEventMap.values.toList()
+      ..sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
+    _storyContentVersion++;
 
     notifyListeners();
     unawaited(_persist());

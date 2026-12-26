@@ -3,7 +3,10 @@ import 'dart:math';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_destinations.dart';
+import '../../core/models/account_models.dart';
 import '../../core/models/generation_models.dart';
+import '../../core/models/story_models.dart';
 import '../../core/services/usage_analytics.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/responsive_pair.dart';
@@ -401,6 +404,131 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                     ),
                   ),
                 ],
+              );
+            },
+          ),
+
+          const SizedBox(height: 12),
+
+          // 2.5 Integrated Storytelling Stats & NovelAI Text Model Eligibility
+          Builder(
+            builder: (_) {
+              final totalStoryChars = c.stories.fold<int>(
+                0,
+                (acc, s) =>
+                    acc + StoryTextMetrics.analyze(s.content).effectiveChars,
+              );
+              final totalLore = c.stories.fold<int>(
+                0,
+                (acc, s) => acc + s.lorebook.length,
+              );
+              final totalArt = c.stories.fold<int>(
+                0,
+                (acc, s) => acc + s.illustrations.length,
+              );
+              bool unlocked(NaiTextModel m) {
+                if (sub == null || !sub.active) return false;
+                if (m.tierHint == 'Opus') {
+                  return sub.tier == SubscriptionTier.opus;
+                }
+                return sub.tier != SubscriptionTier.paper;
+              }
+
+              return SectionCard(
+                title: zh
+                    ? '故事写文概览与文本模型权益'
+                    : 'Storyteller Overview & Text Models',
+                subtitle: zh
+                    ? '统一汇总故事库创作规模、AI 续写次数，以及当前订阅对应的 NovelAI 写文模型可用状态'
+                    : 'Unified story library metrics, continuations, and NovelAI text model access',
+                trailing: FilledButton.tonalIcon(
+                  onPressed: () {
+                    c.setStudioMode(StudioWorkspaceMode.story);
+                    c.selectDestination(AppDestination.studio);
+                  },
+                  icon: const Icon(Icons.auto_stories_outlined, size: 15),
+                  label: Text(zh ? '前往写文' : 'Open Story'),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        _MiniStatPill(
+                          label: zh ? '故事总数' : 'Stories',
+                          value: '${c.stories.length}',
+                        ),
+                        _MiniStatPill(
+                          label: zh ? '累计正文' : 'Total Chars',
+                          value: '$totalStoryChars ${zh ? "字" : "chars"}',
+                        ),
+                        _MiniStatPill(
+                          label: zh ? 'AI 续写' : 'Continuations',
+                          value: '${c.storyEvents.length} ${zh ? "次" : "runs"}',
+                        ),
+                        _MiniStatPill(
+                          label: zh ? '设定集 / 插图' : 'Lore / Art',
+                          value: '$totalLore / $totalArt',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final m in NaiTextModel.values)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: unlocked(m)
+                                  ? const Color(0x1E4ADE80)
+                                  : palette.inputBg,
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(
+                                color: unlocked(m)
+                                    ? const Color(0x664ADE80)
+                                    : palette.hairline,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  unlocked(m)
+                                      ? Icons.check_circle_rounded
+                                      : Icons.lock_outline_rounded,
+                                  size: 12,
+                                  color: unlocked(m)
+                                      ? const Color(0xFF4ADE80)
+                                      : palette.mutedText,
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    '${m.id} (${m.tierHint})',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: StudioFonts.monoStyle(
+                                      size: 10.5,
+                                      color: unlocked(m)
+                                          ? const Color(0xFF4ADE80)
+                                          : palette.mutedText,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               );
             },
           ),
@@ -894,6 +1022,41 @@ class _AnlasBalanceTile extends StatelessWidget {
                     child: Container(height: 5, color: palette.hairline),
                   ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniStatPill extends StatelessWidget {
+  const _MiniStatPill({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.inputBg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.hairline),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: TextStyle(fontSize: 11, color: palette.mutedText)),
+          const SizedBox(width: 7),
+          Text(
+            value,
+            style: StudioFonts.monoStyle(
+              size: 12,
+              weight: FontWeight.w700,
+              color: Theme.of(context).colorScheme.onSurface,
             ),
           ),
         ],

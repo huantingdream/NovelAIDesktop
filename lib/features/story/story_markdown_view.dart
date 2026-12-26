@@ -82,66 +82,65 @@ class StoryMarkdownView extends StatelessWidget {
           : (selected) {
               onSelectionChanged!(selected?.plainText ?? '');
             },
-      child: Scrollbar(
+      // Do not wrap ListView.builder in an extra Scrollbar: MaterialScrollBehavior
+      // already attaches one native desktop scrollbar, so wrapping would draw two.
+      child: ListView.builder(
         controller: scrollController,
-        child: ListView.builder(
-          controller: scrollController,
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-          itemCount: blocks.length + (isStreaming ? 1 : 0),
-          itemBuilder: (ctx, index) {
-            if (index >= blocks.length) {
-              return Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 6, bottom: 24),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: primary,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          zh ? '正在续写中…' : 'Continuing story…',
-                          style: StudioFonts.storyStyle(
-                            preset: fontPreset,
-                            size: 12.5,
-                            height: 1.4,
-                            color: palette.mutedText,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            final block = blocks[index];
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        itemCount: blocks.length + (isStreaming ? 1 : 0),
+        itemBuilder: (ctx, index) {
+          if (index >= blocks.length) {
             return Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 760),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: _buildBlock(
-                    context,
-                    block,
-                    baseStyle: baseStyle,
-                    strut: strut,
-                    palette: palette,
-                    primary: primary,
-                    fg: fg,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 24),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: primary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        zh ? '正在续写中…' : 'Continuing story…',
+                        style: StudioFonts.storyStyle(
+                          preset: fontPreset,
+                          size: 12.5,
+                          height: 1.4,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             );
-          },
-        ),
+          }
+
+          final block = blocks[index];
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: _buildBlock(
+                  context,
+                  block,
+                  baseStyle: baseStyle,
+                  strut: strut,
+                  palette: palette,
+                  primary: primary,
+                  fg: fg,
+                ),
+              ),
+            ),
+          );
+        },
       ),
     );
   }

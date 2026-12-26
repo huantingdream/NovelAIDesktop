@@ -4,7 +4,9 @@ import 'package:crypto/crypto.dart';
 
 import '../models/account_models.dart';
 import '../models/drive_models.dart';
+import '../models/gallery_models.dart';
 import '../models/prompt_models.dart';
+import '../models/story_models.dart';
 import 'snippet_tree.dart';
 import 'storage_service.dart';
 
@@ -15,6 +17,10 @@ class DriveSyncPlan {
   final _snippets = <String, Snippet>{};
   final _categories = <String, SnippetCategory>{};
   final _events = <String, UsageEvent>{};
+  final _stories = <String, StoryDocument>{};
+  final _storyEvents = <String, StoryUsageEvent>{};
+  final _galleryCollections = <String, GalleryCollection>{};
+  final _galleryImageCollections = <String, Set<String>>{};
 
   DriveSyncPlan(StorageService storage, List<String> payloads) {
     for (final raw in payloads) {
@@ -23,6 +29,10 @@ class DriveSyncPlan {
         List<Snippet> snippets,
         List<SnippetCategory> categories,
         List<UsageEvent> events,
+        List<StoryDocument> stories,
+        List<StoryUsageEvent> storyEvents,
+        List<GalleryCollection> galleryCollections,
+        Map<String, List<String>> galleryImageCollections,
         BackupImportSummary summary,
       })
       data;
@@ -46,6 +56,24 @@ class DriveSyncPlan {
       }
       for (final e in data.events) {
         _events.putIfAbsent(e.id, () => e);
+      }
+      for (final st in data.stories) {
+        if ((_stories[st.id]?.updatedAtMs ?? -1) < st.updatedAtMs) {
+          _stories[st.id] = st;
+        }
+      }
+      for (final se in data.storyEvents) {
+        _storyEvents.putIfAbsent(se.id, () => se);
+      }
+      for (final gc in data.galleryCollections) {
+        if ((_galleryCollections[gc.id]?.updatedAtMs ?? -1) < gc.updatedAtMs) {
+          _galleryCollections[gc.id] = gc;
+        }
+      }
+      for (final entry in data.galleryImageCollections.entries) {
+        _galleryImageCollections
+            .putIfAbsent(entry.key, () => <String>{})
+            .addAll(entry.value);
       }
     }
   }
@@ -74,10 +102,14 @@ class DriveSyncPlan {
         if (a != null) {
           final left = encode(a)
             ..remove('createdAt')
-            ..remove('updatedAt');
+            ..remove('updatedAt')
+            ..remove('createdAtMs')
+            ..remove('updatedAtMs');
           final right = encode(b)
             ..remove('createdAt')
-            ..remove('updatedAt');
+            ..remove('updatedAt')
+            ..remove('createdAtMs')
+            ..remove('updatedAtMs');
           if (jsonEncode(left) == jsonEncode(right)) {
             result[entry.key] = merge(a, b);
             continue;
@@ -103,7 +135,9 @@ class DriveSyncPlan {
           if (jsonEncode(
                 encode(chosen)
                   ..remove('createdAt')
-                  ..remove('updatedAt'),
+                  ..remove('updatedAt')
+                  ..remove('createdAtMs')
+                  ..remove('updatedAtMs'),
               ) ==
               jsonEncode(left)) {
             result[entry.key] = chosen;
@@ -168,6 +202,46 @@ class DriveSyncPlan {
             !inUse.contains(c.name),
       );
     }
+    final stories = config.syncConfig
+        ? (combine(
+            'story',
+            local.stories,
+            _stories,
+            (s) => s.id,
+            (s) => s.toJson(),
+            (a, b) => b.updatedAtMs > a.updatedAtMs ? b : a,
+            time: (s) => s.updatedAtMs,
+            stamp: (s, t) => s.copyWith(updatedAtMs: t),
+          )..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs)))
+        : local.stories;
+    final galleryCollections = config.syncConfig
+        ? combine(
+            'galleryCollection',
+            local.galleryCollections,
+            _galleryCollections,
+            (g) => g.id,
+            (g) => g.toJson(),
+            (a, b) => b.updatedAtMs > a.updatedAtMs ? b : a,
+            time: (g) => g.updatedAtMs,
+            stamp: (g, t) => g.copyWith(updatedAtMs: t),
+          )
+        : local.galleryCollections;
+    final mergedGalleryMap = <String, List<String>>{
+      for (final e in local.galleryImageCollections.entries)
+        e.key: List<String>.from(e.value),
+    };
+    if (config.syncConfig) {
+      final validIds = galleryCollections.map((c) => c.id).toSet();
+      for (final entry in _galleryImageCollections.entries) {
+        final combined = <String>{
+          ...(mergedGalleryMap[entry.key] ?? const []),
+          ...entry.value,
+        }.where(validIds.contains).toList()..sort();
+        if (combined.isNotEmpty) {
+          mergedGalleryMap[entry.key] = combined;
+        }
+      }
+    }
     final events = config.syncStats
         ? (combine(
             'usage',
@@ -178,6 +252,16 @@ class DriveSyncPlan {
             (a, b) => a,
           )..sort((a, b) => b.timestampMs.compareTo(a.timestampMs)))
         : local.usageEvents;
+    final storyEvents = config.syncStats
+        ? (combine(
+            'storyUsage',
+            local.storyEvents,
+            _storyEvents,
+            (e) => e.id,
+            (e) => e.toJson(),
+            (a, b) => a,
+          )..sort((a, b) => b.timestampMs.compareTo(a.timestampMs)))
+        : local.storyEvents;
 
     final keys = differences.keys.toList()..sort();
     return DriveResolution(
@@ -191,6 +275,10 @@ class DriveSyncPlan {
             : categories,
         deletedCategoryNames: local.deletedCategoryNames,
         usageEvents: events,
+        stories: stories,
+        storyEvents: storyEvents,
+        galleryCollections: galleryCollections,
+        galleryImageCollections: mergedGalleryMap,
       ),
       conflicts: keys.length,
       // Remember only a digest of the unresolved pairs, never prompt text.
@@ -206,6 +294,8 @@ class DriveSyncPlan {
       presets: changed['preset'] ?? 0,
       snippets: changed['snippet'] ?? 0,
       events: changed['usage'] ?? 0,
+      stories: changed['story'] ?? 0,
+      galleryCollections: changed['galleryCollection'] ?? 0,
     );
   }
 }
@@ -218,6 +308,8 @@ class DriveResolution {
     required this.presets,
     required this.snippets,
     required this.events,
+    this.stories = 0,
+    this.galleryCollections = 0,
   });
   final AppPersistedState state;
   final int conflicts;
@@ -225,4 +317,6 @@ class DriveResolution {
   final int presets;
   final int snippets;
   final int events;
+  final int stories;
+  final int galleryCollections;
 }

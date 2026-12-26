@@ -9,6 +9,7 @@ import '../l10n/app_strings.dart';
 import '../models/account_models.dart';
 import '../models/ai_models.dart';
 import '../models/drive_models.dart';
+import '../models/gallery_models.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
 import '../models/story_models.dart';
@@ -37,10 +38,13 @@ class AppPersistedState {
     this.activeAiProfileId,
     this.usageEvents = const [],
     this.favoriteImagePaths = const {},
+    this.galleryCollections = const [],
+    this.galleryImageCollections = const {},
     this.customEstimateCost = 17,
     this.stories = const [],
     this.activeStoryId,
     this.storyConfig = const StoryGenerationConfig(),
+    this.storyEvents = const [],
   });
 
   final AppThemePreset themePreset;
@@ -63,10 +67,13 @@ class AppPersistedState {
   final String? activeAiProfileId;
   final List<UsageEvent> usageEvents;
   final Set<String> favoriteImagePaths;
+  final List<GalleryCollection> galleryCollections;
+  final Map<String, List<String>> galleryImageCollections;
   final int customEstimateCost;
   final List<StoryDocument> stories;
   final String? activeStoryId;
   final StoryGenerationConfig storyConfig;
+  final List<StoryUsageEvent> storyEvents;
 }
 
 class BackupImportSummary {
@@ -74,12 +81,16 @@ class BackupImportSummary {
     required this.importedPresets,
     required this.importedSnippets,
     required this.importedEvents,
+    this.importedStories = 0,
+    this.importedGalleryCollections = 0,
     required this.sourceKind,
   });
 
   final int importedPresets;
   final int importedSnippets;
   final int importedEvents;
+  final int importedStories;
+  final int importedGalleryCollections;
   final String sourceKind;
 }
 
@@ -139,10 +150,24 @@ class StorageService {
           (json['favoriteImagePaths'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toSet();
+      final galleryCollections =
+          (json['galleryCollections'] as List<dynamic>? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .map(GalleryCollection.fromJson)
+              .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+              .toList();
+      final galleryImageCollections = _parseImageCollectionMap(
+        json['galleryImageCollections'],
+      );
       final stories = (json['stories'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(StoryDocument.fromJson)
           .where((s) => s.id.isNotEmpty)
+          .toList();
+      final storyEvents = (json['storyEvents'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(StoryUsageEvent.fromJson)
+          .where((e) => e.id.isNotEmpty)
           .toList();
 
       return AppPersistedState(
@@ -188,6 +213,8 @@ class StorageService {
         activeAiProfileId: json['activeAiProfileId']?.toString(),
         usageEvents: usageEvents,
         favoriteImagePaths: favorites,
+        galleryCollections: galleryCollections,
+        galleryImageCollections: galleryImageCollections,
         customEstimateCost: (json['customEstimateCost'] as num?)?.toInt() ?? 17,
         stories: stories.isEmpty ? defaultStarterStories() : stories,
         activeStoryId: json['activeStoryId']?.toString(),
@@ -196,6 +223,7 @@ class StorageService {
                 json['storyConfig'] as Map<String, dynamic>,
               )
             : const StoryGenerationConfig(),
+        storyEvents: storyEvents,
       );
     } catch (_) {
       return _defaultInitialState();
@@ -228,10 +256,18 @@ class StorageService {
       'activeAiProfileId': state.activeAiProfileId,
       'usageEvents': state.usageEvents.map((e) => e.toJson()).toList(),
       'favoriteImagePaths': state.favoriteImagePaths.toList(),
+      if (state.galleryCollections.isNotEmpty)
+        'galleryCollections': state.galleryCollections
+            .map((e) => e.toJson())
+            .toList(),
+      if (state.galleryImageCollections.isNotEmpty)
+        'galleryImageCollections': state.galleryImageCollections,
       'customEstimateCost': state.customEstimateCost,
       'stories': state.stories.map((e) => e.toJson()).toList(),
       'activeStoryId': state.activeStoryId,
       'storyConfig': state.storyConfig.toJson(),
+      if (state.storyEvents.isNotEmpty)
+        'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
     };
     final encoded = jsonEncode(payload);
     _saveQueue = _saveQueue.catchError((_) {}).then((_) async {
@@ -269,10 +305,38 @@ class StorageService {
           'file': state.archive.fileTemplate,
         },
         'snippetCategories': state.categories.map((e) => e.toJson()).toList(),
+        if (state.galleryCollections.isNotEmpty)
+          'galleryCollections': state.galleryCollections
+              .map((e) => e.toJson())
+              .toList(),
+        if (state.galleryImageCollections.isNotEmpty)
+          'galleryImageCollections': state.galleryImageCollections,
       },
       'events': state.usageEvents.map((e) => e.toJson()).toList(),
+      if (state.stories.isNotEmpty)
+        'stories': state.stories.map((e) => e.toJson()).toList(),
+      if (state.storyEvents.isNotEmpty)
+        'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  static Map<String, List<String>> _parseImageCollectionMap(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, List<String>>{};
+    for (final entry in raw.entries) {
+      final k = entry.key.toString().trim();
+      if (k.isEmpty) continue;
+      final list = (entry.value as List<dynamic>? ?? const [])
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+      if (list.isNotEmpty) {
+        out[k] = list;
+      }
+    }
+    return out;
   }
 
   /// Imports JSON backup from either NovelAI Desktop or `novelai-chrome-assistant`.
@@ -281,6 +345,10 @@ class StorageService {
     List<Snippet> snippets,
     List<SnippetCategory> categories,
     List<UsageEvent> events,
+    List<StoryDocument> stories,
+    List<StoryUsageEvent> storyEvents,
+    List<GalleryCollection> galleryCollections,
+    Map<String, List<String>> galleryImageCollections,
     BackupImportSummary summary,
   })
   parseBackupJson(String rawJson) {
@@ -333,15 +401,48 @@ class StorageService {
             .where((e) => e.id.isNotEmpty)
             .toList();
 
+    final rawStories = (decoded['stories'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StoryDocument.fromJson)
+        .where((s) => s.id.isNotEmpty)
+        .toList();
+
+    final rawStoryEvents =
+        (decoded['storyEvents'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(StoryUsageEvent.fromJson)
+            .where((e) => e.id.isNotEmpty)
+            .toList();
+
+    final rawGalleryCollections =
+        ((prefsMap?['galleryCollections'] as List<dynamic>?) ??
+                (decoded['galleryCollections'] as List<dynamic>?) ??
+                const [])
+            .whereType<Map<String, dynamic>>()
+            .map(GalleryCollection.fromJson)
+            .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+            .toList();
+
+    final rawGalleryMap = _parseImageCollectionMap(
+      prefsMap?['galleryImageCollections'] ??
+          decoded['galleryImageCollections'],
+    );
+
     return (
       presets: rawPresets,
       snippets: rawSnippets,
       categories: rawCategories,
       events: rawEvents,
+      stories: rawStories,
+      storyEvents: rawStoryEvents,
+      galleryCollections: rawGalleryCollections,
+      galleryImageCollections: rawGalleryMap,
       summary: BackupImportSummary(
         importedPresets: rawPresets.length,
         importedSnippets: rawSnippets.length,
         importedEvents: rawEvents.length,
+        importedStories: rawStories.length,
+        importedGalleryCollections: rawGalleryCollections.length,
         sourceKind: kind,
       ),
     );

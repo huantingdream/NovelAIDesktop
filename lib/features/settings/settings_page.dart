@@ -1,7 +1,5 @@
 import 'dart:async';
-import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +8,8 @@ import '../../core/constants/app_constants.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/models/ai_models.dart';
 import '../../core/models/drive_models.dart';
+import '../../core/platform/desktop_platform.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
@@ -48,6 +48,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     final c = widget.controller;
+    _section = c.settingsTabIndex;
     _dirTemplateCtrl = TextEditingController(text: c.archive.dirTemplate);
     _fileTemplateCtrl = TextEditingController(text: c.archive.fileTemplate);
     _driveClientIdCtrl = TextEditingController(text: c.drive.clientId);
@@ -58,10 +59,19 @@ class _SettingsPageState extends State<SettingsPage> {
     _textBaseCtrl = TextEditingController(text: c.textBaseUrl);
     _proxyUrlCtrl = TextEditingController(text: c.proxy.customUrl);
     _proxyBypassCtrl = TextEditingController(text: c.proxy.bypassHosts);
+    c.addListener(_syncControllerTab);
+  }
+
+  void _syncControllerTab() {
+    final target = widget.controller.settingsTabIndex;
+    if (mounted && _section != target) {
+      setState(() => _section = target);
+    }
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_syncControllerTab);
     _dirTemplateCtrl.dispose();
     _fileTemplateCtrl.dispose();
     _driveClientIdCtrl.dispose();
@@ -76,62 +86,104 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _pickSaveFolder() async {
-    final path = await getDirectoryPath();
-    if (path == null) return;
+    final zh = widget.controller.strings.zh;
+    final path = await FileTransferService.pickWritableDirectory();
+    if (path == null) {
+      if (DesktopPlatform.isMobile && mounted) {
+        showStudioFeedback(
+          context,
+          zh
+              ? '移动端固定使用应用安全目录保存图片，无需手动切换目录'
+              : 'Mobile uses the app-managed storage folder automatically.',
+        );
+      }
+      return;
+    }
     widget.controller.updateArchiveConfig(
       widget.controller.archive.copyWith(saveRootDir: path),
     );
   }
 
   Future<void> _exportBackup() async {
-    final zh = widget.controller.strings.zh;
-    final location = await getSaveLocation(
-      suggestedName:
-          'NovelAI-Desktop-backup-${DateTime.now().millisecondsSinceEpoch}.json',
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'JSON', extensions: ['json']),
-      ],
-    );
-    if (location == null) return;
-    final jsonText = widget.controller.exportBackupJson();
-    await File(location.path).writeAsString(jsonText, flush: true);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final jsonText = c.exportBackupJson();
+    final fileName =
+        'NovelAI-Desktop-backup-${DateTime.now().millisecondsSinceEpoch}.json';
+    try {
+      final saved = await FileTransferService.saveTextFile(
+        suggestedName: fileName,
+        acceptedTypeGroups: const [FileTransferService.jsonTypeGroup],
+        content: jsonText,
+        fallbackRootDir: c.effectiveSaveRootDir,
+        mobileSubdir: 'Backups',
+      );
+      if (saved == null || !mounted) return;
+      if (saved.savedToAppStorage) {
+        await showSavedExportSheet(
+          context,
+          title: zh ? '备份 JSON 已导出' : 'Backup JSON Exported',
+          savedPath: saved.path,
+          content: jsonText,
+          shareSubject: fileName,
+          zh: zh,
+          extraNote: zh ? '不包含任何密码、Token 或 API Key。可直接点下方复制全文或发送到其他设备。' : 'Excludes all passwords, tokens, and API keys. Copy or share directly below.',
+        );
+      } else {
+        showStudioFeedback(
+          context,
           zh
-              ? '备份已导出至 ${location.path}（不包含任何密码或 API Key）'
-              : 'Backup exported to ${location.path}',
-        ),
-      ),
+              ? '备份已导出至 ${saved.path}（不包含任何密码或 API Key）'
+              : 'Backup exported to ${saved.path}',
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showStudioFeedback(context, e.toString());
+    }
+  }
+
+  void _applyImportedBackupJson(String raw) {
+    final zh = widget.controller.strings.zh;
+    final summary = widget.controller.importBackupJson(raw);
+    if (!mounted) return;
+    showStudioFeedback(
+      context,
+      zh
+          ? '导入成功（来源 ${summary.sourceKind}）：预设 ${summary.importedPresets} 套，词块 ${summary.importedSnippets} 条，故事 ${summary.importedStories} 篇，画廊分类 ${summary.importedGalleryCollections} 个，统计 ${summary.importedEvents} 批'
+          : 'Imported ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedStories} stories, ${summary.importedGalleryCollections} albums, ${summary.importedEvents} events',
+      duration: const Duration(milliseconds: 3500),
     );
   }
 
   Future<void> _importBackup() async {
-    final zh = widget.controller.strings.zh;
-    final file = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(label: 'JSON', extensions: ['json']),
-      ],
-    );
-    if (file == null) return;
     try {
-      final raw = await File(file.path).readAsString();
-      final summary = widget.controller.importBackupJson(raw);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            zh
-                ? '导入成功（来源 ${summary.sourceKind}）：预设 ${summary.importedPresets} 套，词块 ${summary.importedSnippets} 条，统计 ${summary.importedEvents} 批'
-                : 'Imported ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedEvents} events',
-          ),
-        ),
+      final file = await FileTransferService.pickTextFile(
+        acceptedTypeGroups: const [FileTransferService.jsonTypeGroup],
       );
+      if (file == null) return;
+      _applyImportedBackupJson(file.content);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.toString())));
+      showStudioFeedback(context, e.toString());
+    }
+  }
+
+  Future<void> _importBackupFromPaste() async {
+    final zh = widget.controller.strings.zh;
+    final raw = await showPasteImportDialog(
+      context,
+      title: zh ? '粘贴备份 JSON 导入' : 'Import Backup JSON from Text',
+      hintText: zh ? '粘贴 NovelAI Studio 或 Chrome 助手导出的完整 JSON 备份文本...' : 'Paste full JSON backup text from NovelAI Studio or Chrome assistant...',
+      confirmLabel: zh ? '解析并导入' : 'Import JSON',
+      zh: zh,
+    );
+    if (raw == null || raw.isEmpty || !mounted) return;
+    try {
+      _applyImportedBackupJson(raw);
+    } catch (e) {
+      if (!mounted) return;
+      showStudioFeedback(context, e.toString());
     }
   }
 
@@ -155,6 +207,10 @@ class _SettingsPageState extends State<SettingsPage> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 20,
+          ),
           title: Text(
             existing == null
                 ? (zh ? '新增 AI 接口配置' : 'Add AI Provider Profile')
@@ -196,38 +252,37 @@ class _SettingsPageState extends State<SettingsPage> {
                         .toList(),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: nameCtrl,
-                          decoration: InputDecoration(
-                            labelText: zh ? '配置名称' : 'Name',
-                          ),
-                        ),
+                  ResponsivePair(
+                    minRowWidth: 360,
+                    spacing: 10,
+                    secondFlex: 1,
+                    first: TextField(
+                      controller: nameCtrl,
+                      decoration: InputDecoration(
+                        labelText: zh ? '配置名称' : 'Name',
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: DropdownButtonFormField<AiProtocol>(
-                          initialValue: protocol,
-                          isExpanded: true,
-                          decoration: InputDecoration(
-                            labelText: zh ? '协议' : 'Protocol',
-                          ),
-                          items: AiProtocol.values
-                              .map(
-                                (p) => DropdownMenuItem(
-                                  value: p,
-                                  child: Text(zh ? p.zhLabel : p.enLabel),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (v) {
-                            if (v != null) setS(() => protocol = v);
-                          },
-                        ),
+                    ),
+                    second: DropdownButtonFormField<AiProtocol>(
+                      initialValue: protocol,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: zh ? '协议' : 'Protocol',
                       ),
-                    ],
+                      items: AiProtocol.values
+                          .map(
+                            (p) => DropdownMenuItem(
+                              value: p,
+                              child: Text(
+                                zh ? p.zhLabel : p.enLabel,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setS(() => protocol = v);
+                      },
+                    ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
@@ -238,55 +293,52 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: modelCtrl,
-                          decoration: InputDecoration(
-                            labelText: zh ? '模型名称' : 'Model',
-                          ),
-                        ),
+                  ResponsivePair(
+                    minRowWidth: 340,
+                    spacing: 8,
+                    first: TextField(
+                      controller: modelCtrl,
+                      decoration: InputDecoration(
+                        labelText: zh ? '模型名称' : 'Model',
                       ),
-                      const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: fetching
-                            ? null
-                            : () async {
+                    ),
+                    second: OutlinedButton(
+                      onPressed: fetching
+                          ? null
+                          : () async {
+                              setS(() {
+                                fetching = true;
+                                statusMsg = null;
+                              });
+                              try {
+                                final tmp = AiProfile(
+                                  id: '',
+                                  name: nameCtrl.text,
+                                  protocol: protocol,
+                                  baseUrl: baseUrlCtrl.text,
+                                  model: modelCtrl.text,
+                                  apiKey: keyCtrl.text,
+                                );
+                                final list = await widget.controller
+                                    .fetchAiModels(tmp);
                                 setS(() {
-                                  fetching = true;
-                                  statusMsg = null;
+                                  fetchedModels = list;
+                                  statusMsg = zh
+                                      ? '拉取成功：共 ${list.length} 个模型'
+                                      : 'Fetched ${list.length} models';
                                 });
-                                try {
-                                  final tmp = AiProfile(
-                                    id: '',
-                                    name: nameCtrl.text,
-                                    protocol: protocol,
-                                    baseUrl: baseUrlCtrl.text,
-                                    model: modelCtrl.text,
-                                    apiKey: keyCtrl.text,
-                                  );
-                                  final list = await widget.controller
-                                      .fetchAiModels(tmp);
-                                  setS(() {
-                                    fetchedModels = list;
-                                    statusMsg = zh
-                                        ? '拉取成功：共 ${list.length} 个模型'
-                                        : 'Fetched ${list.length} models';
-                                  });
-                                } catch (e) {
-                                  setS(() => statusMsg = e.toString());
-                                } finally {
-                                  setS(() => fetching = false);
-                                }
-                              },
-                        child: Text(
-                          fetching
-                              ? (zh ? '拉取中...' : 'Loading...')
-                              : (zh ? '拉取模型' : 'Fetch Models'),
-                        ),
+                              } catch (e) {
+                                setS(() => statusMsg = e.toString());
+                              } finally {
+                                setS(() => fetching = false);
+                              }
+                            },
+                      child: Text(
+                        fetching
+                            ? (zh ? '拉取中...' : 'Loading...')
+                            : (zh ? '拉取模型' : 'Fetch Models'),
                       ),
-                    ],
+                    ),
                   ),
                   if (fetchedModels.isNotEmpty) ...[
                     const SizedBox(height: 8),
@@ -321,7 +373,10 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       OutlinedButton.icon(
                         onPressed: testing
@@ -356,15 +411,10 @@ class _SettingsPageState extends State<SettingsPage> {
                               : (zh ? '测试连接' : 'Test Connection'),
                         ),
                       ),
-                      const SizedBox(width: 10),
                       if (statusMsg != null)
-                        Expanded(
-                          child: Text(
-                            statusMsg!,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(ctx).textTheme.bodySmall,
-                          ),
+                        Text(
+                          statusMsg!,
+                          style: Theme.of(ctx).textTheme.bodySmall,
                         ),
                     ],
                   ),
@@ -414,11 +464,15 @@ class _SettingsPageState extends State<SettingsPage> {
       children: [
         Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          padding: EdgeInsets.symmetric(
+            horizontal: MediaQuery.sizeOf(context).width < 480 ? 10 : 18,
+            vertical: 10,
+          ),
           color: StudioPalette.of(context).panelBg,
           child: Align(
             alignment: Alignment.centerLeft,
             child: StudioSegment<int>(
+              compact: MediaQuery.sizeOf(context).width < 480,
               items: [
                 (
                   value: 0,
@@ -442,14 +496,19 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
               selected: _section,
-              onChanged: (v) => setState(() => _section = v),
+              onChanged: (v) {
+                setState(() => _section = v);
+                c.setSettingsTabIndex(v);
+              },
             ),
           ),
         ),
         const Divider(height: 1),
         Expanded(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(20),
+            padding: EdgeInsets.all(
+              MediaQuery.sizeOf(context).width < 520 ? 12 : 20,
+            ),
             child: switch (_section) {
               0 => _buildAppearanceTab(context, c, zh),
               1 => _buildArchiveTab(context, c, zh),
@@ -497,70 +556,79 @@ class _SettingsPageState extends State<SettingsPage> {
             style: Theme.of(context).textTheme.labelLarge,
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: AppThemePreset.values.map((preset) {
-              final selected = c.themePreset == preset;
-              return GestureDetector(
-                onTap: () => c.setThemePreset(preset),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  width: 178,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: selected ? palette.accentSoft : palette.elevatedBg,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: selected ? primary : palette.hairline,
-                      width: selected ? 1.6 : 1,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: preset.previewBg,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: preset.previewAccent,
-                            width: 3,
+          LayoutBuilder(
+            builder: (ctx, box) {
+              final cardW = box.maxWidth < 380
+                  ? (box.maxWidth - 10) / 2
+                  : 178.0;
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: AppThemePreset.values.map((preset) {
+                  final selected = c.themePreset == preset;
+                  return GestureDetector(
+                    onTap: () => c.setThemePreset(preset),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: cardW,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? palette.accentSoft
+                            : palette.elevatedBg,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: selected ? primary : palette.hairline,
+                          width: selected ? 1.6 : 1,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: preset.previewBg,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: preset.previewAccent,
+                                width: 3,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              zh ? preset.zhLabel : preset.enLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelMedium
-                                  ?.copyWith(fontWeight: FontWeight.w700),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  zh ? preset.zhLabel : preset.enLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelMedium
+                                      ?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  zh ? preset.zhDesc : preset.enDesc,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.labelSmall
+                                      ?.copyWith(
+                                        fontSize: 10.5,
+                                        color: palette.mutedText,
+                                      ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              zh ? preset.zhDesc : preset.enDesc,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: Theme.of(context).textTheme.labelSmall
-                                  ?.copyWith(
-                                    fontSize: 10.5,
-                                    color: palette.mutedText,
-                                  ),
-                            ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
+                    ),
+                  );
+                }).toList(),
               );
-            }).toList(),
+            },
           ),
           const SizedBox(height: 18),
           Text(
@@ -667,24 +735,61 @@ class _SettingsPageState extends State<SettingsPage> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.folder_outlined),
                   title: Text(zh ? '本地存图根目录' : 'Save Root Directory'),
-                  subtitle: Text(c.effectiveSaveRootDir),
+                  subtitle: Text(
+                    DesktopPlatform.isMobile
+                        ? '${c.effectiveSaveRootDir}\n${zh ? "移动端由应用专属安全目录托管，可在系统「文件」App 或画廊中直接管理" : "Managed inside app storage; browse directly in Gallery or Files app"}'
+                        : c.effectiveSaveRootDir,
+                  ),
                 ),
                 second: Wrap(
                   alignment: WrapAlignment.end,
                   spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    OutlinedButton(
-                      onPressed: _pickSaveFolder,
-                      child: Text(zh ? '选择目录' : 'Choose Folder'),
-                    ),
-                    TextButton(
-                      onPressed: c.effectiveSaveRootDir.isEmpty
-                          ? null
-                          : () => PlatformOpener.openDirectory(
-                              c.effectiveSaveRootDir,
-                            ),
-                      child: Text(zh ? '打开' : 'Open'),
-                    ),
+                    if (!DesktopPlatform.isMobile) ...[
+                      OutlinedButton(
+                        onPressed: _pickSaveFolder,
+                        child: Text(zh ? '选择目录' : 'Choose Folder'),
+                      ),
+                      TextButton(
+                        onPressed: c.effectiveSaveRootDir.isEmpty
+                            ? null
+                            : () => PlatformOpener.openDirectory(
+                                c.effectiveSaveRootDir,
+                              ),
+                        child: Text(zh ? '打开' : 'Open'),
+                      ),
+                    ] else ...[
+                      OutlinedButton.icon(
+                        onPressed: c.effectiveSaveRootDir.isEmpty
+                            ? null
+                            : () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: c.effectiveSaveRootDir),
+                                );
+                                if (!context.mounted) return;
+                                showStudioFeedback(
+                                  context,
+                                  zh ? '已复制本地存图目录路径' : 'Copied save directory',
+                                );
+                              },
+                        icon: const Icon(Icons.copy_rounded, size: 14),
+                        label: Text(zh ? '复制路径' : 'Copy Path'),
+                      ),
+                      if (c.archive.saveRootDir.trim().isNotEmpty)
+                        TextButton(
+                          onPressed: () {
+                            c.updateArchiveConfig(
+                              c.archive.copyWith(saveRootDir: ''),
+                            );
+                            showStudioFeedback(
+                              context,
+                              zh ? '已恢复为默认安全目录' : 'Reset to default directory',
+                            );
+                          },
+                          child: Text(zh ? '恢复默认' : 'Reset Default'),
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -752,8 +857,8 @@ class _SettingsPageState extends State<SettingsPage> {
               ? 'Google Drive 原图直传与云同步'
               : 'Google Drive Upload & Cloud Sync',
           subtitle: zh
-              ? '支持同时直传原图 PNG 到 Google Drive，并跨设备同步预设、词块与统计（兼容 Chrome 插件同步目录，支持自动无感续期）'
-              : 'Direct PNG upload + cross-device sync for presets, snippets & stats (compatible with Chrome assistant)',
+              ? '支持同时直传原图 PNG 到 Google Drive，并跨设备同步预设、词块、故事、画廊分类与统计（兼容 Chrome 插件同步目录，支持自动无感续期）'
+              : 'Direct PNG upload + cross-device sync for presets, snippets, stories, gallery albums & stats',
           trailing: drive.isConnected
               ? Wrap(
                   spacing: 6,
@@ -879,8 +984,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   child: Text(
                     zh
-                        ? '配置方法：在 Google Cloud 控制台启用 Google Drive API → 创建类型为「桌面应用 (Desktop app)」的 OAuth 2.0 客户端 → 填入客户端 ID（与密钥）后点击连接即可，使用本机 127.0.0.1 回调，无需配置重定向 URI，授权后自动续期。'
-                        : 'Setup: Enable Google Drive API in Google Cloud Console → Create a Desktop app OAuth 2.0 Client → Paste Client ID (& Secret) and click Connect.',
+                        ? '配置方法：在 Google Cloud 控制台启用 Google Drive API → 创建类型为「桌面应用 (Desktop app)」的 OAuth 2.0 客户端 → 填入客户端 ID（与密钥）后点击连接即可，使用本机 127.0.0.1 回调，无需配置重定向 URI，授权后自动续期。${DesktopPlatform.isMobile ? "（手机端在浏览器点击同意后若未自动跳转，请切回本应用；也可点「复制授权链接」在常用浏览器打开。）" : ""}'
+                        : 'Setup: Enable Google Drive API in Google Cloud Console → Create a Desktop app OAuth 2.0 Client → Paste Client ID (& Secret) and click Connect.${DesktopPlatform.isMobile ? " (On mobile, switch back to this app after approving in the browser, or tap Copy Auth Link.)" : ""}',
                     style: Theme.of(context).textTheme.bodySmall
                         ?.copyWith(height: 1.45),
                   ),
@@ -1734,8 +1839,8 @@ class _SettingsPageState extends State<SettingsPage> {
         SectionCard(
           title: zh ? '便携备份与 Chrome 助手迁移' : 'Portable Backup & Migration',
           subtitle: zh
-              ? '完全兼容 novelai-chrome-assistant 导出的 JSON 备份，可一键将 Chrome 插件里的预设、词块与统计迁移到桌面端（导出不含任何密码或 API Key）'
-              : 'Compatible with novelai-chrome-assistant JSON backups. Exports never include secrets.',
+              ? '完全兼容 novelai-chrome-assistant 导出的 JSON 备份，支持文件或粘贴剪贴板迁移预设、词块、故事、画廊分类与统计（导出不含任何密码或 API Key）'
+              : 'Compatible with novelai-chrome-assistant JSON backups via file or clipboard paste. Exports never include secrets.',
           child: Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -1743,9 +1848,12 @@ class _SettingsPageState extends State<SettingsPage> {
               FilledButton.icon(
                 onPressed: _importBackup,
                 icon: const Icon(Icons.file_upload_outlined, size: 18),
-                label: Text(
-                  zh ? '导入备份 JSON（支持 Chrome 插件）' : 'Import Backup JSON',
-                ),
+                label: Text(zh ? '导入备份 JSON（文件）' : 'Import Backup JSON'),
+              ),
+              OutlinedButton.icon(
+                onPressed: _importBackupFromPaste,
+                icon: const Icon(Icons.content_paste_rounded, size: 17),
+                label: Text(zh ? '粘贴 JSON 导入' : 'Paste JSON'),
               ),
               OutlinedButton.icon(
                 onPressed: _exportBackup,

@@ -703,9 +703,17 @@ class _FramelessTopBar extends StatelessWidget {
                 const SizedBox(width: 8),
                 StudioTopPill(
                   icon: Icons.undo_rounded,
-                  label: zh ? '撤回续写' : 'Undo',
+                  label: zh ? '撤回' : 'Undo',
                   accent: true,
                   onTap: controller.undoLastStoryContinuation,
+                ),
+              ],
+              if (controller.canRedoStory) ...[
+                const SizedBox(width: 4),
+                StudioTopPill(
+                  icon: Icons.redo_rounded,
+                  label: zh ? '重做' : 'Redo',
+                  onTap: controller.redoLastStoryChange,
                 ),
               ],
             ],
@@ -883,6 +891,31 @@ class _MobileTopBar extends StatelessWidget {
                   ?.copyWith(fontWeight: FontWeight.w700),
             ),
           const SizedBox(width: 4),
+          if (dest == AppDestination.studio &&
+              (controller.studioMode == StudioWorkspaceMode.image
+                  ? controller.canUndoStudio
+                  : controller.canUndoStory)) ...[
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              tooltip: zh ? '撤回' : 'Undo',
+              icon: Icon(
+                Icons.undo_rounded,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              onPressed: () {
+                if (controller.studioMode == StudioWorkspaceMode.image) {
+                  controller.undoStudioChange();
+                } else {
+                  controller.undoLastStoryContinuation();
+                }
+                showStudioFeedback(context, zh ? '已撤回上一步改动' : 'Undone');
+              },
+            ),
+            const SizedBox(width: 2),
+          ],
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,

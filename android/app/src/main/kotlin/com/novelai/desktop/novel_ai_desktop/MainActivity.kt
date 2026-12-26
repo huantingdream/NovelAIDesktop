@@ -33,6 +33,34 @@ class MainActivity : FlutterActivity() {
                 "getSystemProxy" -> {
                     result.success(readAndroidSystemProxy())
                 }
+                "shareText" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val text = (args?.get("text") as? String).orEmpty()
+                    val subject = (args?.get("subject") as? String).orEmpty()
+                    if (text.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            if (subject.isNotEmpty()) {
+                                putExtra(Intent.EXTRA_SUBJECT, subject)
+                            }
+                        }
+                        val chooser = Intent.createChooser(
+                            sendIntent,
+                            subject.ifEmpty { "NovelAI Studio" }
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(chooser)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
                 "openPath", "revealFile" -> {
                     result.success(false)
                 }
