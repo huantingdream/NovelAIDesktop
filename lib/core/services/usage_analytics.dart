@@ -74,6 +74,8 @@ class DetailedUsageInsights {
   final List<ModelUsageSlice> modelSlices;
   final List<HeatmapDay> heatmap91Days;
 
+  int get unknownCostImages => totalImages - freeImages - paidImages;
+
   double get freeRatio =>
       totalImages > 0 ? (freeImages / totalImages).clamp(0.0, 1.0) : 0.0;
 }
@@ -212,7 +214,7 @@ abstract final class UsageAnalytics {
       totalCost += cost;
       if (cost > 0) {
         paidImages += e.count;
-      } else {
+      } else if (e.cost == 0) {
         freeImages += e.count;
       }
       if (e.timestampMs >= sevenDaysAgoMs) {

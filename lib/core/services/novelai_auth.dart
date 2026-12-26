@@ -173,7 +173,7 @@ class NovelAiAuthService {
     );
   }
 
-  /// Fetches subscription tier and Anlas balance for either a Persistent API
+  /// Fetches subscription tier, Anlas and optional Opus usage for a Persistent API
   /// Token (`pst-...`) or a login `accessToken` JWT.
   /// Automatically tries `image.novelai.net/user/subscription`, `/user/data`,
   /// and fallback hosts so endpoint migrations never break login.
@@ -181,28 +181,50 @@ class NovelAiAuthService {
     String token, {
     String? accountHint,
   }) async {
+    final data = await _fetchAccountJson(token, const [
+      '/user/subscription',
+      '/user/data',
+    ], '账号订阅');
+    return _parseSubscriptionJson(data, accountHint: accountHint);
+  }
+
+  Future<AccountPriority> fetchPriority(String token) async =>
+      AccountPriority.fromJson(
+        await _fetchAccountJson(token, const ['/user/priority'], '任务优先级'),
+      );
+
+  Future<AccountInformation> fetchAccountInformation(String token) async =>
+      AccountInformation.fromJson(
+        await _fetchAccountJson(token, const ['/user/information'], '账号信息'),
+      );
+
+  /// Server error bodies and network exceptions may contain personal data.
+  Future<Map<String, dynamic>> _fetchAccountJson(
+    String token,
+    List<String> paths,
+    String label,
+  ) async {
     final cleanToken = token.trim();
     if (cleanToken.isEmpty) {
       throw const NovelAiAuthException('Token 不能为空');
     }
 
-    final bases = _candidateBases(apiBaseUrl);
-    final paths = ['/user/subscription', '/user/data'];
-    http.Response? lastResp;
-
-    for (final base in bases) {
+    for (final base in _candidateBases(apiBaseUrl)) {
       for (final path in paths) {
-        final uri = Uri.parse('$base$path');
-        final response = await _client
-            .get(
-              uri,
-              headers: {
-                'Authorization': 'Bearer $cleanToken',
-                'Accept': 'application/json',
-              },
-            )
-            .timeout(const Duration(seconds: 20));
-        lastResp = response;
+        final http.Response response;
+        try {
+          response = await _client
+              .get(
+                Uri.parse('$base$path'),
+                headers: {
+                  'Authorization': 'Bearer $cleanToken',
+                  'Accept': 'application/json',
+                },
+              )
+              .timeout(const Duration(seconds: 20));
+        } catch (_) {
+          throw NovelAiAuthException('无法连接 NovelAI$label接口，请检查网络或代理设置。');
+        }
 
         if (response.statusCode == 404) continue;
         if (response.statusCode == 401 || response.statusCode == 403) {
@@ -212,37 +234,39 @@ class NovelAiAuthService {
           );
         }
         if (response.statusCode >= 200 && response.statusCode < 300) {
-          final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-          return _parseSubscriptionJson(
-            decoded,
-            cleanToken: cleanToken,
-            accountHint: accountHint,
-          );
+          try {
+            final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+            if (decoded is Map<String, dynamic>) return decoded;
+          } on FormatException {
+            // Do not include the raw response in the error.
+          }
+          throw NovelAiAuthException('NovelAI$label接口返回格式异常。');
         }
         throw NovelAiAuthException(
-          '获取账号订阅失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
+          '获取$label失败 (HTTP ${response.statusCode})',
           statusCode: response.statusCode,
         );
       }
     }
 
     throw NovelAiAuthException(
-      '账号订阅接口返回 404（请检查「设置 → 接口与迁移」中的 API 地址是否为 https://image.novelai.net）',
-      statusCode: lastResp?.statusCode ?? 404,
+      '$label接口返回 404（请检查「设置 → 接口与迁移」中的 API 地址是否为 https://image.novelai.net）',
+      statusCode: 404,
     );
   }
 
   static AccountSubscription _parseSubscriptionJson(
     Map<String, dynamic> decoded, {
-    required String cleanToken,
     String? accountHint,
   }) {
     final sub = decoded['subscription'] is Map<String, dynamic>
         ? decoded['subscription'] as Map<String, dynamic>
         : decoded;
-    final info = decoded['information'] is Map<String, dynamic>
-        ? decoded['information'] as Map<String, dynamic>
-        : decoded;
+    final info = decoded['information'];
+    final priority = decoded['priority'];
+    final information = info is Map<String, dynamic>
+        ? AccountInformation.fromJson(info)
+        : null;
 
     final tierInt = (sub['tier'] as num?)?.toInt() ?? 0;
     final active = sub['active'] == true;
@@ -254,12 +278,10 @@ class NovelAiAuthService {
     final purchased =
         (trainingSteps['purchasedTrainingSteps'] as num?)?.toInt() ?? 0;
 
-    final emailHint = info['plainTextEmail']?.toString().trim();
-    final resolvedHint = (accountHint != null && accountHint.isNotEmpty)
-        ? accountHint
-        : (emailHint != null && emailHint.isNotEmpty
-              ? emailHint
-              : _maskToken(cleanToken));
+    final resolvedHint =
+        AccountInformation.maskEmail(accountHint) ??
+        information?.maskedEmail ??
+        'API Token';
 
     DateTime? expiresAt;
     if (expiresAtRaw != null && expiresAtRaw > 0) {
@@ -274,9 +296,21 @@ class NovelAiAuthService {
       active: active,
       fixedAnlas: fixed,
       purchasedAnlas: purchased,
+      usage: OpusUsage.tryFromJson(sub['usage']),
       expiresAt: expiresAt,
       checkedAt: DateTime.now(),
       accountHint: resolvedHint,
+      isGracePeriod: sub['isGracePeriod'] is bool ? sub['isGracePeriod'] : null,
+      perks: SubscriptionPerks.tryFromJson(sub['perks']),
+      accountType: sub['accountType'] is int ? sub['accountType'] : null,
+      isNewCustomer: sub['isNewCustomer'] is bool ? sub['isNewCustomer'] : null,
+      isPaypal: sub['isPaypal'] is bool ? sub['isPaypal'] : null,
+      paymentProcessor: PaymentDetails.processorName(sub['paymentProcessor']),
+      paymentDetails: PaymentDetails.tryFromJson(sub['paymentProcessorData']),
+      priority: priority is Map<String, dynamic>
+          ? AccountPriority.fromJson(priority)
+          : null,
+      information: information,
     );
   }
 
@@ -296,11 +330,6 @@ class NovelAiAuthService {
 
   static String _cleanBase(String url) =>
       url.trim().replaceAll(RegExp(r'/+$'), '');
-
-  static String _maskToken(String token) {
-    if (token.length <= 12) return 'API Token';
-    return '${token.substring(0, 6)}...${token.substring(token.length - 4)}';
-  }
 
   static String _extractError(String body) {
     try {

@@ -111,8 +111,21 @@ class AppController extends ChangeNotifier {
   String _imageBaseUrl = NovelAiImageService.defaultImageBaseUrl;
   String _textBaseUrl = NovelAiTextService.defaultTextBaseUrl;
   AccountSubscription? _subscription;
+  AccountPriority? _accountPriority;
+  AccountInformation? _accountInformation;
+  DateTime? _priorityCheckedAt;
+  DateTime? _informationCheckedAt;
+  Object? _accountDetailsRequest;
+  bool _accountDetailsRefreshFailed = false;
   bool _isAuthenticating = false;
   int _authRequest = 0;
+  static const _subscriptionInterval = Duration(minutes: 5);
+  Timer? _subscriptionTimer;
+  DateTime? _nextSubscriptionCheck;
+  Completer<void>? _subscriptionRefresh;
+  bool _subscriptionRefreshFailed = false;
+  bool _subscriptionPaused = false;
+  bool _refreshAfterGeneration = false;
   String? _authError;
 
   // Generation studio state
@@ -242,7 +255,19 @@ class AppController extends ChangeNotifier {
   String get imageBaseUrl => _imageBaseUrl;
   String get textBaseUrl => _textBaseUrl;
   AccountSubscription? get subscription => _subscription;
+  AccountPriority? get accountPriority => _accountPriority;
+  AccountInformation? get accountInformation => _accountInformation;
+  bool get accountDetailsLoading => _accountDetailsRequest != null;
+  bool get accountDetailsRefreshFailed => _accountDetailsRefreshFailed;
   bool get isAuthenticating => _isAuthenticating;
+  bool get subscriptionRefreshFailed => _subscriptionRefreshFailed;
+  bool get subscriptionStale {
+    final checked = _subscription?.checkedAt;
+    if (checked == null || _subscriptionRefreshFailed) return true;
+    final age = DateTime.now().difference(checked);
+    return age > _subscriptionInterval * 2 || age < const Duration(minutes: -1);
+  }
+
   String? get authError => _authError;
 
   GenerationConfig get config => _config;
@@ -497,6 +522,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _subscriptionTimer?.cancel();
     _driveAutoSyncTimer?.cancel();
     for (final n in _cloudThumbNotifiers.values) {
       n.dispose();
@@ -583,6 +609,9 @@ class AppController extends ChangeNotifier {
   void selectDestination(AppDestination dest) {
     if (_destination == dest) return;
     _destination = dest;
+    if (dest == AppDestination.account) {
+      unawaited(_loadAccountDetailsIfNeeded());
+    }
     notifyListeners();
     if (dest == AppDestination.gallery) {
       unawaited(refreshGallery());
@@ -712,7 +741,144 @@ class AppController extends ChangeNotifier {
 
   // ---- Account & Authentication ----
 
+  void _clearAccountDetails() {
+    _accountDetailsRequest = null;
+    _priorityCheckedAt = null;
+    _informationCheckedAt = null;
+    _accountDetailsRefreshFailed = false;
+    _accountPriority = null;
+    _accountInformation = null;
+  }
+
+  void _acceptSubscription(AccountSubscription next) {
+    _subscription = next;
+    // A /user/data fallback can supply either or both sets of details.
+    final now = DateTime.now();
+    _priorityCheckedAt = next.priority == null ? null : now;
+    _informationCheckedAt = next.information == null ? null : now;
+    if (next.priority != null || next.information != null) {
+      _accountDetailsRequest = null;
+      _accountPriority = next.priority ?? _accountPriority;
+      _accountInformation = next.information ?? _accountInformation;
+      _accountDetailsRefreshFailed = false;
+    }
+  }
+
+  // The account page stays mounted offstage. Only fetch these optional fields
+  // when it is visible, independently of login, quota polling and persistence.
+  Future<void> _loadAccountDetailsIfNeeded() async {
+    if (_disposed ||
+        _subscriptionPaused ||
+        _destination != AppDestination.account ||
+        _novelAiToken.trim().isEmpty ||
+        _isAuthenticating ||
+        _subscriptionRefresh != null ||
+        accountDetailsLoading) {
+      return;
+    }
+    final now = DateTime.now();
+    bool due(DateTime? last) {
+      if (last == null) return true;
+      final age = now.difference(last);
+      return age.isNegative || age >= _subscriptionInterval;
+    }
+
+    final priority = due(_priorityCheckedAt);
+    final information = due(_informationCheckedAt);
+    if (!priority && !information) return;
+    final request = _accountDetailsRequest = Object();
+    final service = _authService;
+    final token = _novelAiToken;
+    bool current() => !_disposed && identical(request, _accountDetailsRequest);
+    var failed = false;
+    Future<void> load<T>(
+      Future<T> Function() read,
+      void Function(T) apply,
+    ) async {
+      final T value;
+      try {
+        value = await read();
+      } catch (_) {
+        // Retain the last reading for this section. Never surface raw responses.
+        failed = true;
+        return;
+      }
+      if (current()) {
+        apply(value);
+        notifyListeners();
+      }
+    }
+
+    await Future.wait([
+      if (priority)
+        load(() => service.fetchPriority(token), (v) => _accountPriority = v),
+      if (information)
+        load(
+          () => service.fetchAccountInformation(token),
+          (v) => _accountInformation = v,
+        ),
+    ]);
+    if (!current()) return;
+    _accountDetailsRequest = null;
+    _accountDetailsRefreshFailed = failed;
+    final completedAt = DateTime.now();
+    if (priority) _priorityCheckedAt = completedAt;
+    if (information) _informationCheckedAt = completedAt;
+    notifyListeners();
+  }
+
+  void _resetSubscriptionRefresh() {
+    _clearAccountDetails();
+    _subscriptionTimer?.cancel();
+    _nextSubscriptionCheck = null;
+    _subscriptionRefresh = null;
+    _refreshAfterGeneration = false;
+    _subscriptionRefreshFailed = false;
+  }
+
+  void _scheduleSubscriptionRefresh() {
+    _subscriptionTimer?.cancel();
+    _nextSubscriptionCheck = null;
+    if (!_subscriptionRefreshFailed) unawaited(_loadAccountDetailsIfNeeded());
+    final sub = _subscription;
+    if (_disposed ||
+        !isLoggedIn ||
+        (sub != null && (!sub.active || sub.tier != SubscriptionTier.opus))) {
+      return;
+    }
+    final delay = _subscriptionRefreshFailed
+        ? _subscriptionInterval * 2
+        : _subscriptionInterval;
+    _nextSubscriptionCheck = DateTime.now().add(delay);
+    if (!_subscriptionPaused) _armSubscriptionTimer(delay);
+  }
+
+  void _armSubscriptionTimer(Duration delay) {
+    _subscriptionTimer = Timer(delay, () {
+      unawaited(refreshSubscription(silent: true));
+    });
+  }
+
+  void setSubscriptionPollingPaused(bool paused) {
+    if (_disposed || _subscriptionPaused == paused) return;
+    _subscriptionPaused = paused;
+    _subscriptionTimer?.cancel();
+    final due = _nextSubscriptionCheck;
+    if (paused) return;
+    final remaining = due?.difference(DateTime.now());
+    if (remaining != null &&
+        (remaining <= Duration.zero ||
+            subscriptionStale && !_subscriptionRefreshFailed)) {
+      unawaited(refreshSubscription(silent: true));
+    } else {
+      if (remaining != null) _armSubscriptionTimer(remaining);
+      unawaited(_loadAccountDetailsIfNeeded());
+      if (accountDetailsLoading) notifyListeners();
+    }
+  }
+
   Future<void> loginWithToken(String token) async {
+    _resetSubscriptionRefresh();
     final request = ++_authRequest;
     _isAuthenticating = true;
     _authError = null;
@@ -721,7 +887,7 @@ class AppController extends ChangeNotifier {
       final sub = await _authService.fetchSubscription(token.trim());
       if (_disposed || request != _authRequest) return;
       _prepareLogin(token.trim());
-      _subscription = sub;
+      _acceptSubscription(sub);
       await _persist();
     } catch (e) {
       if (_disposed || request != _authRequest) return;
@@ -730,6 +896,7 @@ class AppController extends ChangeNotifier {
     } finally {
       if (!_disposed && request == _authRequest) {
         _isAuthenticating = false;
+        _scheduleSubscriptionRefresh();
         notifyListeners();
       }
     }
@@ -739,6 +906,7 @@ class AppController extends ChangeNotifier {
     required String email,
     required String password,
   }) async {
+    _resetSubscriptionRefresh();
     final request = ++_authRequest;
     _isAuthenticating = true;
     _authError = null;
@@ -755,7 +923,7 @@ class AppController extends ChangeNotifier {
       );
       if (_disposed || request != _authRequest) return;
       _prepareLogin(accessToken);
-      _subscription = sub;
+      _acceptSubscription(sub);
       await _persist();
     } catch (e) {
       if (_disposed || request != _authRequest) return;
@@ -764,13 +932,27 @@ class AppController extends ChangeNotifier {
     } finally {
       if (!_disposed && request == _authRequest) {
         _isAuthenticating = false;
+        _scheduleSubscriptionRefresh();
         notifyListeners();
       }
     }
   }
 
   Future<void> refreshSubscription({bool silent = false}) async {
-    if (_disposed || !isLoggedIn || _isAuthenticating) return;
+    if (_disposed || !isLoggedIn) return;
+    final inFlight = _subscriptionRefresh;
+    if (inFlight != null) {
+      if (!silent && !_isAuthenticating) {
+        _isAuthenticating = true;
+        _authError = null;
+        notifyListeners();
+      }
+      return inFlight.future;
+    }
+    if (_isAuthenticating) return;
+    _subscriptionTimer?.cancel();
+    _nextSubscriptionCheck = null;
+    final pending = _subscriptionRefresh = Completer<void>();
     final request = ++_authRequest;
     if (!silent) {
       _isAuthenticating = true;
@@ -783,15 +965,30 @@ class AppController extends ChangeNotifier {
         accountHint: _subscription?.accountHint,
       );
       if (_disposed || request != _authRequest) return;
-      _subscription = subscription;
-      await _persist();
+      // A poll with no balance or quota change should not rewrite the library.
+      final changed =
+          jsonEncode(_subscription?.toJson()?..remove('checkedAt')) !=
+          jsonEncode(subscription.toJson()..remove('checkedAt'));
+      _acceptSubscription(subscription);
+      _subscriptionRefreshFailed = false;
+      if (changed) await _persist();
     } catch (e) {
-      if (!_disposed && request == _authRequest && !silent) {
-        _authError = e.toString();
+      if (!_disposed && request == _authRequest) {
+        _subscriptionRefreshFailed = true;
+        if (_isAuthenticating) _authError = e.toString();
       }
     } finally {
+      pending.complete();
       if (!_disposed && request == _authRequest) {
-        if (!silent) _isAuthenticating = false;
+        _subscriptionRefresh = null;
+        _isAuthenticating = false;
+        // A request started before generation completed can carry old usage.
+        if (_refreshAfterGeneration) {
+          _refreshAfterGeneration = false;
+          unawaited(refreshSubscription(silent: true));
+        } else {
+          _scheduleSubscriptionRefresh();
+        }
         notifyListeners();
       }
     }
@@ -803,6 +1000,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> logout() async {
     _authRequest++;
+    _resetSubscriptionRefresh();
     _isAuthenticating = false;
     _novelAiToken = '';
     _subscription = null;
@@ -816,9 +1014,21 @@ class AppController extends ChangeNotifier {
     required String imageUrl,
     String? textUrl,
   }) {
+    final previousApi = _apiBaseUrl;
     _apiBaseUrl = apiUrl.trim().isEmpty
         ? NovelAiAuthService.defaultApiBaseUrl
         : apiUrl.trim();
+    if (_apiBaseUrl != previousApi) {
+      if (_subscriptionRefresh != null) {
+        // A pending quota check belongs to the previous API endpoint.
+        _authRequest++;
+        _resetSubscriptionRefresh();
+        _isAuthenticating = false;
+        _scheduleSubscriptionRefresh();
+      } else {
+        _clearAccountDetails();
+      }
+    }
     _imageBaseUrl = imageUrl.trim().isEmpty
         ? NovelAiImageService.defaultImageBaseUrl
         : imageUrl.trim();
@@ -1325,6 +1535,11 @@ class AppController extends ChangeNotifier {
         }
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
+          if (_storyConfig.backend != StoryEngineBackend.customAi) {
+            _priorityCheckedAt = null;
+            _informationCheckedAt = null;
+            unawaited(_loadAccountDetailsIfNeeded());
+          }
           final modelLabel = _storyConfig.backend == StoryEngineBackend.customAi
               ? (activeAiProfile?.model ?? 'custom-ai')
               : _storyConfig.model.id;
@@ -1969,6 +2184,7 @@ class AppController extends ChangeNotifier {
     }
 
     final snapshotConfig = _config;
+    final usageAtStart = subscriptionStale ? null : _subscription?.usage;
     final isOpus =
         _subscription?.tier == SubscriptionTier.opus &&
         (_subscription?.active ?? false);
@@ -2069,6 +2285,7 @@ class AppController extends ChangeNotifier {
             : NovelAiImageService.estimateAnlasCost(
                 snapshotConfig,
                 isOpus: isOpus,
+                usage: usageAtStart,
               );
         _usageEvents = [
           UsageEvent(
@@ -2081,7 +2298,11 @@ class AppController extends ChangeNotifier {
           ..._usageEvents,
         ];
         await _persist();
-        unawaited(refreshSubscription(silent: true));
+        if (_subscriptionRefresh != null) {
+          _refreshAfterGeneration = true;
+        } else {
+          unawaited(refreshSubscription(silent: true));
+        }
         if (_archive.autoSave) {
           unawaited(refreshGallery());
         }

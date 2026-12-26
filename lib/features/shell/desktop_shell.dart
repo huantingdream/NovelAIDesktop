@@ -73,10 +73,15 @@ class _DesktopShellState extends State<DesktopShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      widget.controller.setSubscriptionPollingPaused(true);
+    }
     if (state == AppLifecycleState.hidden) {
       widget.controller.flushPendingPersist();
     }
     if (state == AppLifecycleState.resumed) {
+      widget.controller.setSubscriptionPollingPaused(false);
       unawaited(widget.controller.refreshSystemProxy());
     }
   }
@@ -122,6 +127,7 @@ class _DesktopShellState extends State<DesktopShell>
                 ? '已拖入解析「${file.name}」参数并载入创作台'
                 : 'Imported metadata from ${file.name} into Studio',
           ),
+          persist: false,
           action: SnackBarAction(
             label: zh ? '撤回' : 'Undo',
             onPressed: widget.controller.undoStudioChange,
@@ -180,6 +186,28 @@ class _DesktopShellState extends State<DesktopShell>
 
   @override
   Widget build(BuildContext context) {
+    // The shell owns the Scaffold, including notices already visible during a
+    // resize. Leave the transparent margins available for clicks underneath.
+    final width = MediaQuery.sizeOf(context).width;
+    final side = ((width - 368) / 2).clamp(12.0, double.infinity);
+    final c = widget.controller;
+    // Once a side margin fits the inspector at its widest (340 px), the
+    // notice can sit beside it. The compact layout has a full-width footer.
+    final aboveControls =
+        side < 340 &&
+        c.destination == AppDestination.studio &&
+        c.studioMode == StudioWorkspaceMode.image;
+    final bottom = aboveControls
+        ? (c.isClientQueueBatchRunning ? 120.0 : 64.0)
+        : 14.0;
+    return SnackBarTheme(
+      data: SnackBarTheme.of(context)
+          .copyWith(insetPadding: EdgeInsets.fromLTRB(side, 0, side, bottom)),
+      child: _buildWorkspace(context),
+    );
+  }
+
+  Widget _buildWorkspace(BuildContext context) {
     final c = widget.controller;
     final currentIdx = c.destination.index;
     _mountedPages.add(currentIdx);
@@ -753,6 +781,9 @@ class _FramelessTopBar extends StatelessWidget {
           TopBarAccountCapsule(
             isLoggedIn: controller.isLoggedIn,
             subscription: sub,
+            showUsage:
+                !controller.subscriptionStale &&
+                MediaQuery.sizeOf(context).width >= 1180,
             zh: zh,
             onTap: () => controller.selectDestination(AppDestination.account),
           ),
@@ -943,6 +974,7 @@ class _MobileTopBar extends StatelessWidget {
               child: TopBarAccountCapsule(
                 isLoggedIn: controller.isLoggedIn,
                 subscription: controller.subscription,
+                showUsage: !controller.subscriptionStale,
                 zh: zh,
                 onTap: () =>
                     controller.selectDestination(AppDestination.account),

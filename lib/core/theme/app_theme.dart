@@ -583,6 +583,9 @@ abstract final class AppTheme {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        actionOverflowThreshold: 0.45,
+        actionTextColor: const Color(0xFFBED1FF),
+        elevation: 5,
         backgroundColor: isDark
             ? const Color(0xFF1E2233)
             : const Color(0xFF1A1E2B),
@@ -592,7 +595,10 @@ abstract final class AppTheme {
           color: Colors.white,
           fontSize: 12,
         ),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0x24FFFFFF)),
+        ),
       ),
     );
   }

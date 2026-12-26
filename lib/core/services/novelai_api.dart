@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
 
+import '../models/account_models.dart';
 import '../models/generation_models.dart';
 import 'png_metadata.dart';
 
@@ -284,6 +285,7 @@ class NovelAiImageService {
   static GenerationBillingEstimate estimateBilling(
     GenerationConfig config, {
     required bool isOpus,
+    OpusUsage? usage,
   }) {
     final pixels = config.width * config.height;
     final baseSteps = config.effectiveSteps;
@@ -317,6 +319,31 @@ class NovelAiImageService {
         config.nSamples == 1 &&
         config.isSingleImageOpusStandardEligible) {
       if (config.model.opusFreePolicy == OpusFreePolicy.rechargingQuota) {
+        // The API rounds the displayed percent. Only isNegative says that
+        // quota cannot be used, including when extra usage is present.
+        if (usage?.isNegative == true) {
+          return GenerationBillingEstimate(
+            kind: GenerationBillingKind.paidAnlas,
+            anlasCost: rawAnlas,
+            zhBadge: '~$rawAnlas Anlas',
+            enBadge: '~$rawAnlas Anlas',
+            zhNote: 'V5 额度暂不可用，预计消耗约 $rawAnlas Anlas，实际以服务端结算为准',
+            enNote: 'V5 quota unavailable. Estimated cost: ~$rawAnlas Anlas.',
+          );
+        }
+        if (usage != null) {
+          final extra = usage.purchasedPercent;
+          return GenerationBillingEstimate(
+            kind: GenerationBillingKind.opusQuotaFree,
+            anlasCost: 0,
+            zhBadge: 'V5 余 ${usage.percent}%',
+            enBadge: 'V5 ${usage.percent}%',
+            zhNote:
+                'V5 常规剩余 ${usage.percent}%${extra > 0 ? '，额外 $extra%' : ''}。额度不足时会扣 Anlas',
+            enNote:
+                'V5 ${usage.percent}% left${extra > 0 ? ', $extra% extra' : ''}. Anlas apply if depleted.',
+          );
+        }
         return GenerationBillingEstimate(
           kind: GenerationBillingKind.opusQuotaFree,
           anlasCost: 0,
@@ -406,11 +433,18 @@ class NovelAiImageService {
     );
   }
 
-  /// Estimates Anlas cost for UI preview (exact billing is decided by NovelAI).
-  static int estimateAnlasCost(
+  /// A stale or absent V5 reading cannot confirm a zero-cost generation.
+  static int? estimateAnlasCost(
     GenerationConfig config, {
     required bool isOpus,
-  }) => estimateBilling(config, isOpus: isOpus).anlasCost;
+    OpusUsage? usage,
+  }) {
+    final estimate = estimateBilling(config, isOpus: isOpus, usage: usage);
+    if (usage == null && estimate.kind == GenerationBillingKind.opusQuotaFree) {
+      return null;
+    }
+    return estimate.anlasCost;
+  }
 
   static String _extractError(String body) {
     try {

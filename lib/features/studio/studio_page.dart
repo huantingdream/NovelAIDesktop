@@ -98,19 +98,15 @@ class _StudioPageState extends State<StudioPage> {
   Future<void> _onGenerate() async {
     final zh = widget.controller.strings.zh;
     if (!widget.controller.isLoggedIn) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            zh
-                ? '请先在「用量」页登录 NovelAI 或填写 Persistent API Token'
-                : 'Please sign in or configure your Persistent API Token first',
-          ),
-          action: SnackBarAction(
-            label: zh ? '前往登录' : 'Sign In',
-            onPressed: () =>
-                widget.controller.selectDestination(AppDestination.account),
-          ),
-        ),
+      final c = widget.controller;
+      showStudioFeedback(
+        context,
+        zh
+            ? '请先在「用量」页登录 NovelAI 或填写 Persistent API Token'
+            : 'Please sign in or configure your Persistent API Token first',
+        actionLabel: zh ? '前往登录' : 'Sign In',
+        onAction: () => c.selectDestination(AppDestination.account),
+        haptic: false,
       );
       return;
     }
@@ -260,15 +256,13 @@ class _StudioPageState extends State<StudioPage> {
       if (hasChar)
         (zh ? '角色 #${resolvedRoleIdx + 1}' : 'Role #${resolvedRoleIdx + 1}'),
     ];
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 1800),
-        content: Text(
-          zh
-              ? '已按词块归属加入「${bundle.title}」→ ${dests.join(' + ')}'
-              : 'Routed ${bundle.title} → ${dests.join(' + ')}',
-        ),
-      ),
+    showStudioFeedback(
+      context,
+      zh
+          ? '已按词块归属加入「${bundle.title}」→ ${dests.join(' + ')}'
+          : 'Routed ${bundle.title} → ${dests.join(' + ')}',
+      duration: const Duration(milliseconds: 1800),
+      haptic: false,
     );
   }
 
@@ -481,6 +475,7 @@ class _StudioPageState extends State<StudioPage> {
             final billing = NovelAiImageService.estimateBilling(
               cfg,
               isOpus: isOpus,
+              usage: c.subscriptionStale ? null : c.subscription?.usage,
             );
 
             return Column(
@@ -559,7 +554,7 @@ class _StudioPageState extends State<StudioPage> {
                                 : (c.isGenerating
                                       ? (zh ? '正在生成...' : 'Generating...')
                                       : (zh ? '立即生图' : 'Generate')),
-                            costBadge: billing.badge(zh),
+                            costBadge: _generationBadge(billing, zh),
                             loading: c.isGenerating,
                             onTap: _onGenerate,
                           ),
@@ -1427,6 +1422,15 @@ class _StudioPageState extends State<StudioPage> {
     }
   }
 
+  String _generationBadge(GenerationBillingEstimate billing, bool zh) {
+    final c = widget.controller;
+    if (billing.kind == GenerationBillingKind.opusQuotaFree &&
+        (c.subscriptionStale || c.subscription?.usage == null)) {
+      return zh ? 'V5 额度未知' : 'V5 quota unknown';
+    }
+    return billing.badge(zh);
+  }
+
   Widget _buildParamsInspector(BuildContext context) {
     final c = widget.controller;
     final cfg = c.config;
@@ -1436,7 +1440,11 @@ class _StudioPageState extends State<StudioPage> {
     final isOpus =
         c.subscription?.tier == SubscriptionTier.opus &&
         (c.subscription?.active ?? false);
-    final billing = NovelAiImageService.estimateBilling(cfg, isOpus: isOpus);
+    final billing = NovelAiImageService.estimateBilling(
+      cfg,
+      isOpus: isOpus,
+      usage: c.subscriptionStale ? null : c.subscription?.usage,
+    );
 
     return Material(
       color: palette.panelBg,
@@ -2023,7 +2031,7 @@ class _StudioPageState extends State<StudioPage> {
                       : (c.isGenerating
                             ? (zh ? '正在生成...' : 'Generating...')
                             : (zh ? '立即生图' : 'Generate')),
-                  costBadge: billing.badge(zh),
+                  costBadge: _generationBadge(billing, zh),
                   loading: c.isGenerating,
                   onTap: _onGenerate,
                 ),

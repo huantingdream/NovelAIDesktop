@@ -87,12 +87,8 @@ class TierVisualStyle {
           icon: Icons.stars_rounded,
           zhTitle: 'Scroll 高级会员',
           enTitle: 'Scroll Tier',
-          zhPerks: const ['Kayra & Clio 写文', '8K 长上下文', '1,000 月度 Anlas'],
-          enPerks: const [
-            'Kayra & Clio Story',
-            '8K Context',
-            '1,000 Monthly Anlas',
-          ],
+          zhPerks: const ['Kayra & Clio 写文', '1,000 月度 Anlas'],
+          enPerks: const ['Kayra & Clio Story', '1,000 Monthly Anlas'],
           prestigious: true,
         );
       case SubscriptionTier.tablet:
@@ -143,12 +139,14 @@ class TopBarAccountCapsule extends StatefulWidget {
     required this.subscription,
     required this.zh,
     required this.onTap,
+    this.showUsage = false,
   });
 
   final bool isLoggedIn;
   final AccountSubscription? subscription;
   final bool zh;
   final VoidCallback onTap;
+  final bool showUsage;
 
   @override
   State<TopBarAccountCapsule> createState() => _TopBarAccountCapsuleState();
@@ -215,7 +213,13 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
     final style = TierVisualStyle.of(tier, active: active, isDark: isDark);
     final isOpus = active && tier == SubscriptionTier.opus;
     final balance = sub?.totalAnlas ?? 0;
-    final label = '${tier.enLabel}${isOpus ? " ★" : ""} · $balance Anlas';
+    final usage = isOpus && widget.showUsage ? sub?.usage : null;
+    final quota = usage == null
+        ? ''
+        : usage.isNegative
+        ? (widget.zh ? ' · V5 暂不可用' : ' · V5 unavailable')
+        : ' · V5 ${usage.percent}%${usage.purchasedPercent > 0 ? ' + ${usage.purchasedPercent}%' : ''}';
+    final label = '${tier.enLabel}${isOpus ? " ★" : ""} · $balance Anlas$quota';
     final labelStyle = StudioFonts.monoStyle(
       size: 11,
       weight: style.prestigious ? FontWeight.w700 : FontWeight.w500,
@@ -311,6 +315,12 @@ class MembershipTierCard extends StatelessWidget {
     final active = subscription?.active ?? false;
     final style = TierVisualStyle.of(tier, active: active, isDark: isDark);
     final isOpus = active && tier == SubscriptionTier.opus;
+    final contextTokens = subscription?.perks?.contextTokens;
+    final perks = [
+      ...style.perks(zh),
+      if (contextTokens != null)
+        zh ? '上下文 $contextTokens tokens' : '$contextTokens context tokens',
+    ];
 
     return Container(
       padding: const EdgeInsets.all(13),
@@ -414,7 +424,7 @@ class MembershipTierCard extends StatelessWidget {
             spacing: 5,
             runSpacing: 5,
             children: [
-              for (final perk in style.perks(zh))
+              for (final perk in perks)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 7,

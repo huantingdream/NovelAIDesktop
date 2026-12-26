@@ -70,7 +70,7 @@ void showStudioFeedback(
   String message, {
   String? actionLabel,
   VoidCallback? onAction,
-  Duration duration = const Duration(milliseconds: 2200),
+  Duration? duration,
   bool haptic = true,
 }) {
   if (haptic && DesktopPlatform.isMobile) {
@@ -78,21 +78,15 @@ void showStudioFeedback(
   }
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return;
+  final hasAction = actionLabel != null && onAction != null;
   messenger.clearSnackBars();
   messenger.showSnackBar(
     SnackBar(
-      content: Text(message),
+      content: Text(message, maxLines: 4, overflow: TextOverflow.ellipsis),
       persist: false,
-      duration: duration,
-      action: (actionLabel != null && onAction != null)
-          ? SnackBarAction(
-              label: actionLabel,
-              textColor: Theme.of(context)
-                  .snackBarTheme
-                  .contentTextStyle
-                  ?.color,
-              onPressed: onAction,
-            )
+      duration: duration ?? Duration(milliseconds: hasAction ? 4000 : 2200),
+      action: hasAction
+          ? SnackBarAction(label: actionLabel, onPressed: onAction)
           : null,
     ),
   );
@@ -107,21 +101,12 @@ void showDeleteUndo(
   if (DesktopPlatform.isMobile) {
     unawaited(HapticFeedback.mediumImpact());
   }
-  final messenger = ScaffoldMessenger.maybeOf(context);
-  if (messenger == null) return;
-  messenger.clearSnackBars();
-  messenger.showSnackBar(
-    SnackBar(
-      content: Text(zh ? '已删除「$name」' : 'Deleted'),
-      // SnackBars with an action otherwise stay open indefinitely.
-      persist: false,
-      duration: const Duration(seconds: 4),
-      action: SnackBarAction(
-        label: zh ? '撤销' : 'Undo',
-        textColor: Theme.of(context).snackBarTheme.contentTextStyle?.color,
-        onPressed: onUndo,
-      ),
-    ),
+  showStudioFeedback(
+    context,
+    zh ? '已删除「$name」' : 'Deleted',
+    actionLabel: zh ? '撤销' : 'Undo',
+    onAction: onUndo,
+    haptic: false,
   );
 }
 

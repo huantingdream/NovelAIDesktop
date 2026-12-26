@@ -403,17 +403,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     final zh = c.strings.zh;
     final removed = c.deleteStory(story.id);
     if (removed == null || !mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          zh ? '已删除故事「${removed.title}」' : 'Deleted "${removed.title}"',
-        ),
-        action: SnackBarAction(
-          label: zh ? '撤销' : 'Undo',
-          onPressed: () => c.restoreStory(removed),
-        ),
-      ),
+    showStudioFeedback(
+      context,
+      zh ? '已删除故事「${removed.title}」' : 'Deleted "${removed.title}"',
+      actionLabel: zh ? '撤销' : 'Undo',
+      onAction: () => c.restoreStory(removed),
+      haptic: false,
     );
   }
 

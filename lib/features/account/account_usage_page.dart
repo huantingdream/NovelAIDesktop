@@ -14,6 +14,8 @@ import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/tier_badge.dart';
 import '../../shared/widgets/usage_charts.dart';
+import 'account_details.dart';
+import 'anlas_balance_tile.dart';
 
 class AccountUsagePage extends StatefulWidget {
   const AccountUsagePage({super.key, required this.controller});
@@ -140,23 +142,37 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
               (
                 label: zh ? '付费 Anlas 出图' : 'Paid Anlas',
                 value: insights.paidImages,
-                ratio: 1.0 - insights.freeRatio,
+                ratio: insights.paidImages / insights.totalImages,
                 color: colorScheme.primary,
+              ),
+            if (insights.unknownCostImages > 0)
+              (
+                label: zh ? '费用未知' : 'Unknown cost',
+                value: insights.unknownCostImages,
+                ratio: insights.unknownCostImages / insights.totalImages,
+                color: palette.mutedText,
               ),
           ];
 
     final expiresHint = () {
-      final exp = sub?.expiresAt;
-      if (exp == null) {
-        return (sub?.active ?? false)
-            ? (zh ? '生效中' : 'Active')
+      if (sub != null && sub.isGracePeriod == true) {
+        return sub.active
+            ? (zh ? '宽限期内，订阅仍生效' : 'Active during the grace period')
+            : (zh ? '宽限期内，订阅未生效' : 'Inactive during the grace period');
+      }
+      final remaining = sub?.expiresAt?.difference(DateTime.now());
+      if (sub?.active != true) {
+        return remaining != null && remaining <= Duration.zero
+            ? (zh ? '已过期' : 'Expired')
             : (zh ? '未激活' : 'Inactive');
       }
-      final daysLeft = exp.difference(DateTime.now()).inDays;
-      if (daysLeft >= 0) {
-        return zh ? '剩余 $daysLeft 天到期' : '$daysLeft days left';
+      if (remaining == null) return zh ? '生效中' : 'Active';
+      if (remaining <= Duration.zero) {
+        return zh ? '上次检查时生效，请刷新余额' : 'Active at last check. Try Refresh.';
       }
-      return zh ? '已过期' : 'Expired';
+      final daysLeft = remaining.inDays;
+      if (daysLeft == 0) return zh ? '不足 1 天到期' : 'Less than a day left';
+      return zh ? '剩余 $daysLeft 天到期' : '$daysLeft days left';
     }();
 
     return SingleChildScrollView(
@@ -286,8 +302,11 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
             )
           else
             SectionCard(
-              title: zh ? '账号概览与实时余额' : 'Account & Live Balance',
-              subtitle: sub?.accountHint ?? 'Persistent API Token',
+              title: zh ? '账号概览与余额' : 'Account & Balance',
+              subtitle:
+                  c.accountInformation?.maskedEmail ??
+                  AccountInformation.maskEmail(sub?.accountHint) ??
+                  (zh ? '已登录 NovelAI' : 'Signed in to NovelAI'),
               trailing: Wrap(
                 spacing: 6,
                 children: [
@@ -322,23 +341,37 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                   ),
                 ],
               ),
-              child: ResponsivePair(
-                minRowWidth: 550,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 10,
-                rowAlignment: CrossAxisAlignment.start,
-                firstFlex: 3,
-                secondFlex: 4,
-                first: MembershipTierCard(
-                  subscription: sub,
-                  expiresHint: expiresHint,
-                  zh: zh,
-                ),
-                second: _AnlasBalanceTile(
-                  total: totalAnlas,
-                  fixed: sub?.fixedAnlas ?? 0,
-                  paid: sub?.purchasedAnlas ?? 0,
-                  zh: zh,
-                ),
+                children: [
+                  ResponsivePair(
+                    minRowWidth: 550,
+                    spacing: 10,
+                    rowAlignment: CrossAxisAlignment.start,
+                    firstFlex: 3,
+                    secondFlex: 4,
+                    first: MembershipTierCard(
+                      subscription: sub,
+                      expiresHint: expiresHint,
+                      zh: zh,
+                    ),
+                    second: AnlasBalanceTile(
+                      total: totalAnlas,
+                      fixed: sub?.fixedAnlas ?? 0,
+                      paid: sub?.purchasedAnlas ?? 0,
+                      zh: zh,
+                    ),
+                  ),
+                  if (sub != null && sub.tier == SubscriptionTier.opus)
+                    _OpusUsageTile(
+                      subscription: sub,
+                      stale: c.subscriptionStale,
+                      refreshFailed: c.subscriptionRefreshFailed,
+                      zh: zh,
+                    ),
+                  AccountDetails(controller: c),
+                ],
               ),
             ),
 
@@ -404,8 +437,12 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                   SizedBox(
                     width: tileW,
                     child: _KpiTile(
-                      label: zh ? '免费占比 / 付费均耗' : 'Free Ratio / Avg',
-                      value: '${(insights.freeRatio * 100).round()}%',
+                      label: insights.unknownCostImages > 0
+                          ? (zh ? '已知免费 / 费用未知' : 'Free / Unknown cost')
+                          : (zh ? '免费占比 / 付费均耗' : 'Free Ratio / Avg'),
+                      value: insights.unknownCostImages > 0
+                          ? '${insights.freeImages} / ${insights.unknownCostImages}'
+                          : '${(insights.freeRatio * 100).round()}%',
                       sublabel: summary.avgPerPaidImage != null
                           ? (zh
                                 ? '付费单张均耗 ${summary.avgPerPaidImage} Anlas'
@@ -668,10 +705,8 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                 (acc, t) => max(acc, totalAnlas ~/ t.unit),
               );
               final forecastCard = SectionCard(
-                title: zh ? '可生成张数预测' : 'Remaining Capacity Forecast',
-                subtitle: zh
-                    ? 'Opus 下 V4.5/V4/V3 标准图（≤1024² · ≤28 步单张）无限免费，V5 享自动恢复免费额度（用尽后扣 Anlas）；超限/多张按余额估算'
-                    : 'Opus: V4.5 & older unlimited free, V5 uses recharging free quota (≤1024² @ ≤28 steps)',
+                title: zh ? 'Anlas 可生成张数估算' : 'Anlas Image Estimate',
+                subtitle: zh ? '按 Anlas 余额和单张消耗估算，未计入 Opus 生图额度。' : 'Based on your Anlas balance and cost per image. Opus quota is excluded.',
                 trailing: SizedBox(
                   width: 112,
                   child: TextField(
@@ -839,7 +874,9 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                             ConstrainedBox(
                               constraints: const BoxConstraints(minWidth: 86),
                               child: Text(
-                                (e.cost ?? 0) == 0
+                                e.cost == null
+                                    ? (zh ? '费用未知' : 'Unknown cost')
+                                    : e.cost == 0
                                     ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
                                                   .opusFreePolicy ==
                                               OpusFreePolicy.rechargingQuota
@@ -850,7 +887,9 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                                 style: StudioFonts.monoStyle(
                                   size: 11,
                                   weight: FontWeight.w600,
-                                  color: (e.cost ?? 0) == 0
+                                  color: e.cost == null
+                                      ? palette.mutedText
+                                      : e.cost == 0
                                       ? (NaiModel.fromIdOrLabel(e.modelId ?? '')
                                                     .opusFreePolicy ==
                                                 OpusFreePolicy.rechargingQuota
@@ -943,99 +982,171 @@ class _KpiTile extends StatelessWidget {
   }
 }
 
-class _AnlasBalanceTile extends StatelessWidget {
-  const _AnlasBalanceTile({
-    required this.total,
-    required this.fixed,
-    required this.paid,
+class _OpusUsageTile extends StatelessWidget {
+  const _OpusUsageTile({
+    required this.subscription,
+    required this.stale,
+    required this.refreshFailed,
     required this.zh,
   });
 
-  final int total;
-  final int fixed;
-  final int paid;
+  final AccountSubscription subscription;
+  final bool stale;
+  final bool refreshFailed;
   final bool zh;
+
+  String _rechargeTime(int seconds) {
+    if (seconds < 60) return zh ? '$seconds 秒' : '${seconds}s';
+    final minutes = (seconds / 60).round();
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    return [
+      if (hours > 0) zh ? '$hours 小时' : '${hours}h',
+      if (rest > 0) zh ? '$rest 分钟' : '${rest}m',
+    ].join(' ');
+  }
 
   @override
   Widget build(BuildContext context) {
+    final usage = subscription.usage;
+    final checked = subscription.checkedAt;
+    final inactive = !subscription.active;
     final palette = StudioPalette.of(context);
-    final cs = Theme.of(context).colorScheme;
-    final fixedRatio = total > 0 ? (fixed / total).clamp(0.0, 1.0) : 0.0;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final muted = theme.textTheme.bodySmall?.copyWith(color: palette.mutedText);
+    final warning =
+        stale || refreshFailed || inactive || usage == null || usage.isNegative;
+
+    String status() {
+      if (usage == null) {
+        if (refreshFailed) {
+          return zh ? '刷新失败，暂无额度记录。' : 'Refresh failed. No quota data yet.';
+        }
+        return zh ? '暂未获取到额度数据，请刷新余额。' : 'No quota data yet. Try Refresh.';
+      }
+      if (refreshFailed) {
+        return zh
+            ? '刷新失败，显示上次记录。'
+            : 'Refresh failed. Showing the last reading.';
+      }
+      if (stale) {
+        return zh
+            ? '数据可能已过期，请刷新余额。'
+            : 'This reading may be out of date. Try Refresh.';
+      }
+      if (inactive) {
+        return zh
+            ? '订阅未生效，暂时无法使用 V5 额度。'
+            : 'V5 quota requires an active Opus subscription.';
+      }
+      if (usage.isNegative) {
+        return zh
+            ? 'V5 额度暂不可用，继续生成可能消耗 Anlas。'
+            : 'V5 quota is unavailable. Generation may use Anlas.';
+      }
+      if (usage.timeUntilNextPercent > 0) {
+        final duration = _rechargeTime(usage.timeUntilNextPercent);
+        return zh
+            ? '常规额度每恢复 1% 约需 $duration'
+            : 'Regular quota recovers 1% in about $duration';
+      }
+      return usage.percent >= 100
+          ? (zh ? '常规额度已满，暂停恢复。' : 'Regular quota is full. Recharge is paused.')
+          : (zh ? '暂未提供恢复速度。' : 'Recharge rate unavailable.');
+    }
+
+    Widget meter(String label, int percent, int capacity, Color color) {
+      final accent = warning ? palette.mutedText : color;
+      // Announce the actual quota, which can exceed a progress bar's 100% range.
+      return Semantics(
+        container: true,
+        excludeSemantics: true,
+        label: '$label $percent%',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 5,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(label, style: theme.textTheme.labelMedium),
+                Text(
+                  '$percent%',
+                  style: StudioFonts.monoStyle(
+                    size: 16,
+                    weight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+              ],
+            ),
+            LinearProgressIndicator(
+              key: ValueKey(label),
+              value: (percent / capacity).clamp(0.0, 1.0),
+              color: accent,
+              backgroundColor: palette.hairline,
+              borderRadius: BorderRadius.circular(3),
+              minHeight: 5,
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: palette.accentSoft,
+        color: palette.elevatedBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: cs.primary.withValues(alpha: 0.35)),
+        border: Border.all(color: palette.hairline),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
         children: [
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              alignment: WrapAlignment.spaceBetween,
-              spacing: 8,
-              runSpacing: 3,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.bolt_rounded, size: 14, color: cs.primary),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        zh ? '总 Anlas 余额' : 'Total Anlas Balance',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 3,
+            children: [
+              Text(
+                zh ? 'Opus V5 生图额度' : 'Opus V5 image quota',
+                style: theme.textTheme.titleSmall,
+              ),
+              if (checked != null)
                 Text(
-                  zh ? '订阅 $fixed + 另购 $paid' : 'Sub $fixed + Paid $paid',
-                  style: StudioFonts.monoStyle(
-                    size: 10.5,
-                    color: palette.mutedText,
-                  ),
+                  zh
+                      ? '上次检查 ${formatAccountTime(checked)}'
+                      : 'Last checked ${formatAccountTime(checked)}',
+                  style: muted,
                 ),
-              ],
-            ),
+            ],
           ),
-          const SizedBox(height: 6),
+          if (usage != null)
+            ResponsivePair(
+              minRowWidth: 450,
+              secondFlex: 1,
+              spacing: 16,
+              first: meter(
+                zh ? '常规额度' : 'Regular quota',
+                usage.percent,
+                100,
+                scheme.primary,
+              ),
+              second: meter(
+                zh ? '额外额度（上限 400%）' : 'Extra quota (up to 400%)',
+                usage.purchasedPercent,
+                400,
+                scheme.secondary,
+              ),
+            ),
           Text(
-            '$total',
-            style: StudioFonts.monoStyle(
-              size: 19,
-              weight: FontWeight.w700,
-              color: cs.primary,
-              height: 1.1,
-            ),
-          ),
-          const SizedBox(height: 7),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(3),
-            child: Row(
-              children: [
-                if (fixed > 0)
-                  Expanded(
-                    flex: max(1, (fixedRatio * 100).round()),
-                    child: Container(height: 5, color: cs.primary),
-                  ),
-                if (paid > 0)
-                  Expanded(
-                    flex: max(1, ((1 - fixedRatio) * 100).round()),
-                    child: Container(height: 5, color: cs.secondary),
-                  ),
-                if (total == 0)
-                  Expanded(
-                    child: Container(height: 5, color: palette.hairline),
-                  ),
-              ],
-            ),
+            status(),
+            style: warning ? muted?.copyWith(color: scheme.error) : muted,
           ),
         ],
       ),
