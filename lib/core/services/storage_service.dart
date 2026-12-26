@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:uuid/uuid.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/account_models.dart';
@@ -15,6 +14,7 @@ import '../models/prompt_models.dart';
 import '../models/story_models.dart';
 import '../theme/app_theme.dart';
 import 'network_proxy.dart';
+import 'snippet_dedup.dart';
 import 'snippet_tree.dart';
 
 class AppPersistedState {
@@ -33,6 +33,10 @@ class AppPersistedState {
     this.snippets = const [],
     this.categories = const [],
     this.deletedCategoryNames = const {},
+    this.deletedSnippetIds = const {},
+    this.deletedPresetIds = const {},
+    this.deletedStoryIds = const {},
+    this.deletedGalleryCollectionIds = const {},
     this.presets = const [],
     this.aiProfiles = const [],
     this.activeAiProfileId,
@@ -40,6 +44,7 @@ class AppPersistedState {
     this.favoriteImagePaths = const {},
     this.galleryCollections = const [],
     this.galleryImageCollections = const {},
+    this.galleryImageCollectionsUpdatedAt = const {},
     this.customEstimateCost = 17,
     this.stories = const [],
     this.activeStoryId,
@@ -62,6 +67,12 @@ class AppPersistedState {
   final List<SnippetCategory> categories;
   // Device-local only. Never instruct another device to delete its categories.
   final Set<String> deletedCategoryNames;
+  // Tombstones (`id -> deletedAtMs`) synced across devices so deletions never
+  // resurrect as duplicates on the next sync.
+  final Map<String, int> deletedSnippetIds;
+  final Map<String, int> deletedPresetIds;
+  final Map<String, int> deletedStoryIds;
+  final Map<String, int> deletedGalleryCollectionIds;
   final List<Preset> presets;
   final List<AiProfile> aiProfiles;
   final String? activeAiProfileId;
@@ -69,6 +80,7 @@ class AppPersistedState {
   final Set<String> favoriteImagePaths;
   final List<GalleryCollection> galleryCollections;
   final Map<String, List<String>> galleryImageCollections;
+  final Map<String, int> galleryImageCollectionsUpdatedAt;
   final int customEstimateCost;
   final List<StoryDocument> stories;
   final String? activeStoryId;
@@ -98,7 +110,6 @@ class StorageService {
   StorageService({this.customFilePath});
 
   final String? customFilePath;
-  static const Uuid _uuid = Uuid();
   Future<void> _saveQueue = Future<void>.value();
 
   Future<File> _stateFile() async {
@@ -158,6 +169,23 @@ class StorageService {
               .toList();
       final galleryImageCollections = _parseImageCollectionMap(
         json['galleryImageCollections'],
+        keepEmpty: true,
+      );
+      final galleryImageCollectionsUpdatedAt = <String, int>{};
+      for (final entry in _parseTimestampMap(
+        json['galleryImageCollectionsUpdatedAt'],
+      ).entries) {
+        final norm = SyncDedupHelper.normalizeGalleryImageKey(entry.key);
+        if (norm.isNotEmpty &&
+            entry.value > (galleryImageCollectionsUpdatedAt[norm] ?? 0)) {
+          galleryImageCollectionsUpdatedAt[norm] = entry.value;
+        }
+      }
+      final deletedSnippetIds = _parseTimestampMap(json['deletedSnippetIds']);
+      final deletedPresetIds = _parseTimestampMap(json['deletedPresetIds']);
+      final deletedStoryIds = _parseTimestampMap(json['deletedStoryIds']);
+      final deletedGalleryCollectionIds = _parseTimestampMap(
+        json['deletedGalleryCollectionIds'],
       );
       final stories = (json['stories'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
@@ -208,6 +236,10 @@ class StorageService {
             (json['deletedCategoryNames'] as List? ?? const [])
                 .whereType<String>()
                 .toSet(),
+        deletedSnippetIds: deletedSnippetIds,
+        deletedPresetIds: deletedPresetIds,
+        deletedStoryIds: deletedStoryIds,
+        deletedGalleryCollectionIds: deletedGalleryCollectionIds,
         presets: presets,
         aiProfiles: aiProfiles,
         activeAiProfileId: json['activeAiProfileId']?.toString(),
@@ -215,6 +247,7 @@ class StorageService {
         favoriteImagePaths: favorites,
         galleryCollections: galleryCollections,
         galleryImageCollections: galleryImageCollections,
+        galleryImageCollectionsUpdatedAt: galleryImageCollectionsUpdatedAt,
         customEstimateCost: (json['customEstimateCost'] as num?)?.toInt() ?? 17,
         stories: stories.isEmpty ? defaultStarterStories() : stories,
         activeStoryId: json['activeStoryId']?.toString(),
@@ -249,6 +282,22 @@ class StorageService {
       'categories': state.categories.map((e) => e.toJson()).toList(),
       if (state.deletedCategoryNames.isNotEmpty)
         'deletedCategoryNames': state.deletedCategoryNames.toList(),
+      if (state.deletedSnippetIds.isNotEmpty)
+        'deletedSnippetIds': SyncDedupHelper.pruneTombstones(
+          state.deletedSnippetIds,
+        ),
+      if (state.deletedPresetIds.isNotEmpty)
+        'deletedPresetIds': SyncDedupHelper.pruneTombstones(
+          state.deletedPresetIds,
+        ),
+      if (state.deletedStoryIds.isNotEmpty)
+        'deletedStoryIds': SyncDedupHelper.pruneTombstones(
+          state.deletedStoryIds,
+        ),
+      if (state.deletedGalleryCollectionIds.isNotEmpty)
+        'deletedGalleryCollectionIds': SyncDedupHelper.pruneTombstones(
+          state.deletedGalleryCollectionIds,
+        ),
       'presets': state.presets.map((e) => e.toJson()).toList(),
       'aiProfiles': state.aiProfiles
           .map((e) => e.toJson(includeKey: true))
@@ -262,6 +311,9 @@ class StorageService {
             .toList(),
       if (state.galleryImageCollections.isNotEmpty)
         'galleryImageCollections': state.galleryImageCollections,
+      if (state.galleryImageCollectionsUpdatedAt.isNotEmpty)
+        'galleryImageCollectionsUpdatedAt':
+            state.galleryImageCollectionsUpdatedAt,
       'customEstimateCost': state.customEstimateCost,
       'stories': state.stories.map((e) => e.toJson()).toList(),
       'activeStoryId': state.activeStoryId,
@@ -290,56 +342,162 @@ class StorageService {
   }
 
   /// Exports a portable JSON backup strictly excluding NovelAI tokens and AI API keys.
-  /// Compatible with `novelai-chrome-assistant` backup schema (`kind: novelai-assistant`).
+  /// Compatible with `novelai-chrome-assistant` backup schema (`kind: novelai-assistant`),
+  /// including inline `{ id, deleted: true, updatedAt }` tombstones.
   String buildPortableBackupJson(AppPersistedState state) {
+    final activePresetIds = state.presets.map((e) => e.id).toSet();
+    final activeSnippetIds = state.snippets.map((e) => e.id).toSet();
+    final activeStoryIds = state.stories.map((e) => e.id).toSet();
+    final activeCollectionIds = state.galleryCollections
+        .map((e) => e.id)
+        .toSet();
+
+    final presetPayload = <Map<String, dynamic>>[
+      ...state.presets.map((e) => e.toJson()),
+      for (final e in SyncDedupHelper.pruneTombstones(
+        state.deletedPresetIds,
+      ).entries)
+        if (!activePresetIds.contains(e.key))
+          {'id': e.key, 'deleted': true, 'updatedAt': e.value},
+    ];
+    final snippetPayload = <Map<String, dynamic>>[
+      ...state.snippets.map((e) => e.toJson()),
+      for (final e in SyncDedupHelper.pruneTombstones(
+        state.deletedSnippetIds,
+      ).entries)
+        if (!activeSnippetIds.contains(e.key))
+          {'id': e.key, 'deleted': true, 'updatedAt': e.value},
+    ];
+    final storyPayload = <Map<String, dynamic>>[
+      ...state.stories.map((e) => e.toJson()),
+      for (final e in SyncDedupHelper.pruneTombstones(
+        state.deletedStoryIds,
+      ).entries)
+        if (!activeStoryIds.contains(e.key))
+          {'id': e.key, 'deleted': true, 'updatedAt': e.value},
+    ];
+    final galleryCollectionPayload = <Map<String, dynamic>>[
+      ...state.galleryCollections.map((e) => e.toJson()),
+      for (final e in SyncDedupHelper.pruneTombstones(
+        state.deletedGalleryCollectionIds,
+      ).entries)
+        if (!activeCollectionIds.contains(e.key))
+          {'id': e.key, 'deleted': true, 'updatedAt': e.value},
+    ];
+
+    final normalizedGalleryMap = <String, List<String>>{};
+    final normalizedGalleryTs = <String, int>{};
+    for (final entry in state.galleryImageCollections.entries) {
+      final normKey = SyncDedupHelper.normalizeGalleryImageKey(entry.key);
+      if (normKey.isEmpty) continue;
+      final ts = state.galleryImageCollectionsUpdatedAt[entry.key] ?? 0;
+      if (entry.value.isEmpty && ts == 0) continue;
+      normalizedGalleryMap[normKey] = entry.value.toSet().toList()..sort();
+      if (ts > 0 && ts > (normalizedGalleryTs[normKey] ?? 0)) {
+        normalizedGalleryTs[normKey] = ts;
+      }
+    }
+    for (final entry in state.galleryImageCollectionsUpdatedAt.entries) {
+      final normKey = SyncDedupHelper.normalizeGalleryImageKey(entry.key);
+      if (normKey.isEmpty || entry.value <= 0) continue;
+      if (entry.value > (normalizedGalleryTs[normKey] ?? 0)) {
+        normalizedGalleryTs[normKey] = entry.value;
+      }
+      normalizedGalleryMap.putIfAbsent(normKey, () => const []);
+    }
+
     final payload = <String, dynamic>{
       'kind': 'novelai-assistant',
       'source': 'novelai-desktop',
       'version': 1,
       'exportedAt': DateTime.now().millisecondsSinceEpoch,
-      'presets': state.presets.map((e) => e.toJson()).toList(),
-      'snippets': state.snippets.map((e) => e.toJson()).toList(),
+      'presets': presetPayload,
+      'snippets': snippetPayload,
       'prefs': {
         'archive': {
           'dir': state.archive.dirTemplate,
           'file': state.archive.fileTemplate,
         },
         'snippetCategories': state.categories.map((e) => e.toJson()).toList(),
-        if (state.galleryCollections.isNotEmpty)
-          'galleryCollections': state.galleryCollections
-              .map((e) => e.toJson())
-              .toList(),
-        if (state.galleryImageCollections.isNotEmpty)
-          'galleryImageCollections': state.galleryImageCollections,
+        if (galleryCollectionPayload.isNotEmpty)
+          'galleryCollections': galleryCollectionPayload,
+        if (normalizedGalleryMap.isNotEmpty)
+          'galleryImageCollections': normalizedGalleryMap,
+        if (normalizedGalleryTs.isNotEmpty)
+          'galleryImageCollectionsUpdatedAt': normalizedGalleryTs,
       },
       'events': state.usageEvents.map((e) => e.toJson()).toList(),
-      if (state.stories.isNotEmpty)
-        'stories': state.stories.map((e) => e.toJson()).toList(),
+      if (storyPayload.isNotEmpty) 'stories': storyPayload,
       if (state.storyEvents.isNotEmpty)
         'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
 
-  static Map<String, List<String>> _parseImageCollectionMap(dynamic raw) {
+  static Map<String, int> _parseTimestampMap(dynamic raw) {
+    if (raw is! Map) return const {};
+    final out = <String, int>{};
+    for (final entry in raw.entries) {
+      final k = entry.key.toString().trim();
+      final v = (entry.value as num?)?.toInt();
+      if (k.isEmpty || v == null || v <= 0) continue;
+      out[k] = v;
+    }
+    return out;
+  }
+
+  static Map<String, List<String>> _parseImageCollectionMap(
+    dynamic raw, {
+    bool keepEmpty = false,
+  }) {
     if (raw is! Map) return const {};
     final out = <String, List<String>>{};
     for (final entry in raw.entries) {
-      final k = entry.key.toString().trim();
+      final k = SyncDedupHelper.normalizeGalleryImageKey(entry.key.toString());
       if (k.isEmpty) continue;
-      final list = (entry.value as List<dynamic>? ?? const [])
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toSet()
-          .toList();
+      final list =
+          (entry.value as List<dynamic>? ?? const [])
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toSet()
+              .toList()
+            ..sort();
       if (list.isNotEmpty) {
-        out[k] = list;
+        final merged = <String>{...(out[k] ?? const []), ...list}.toList()
+          ..sort();
+        out[k] = merged;
+      } else if (keepEmpty) {
+        out.putIfAbsent(k, () => const []);
+      }
+    }
+    return out;
+  }
+
+  static Map<String, int> _extractTombstones(
+    Iterable<Map<String, dynamic>> rawItems, {
+    int fallbackTs = 1,
+  }) {
+    final out = <String, int>{};
+    for (final m in rawItems) {
+      if (m['deleted'] != true) continue;
+      final id = (m['id'] ?? '').toString().trim();
+      if (id.isEmpty) continue;
+      final ts =
+          (m['deletedAt'] as num?)?.toInt() ??
+          (m['updatedAt'] as num?)?.toInt() ??
+          (m['updatedAtMs'] as num?)?.toInt() ??
+          fallbackTs;
+      final resolved = ts > 0 ? ts : fallbackTs;
+      if ((out[id] ?? 0) < resolved) {
+        out[id] = resolved;
       }
     }
     return out;
   }
 
   /// Imports JSON backup from either NovelAI Desktop or `novelai-chrome-assistant`.
+  /// Uses deterministic fallback IDs whenever an item lacks `id` and extracts
+  /// `{ id, deleted: true, updatedAt }` tombstones cleanly.
   ({
     List<Preset> presets,
     List<Snippet> snippets,
@@ -349,6 +507,11 @@ class StorageService {
     List<StoryUsageEvent> storyEvents,
     List<GalleryCollection> galleryCollections,
     Map<String, List<String>> galleryImageCollections,
+    Map<String, int> galleryImageCollectionsUpdatedAt,
+    Map<String, int> deletedPresetIds,
+    Map<String, int> deletedSnippetIds,
+    Map<String, int> deletedStoryIds,
+    Map<String, int> deletedGalleryCollectionIds,
     BackupImportSummary summary,
   })
   parseBackupJson(String rawJson) {
@@ -357,27 +520,49 @@ class StorageService {
       throw const FormatException('备份文件格式无效：根节点必须是 JSON 对象');
     }
 
+    final exportedAt = (decoded['exportedAt'] as num?)?.toInt() ?? 1;
     final kind =
         (decoded['kind'] ??
                 (decoded['schema'] == 1
                     ? 'novelai-drive-sync'
                     : 'novelai-desktop'))
             .toString();
-    final rawPresets =
+
+    final rawPresetMaps =
         ((decoded['presets'] as List<dynamic>?) ??
                 (decoded['items'] as List<dynamic>?) ??
                 const [])
             .whereType<Map<String, dynamic>>()
-            .where((m) => m['deleted'] != true)
-            .map(Preset.fromJson)
-            .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
             .toList();
+    final deletedPresetIds = _extractTombstones(
+      rawPresetMaps,
+      fallbackTs: exportedAt,
+    );
+    final rawPresets = rawPresetMaps
+        .where((m) => m['deleted'] != true)
+        .map(Preset.fromJson)
+        .map(
+          (e) => e.id.isEmpty
+              ? e.copyWith(id: SyncDedupHelper.stableFallbackPresetId(e))
+              : e,
+        )
+        .toList();
 
-    final rawSnippets = (decoded['snippets'] as List<dynamic>? ?? const [])
+    final rawSnippetMaps = (decoded['snippets'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
+        .toList();
+    final deletedSnippetIds = _extractTombstones(
+      rawSnippetMaps,
+      fallbackTs: exportedAt,
+    );
+    final rawSnippets = rawSnippetMaps
         .where((m) => m['deleted'] != true)
         .map(Snippet.fromJson)
-        .map((e) => e.id.isEmpty ? e.copyWith(id: _uuid.v4()) : e)
+        .map(
+          (e) => e.id.isEmpty
+              ? e.copyWith(id: SyncDedupHelper.stableFallbackSnippetId(e))
+              : e,
+        )
         .toList();
 
     final prefsMap =
@@ -401,10 +586,21 @@ class StorageService {
             .where((e) => e.id.isNotEmpty)
             .toList();
 
-    final rawStories = (decoded['stories'] as List<dynamic>? ?? const [])
+    final rawStoryMaps = (decoded['stories'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
+        .toList();
+    final deletedStoryIds = _extractTombstones(
+      rawStoryMaps,
+      fallbackTs: exportedAt,
+    );
+    final rawStories = rawStoryMaps
+        .where((m) => m['deleted'] != true)
         .map(StoryDocument.fromJson)
-        .where((s) => s.id.isNotEmpty)
+        .map(
+          (s) => s.id.isEmpty
+              ? s.copyWith(id: SyncDedupHelper.stableFallbackStoryId(s))
+              : s,
+        )
         .toList();
 
     final rawStoryEvents =
@@ -414,18 +610,41 @@ class StorageService {
             .where((e) => e.id.isNotEmpty)
             .toList();
 
-    final rawGalleryCollections =
+    final rawGalleryColMaps =
         ((prefsMap?['galleryCollections'] as List<dynamic>?) ??
                 (decoded['galleryCollections'] as List<dynamic>?) ??
                 const [])
             .whereType<Map<String, dynamic>>()
-            .map(GalleryCollection.fromJson)
-            .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
             .toList();
+    final deletedGalleryCollectionIds = _extractTombstones(
+      rawGalleryColMaps,
+      fallbackTs: exportedAt,
+    );
+    final rawGalleryCollections = rawGalleryColMaps
+        .where((m) => m['deleted'] != true)
+        .map(GalleryCollection.fromJson)
+        .where((c) => c.name.isNotEmpty)
+        .map(
+          (c) => c.id.isEmpty
+              ? c.copyWith(id: SyncDedupHelper.stableFallbackCollectionId(c))
+              : c,
+        )
+        .toList();
 
+    final rawGalleryMapTs = <String, int>{};
+    for (final entry in _parseTimestampMap(
+      prefsMap?['galleryImageCollectionsUpdatedAt'] ??
+          decoded['galleryImageCollectionsUpdatedAt'],
+    ).entries) {
+      final norm = SyncDedupHelper.normalizeGalleryImageKey(entry.key);
+      if (norm.isNotEmpty && entry.value > (rawGalleryMapTs[norm] ?? 0)) {
+        rawGalleryMapTs[norm] = entry.value;
+      }
+    }
     final rawGalleryMap = _parseImageCollectionMap(
       prefsMap?['galleryImageCollections'] ??
           decoded['galleryImageCollections'],
+      keepEmpty: rawGalleryMapTs.isNotEmpty,
     );
 
     return (
@@ -437,6 +656,11 @@ class StorageService {
       storyEvents: rawStoryEvents,
       galleryCollections: rawGalleryCollections,
       galleryImageCollections: rawGalleryMap,
+      galleryImageCollectionsUpdatedAt: rawGalleryMapTs,
+      deletedPresetIds: deletedPresetIds,
+      deletedSnippetIds: deletedSnippetIds,
+      deletedStoryIds: deletedStoryIds,
+      deletedGalleryCollectionIds: deletedGalleryCollectionIds,
       summary: BackupImportSummary(
         importedPresets: rawPresets.length,
         importedSnippets: rawSnippets.length,
@@ -449,7 +673,6 @@ class StorageService {
   }
 
   static List<StoryDocument> defaultStarterStories() {
-    final now = DateTime.now().millisecondsSinceEpoch;
     final tpl = kStoryStarterTemplates.first;
     return [
       StoryDocument(
@@ -460,41 +683,40 @@ class StorageService {
         authorsNote: tpl.authorsNote,
         lorebook: tpl.lorebook,
         adventureMode: tpl.adventureMode,
-        createdAtMs: now,
-        updatedAtMs: now,
+        createdAtMs: 1,
+        updatedAtMs: 1,
       ),
     ];
   }
 
   AppPersistedState _defaultInitialState() {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final masterCharId = _uuid.v4();
+    const masterCharId = 'starter-snippet-char-silver';
     final starterStories = defaultStarterStories();
     return AppPersistedState(
       categories: SnippetTreeHelper.defaultCategories,
       stories: starterStories,
       activeStoryId: starterStories.first.id,
-      snippets: [
+      snippets: const [
         Snippet(
-          id: _uuid.v4(),
+          id: 'starter-snippet-style',
           name: '清透二次元画风',
           category: '画风',
           target: SnippetTarget.positive,
           content:
               'anime style, vibrant colors, crisp linework, luminous lighting',
           pinned: true,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
         Snippet(
-          id: _uuid.v4(),
+          id: 'starter-snippet-quality',
           name: 'V4.5 高质起手式',
           category: '质量词',
           target: SnippetTarget.positive,
           content: 'masterpiece, best quality, very aesthetic, absurdres',
           pinned: true,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
         Snippet(
           id: masterCharId,
@@ -503,12 +725,12 @@ class StorageService {
           target: SnippetTarget.character,
           content: '1girl, long silver hair, clear blue eyes, gentle smile',
           pinned: true,
-          branchModes: const {'服装': BranchMode.single, '配饰': BranchMode.multi},
-          createdAt: now,
-          updatedAt: now,
+          branchModes: {'服装': BranchMode.single, '配饰': BranchMode.multi},
+          createdAt: 1,
+          updatedAt: 1,
         ),
         Snippet(
-          id: _uuid.v4(),
+          id: 'starter-snippet-branch-uniform',
           name: '学院风制服',
           category: '角色词',
           target: SnippetTarget.character,
@@ -516,22 +738,22 @@ class StorageService {
           parentId: masterCharId,
           branchGroup: '服装',
           branchDefault: true,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
         Snippet(
-          id: _uuid.v4(),
+          id: 'starter-snippet-branch-dress',
           name: '星空礼服',
           category: '角色词',
           target: SnippetTarget.character,
           content: 'midnight blue evening dress, starry lace, satin gloves',
           parentId: masterCharId,
           branchGroup: '服装',
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
         Snippet(
-          id: _uuid.v4(),
+          id: 'starter-snippet-branch-hairpin',
           name: '银月发饰',
           category: '角色词',
           target: SnippetTarget.character,
@@ -539,13 +761,13 @@ class StorageService {
           parentId: masterCharId,
           branchGroup: '配饰',
           branchDefault: true,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
       ],
       presets: [
         Preset(
-          id: _uuid.v4(),
+          id: 'starter-preset-v45-default',
           name: 'V4.5 日系插画默认',
           group: '常用',
           pinned: true,
@@ -561,8 +783,8 @@ class StorageService {
           sampler: NaiSampler.eulerAncestral.id,
           qualityToggle: true,
           ucPreset: 0,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: 1,
+          updatedAt: 1,
         ),
       ],
     );

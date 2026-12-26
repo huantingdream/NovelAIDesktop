@@ -836,7 +836,7 @@ class _GalleryPageState extends State<GalleryPage> {
         items: list,
         initialIndex: initialIndex.clamp(0, list.length - 1),
         onCategorize: (item) => _openAssignCollectionsModal(
-          imageKeys: [widget.controller.galleryKeyForCloudId(item.id)],
+          imageKeys: [widget.controller.galleryKeyForCloudImage(item)],
           title: item.name,
         ),
         onAttachToStory: (item) =>
@@ -889,7 +889,7 @@ class _GalleryPageState extends State<GalleryPage> {
 
   List<DriveCloudImage> _filterAndSortCloud(AppController c, String query) {
     final list = c.cloudImages.where((img) {
-      final key = c.galleryKeyForCloudId(img.id);
+      final key = c.galleryKeyForCloudImage(img);
       final colIds = c.collectionIdsForImageKey(key);
       if (_selectedCollectionId == _kUncategorizedFilter && colIds.isNotEmpty) {
         return false;
@@ -933,7 +933,7 @@ class _GalleryPageState extends State<GalleryPage> {
         return c.cloudImages
             .where(
               (i) => c
-                  .collectionIdsForImageKey(c.galleryKeyForCloudId(i.id))
+                  .collectionIdsForImageKey(c.galleryKeyForCloudImage(i))
                   .isEmpty,
             )
             .length;
@@ -941,7 +941,7 @@ class _GalleryPageState extends State<GalleryPage> {
       return c.cloudImages
           .where(
             (i) => c
-                .collectionIdsForImageKey(c.galleryKeyForCloudId(i.id))
+                .collectionIdsForImageKey(c.galleryKeyForCloudImage(i))
                 .contains(collectionId),
           )
           .length;
@@ -2155,7 +2155,7 @@ class _GalleryPageState extends State<GalleryPage> {
         final gridCols = (availW / targetTileW).floor().clamp(2, 7);
 
         Widget buildTile(DriveCloudImage img, int idxInFiltered) {
-          final key = c.galleryKeyForCloudId(img.id);
+          final key = c.galleryKeyForCloudImage(img);
           final colColors = c
               .collectionIdsForImageKey(key)
               .map(
@@ -2596,7 +2596,7 @@ class _GalleryPageState extends State<GalleryPage> {
       RegExp(r'=s\d+$'),
       '=s1200',
     );
-    final imgKey = c.galleryKeyForCloudId(item.id);
+    final imgKey = c.galleryKeyForCloudImage(item);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(14),
@@ -4483,7 +4483,7 @@ class _CloudImageLightboxState extends State<_CloudImageLightbox> {
         bottomActionsFor: (ctx, i) {
           final item = _items[i];
           final colCount = c
-              .collectionIdsForImageKey(c.galleryKeyForCloudId(item.id))
+              .collectionIdsForImageKey(c.galleryKeyForCloudImage(item))
               .length;
           return [
             _LightboxDockButton(

@@ -25,6 +25,7 @@ import '../core/services/novelai_auth.dart';
 import '../core/services/novelai_text_service.dart';
 import '../core/services/png_metadata.dart';
 import '../core/services/prompt_tools.dart';
+import '../core/services/snippet_dedup.dart';
 import '../core/services/snippet_tree.dart';
 import '../core/services/storage_service.dart';
 import '../core/theme/app_theme.dart';
@@ -119,6 +120,10 @@ class AppController extends ChangeNotifier {
     SnippetTreeHelper.defaultCategories,
   );
   final _deletedCategoryNames = <String>{};
+  Map<String, int> _deletedSnippetIds = {};
+  Map<String, int> _deletedPresetIds = {};
+  Map<String, int> _deletedStoryIds = {};
+  Map<String, int> _deletedGalleryCollectionIds = {};
   List<Preset> _presets = [];
   List<AiProfile> _aiProfiles = [];
   String? _activeAiProfileId;
@@ -165,6 +170,7 @@ class AppController extends ChangeNotifier {
   Set<String> _favoriteImagePaths = {};
   List<GalleryCollection> _galleryCollections = [];
   Map<String, List<String>> _galleryImageCollections = {};
+  Map<String, int> _galleryImageCollectionsUpdatedAt = {};
   List<UsageEvent> _usageEvents = [];
   int _customEstimateCost = 17;
 
@@ -349,6 +355,12 @@ class AppController extends ChangeNotifier {
     _deletedCategoryNames
       ..clear()
       ..addAll(state.deletedCategoryNames);
+    _deletedSnippetIds = Map<String, int>.from(state.deletedSnippetIds);
+    _deletedPresetIds = Map<String, int>.from(state.deletedPresetIds);
+    _deletedStoryIds = Map<String, int>.from(state.deletedStoryIds);
+    _deletedGalleryCollectionIds = Map<String, int>.from(
+      state.deletedGalleryCollectionIds,
+    );
     _presets = List<Preset>.from(state.presets);
     _aiProfiles = List<AiProfile>.from(state.aiProfiles);
     _activeAiProfileId = state.activeAiProfileId;
@@ -361,6 +373,10 @@ class AppController extends ChangeNotifier {
       for (final e in state.galleryImageCollections.entries)
         e.key: List<String>.from(e.value),
     };
+    _galleryImageCollectionsUpdatedAt = Map<String, int>.from(
+      state.galleryImageCollectionsUpdatedAt,
+    );
+    final startupCleaned = _deduplicateLocalState(persistIfChanged: false);
     _customEstimateCost = state.customEstimateCost;
     _stories = state.stories.isEmpty
         ? StorageService.defaultStarterStories()
@@ -378,6 +394,9 @@ class AppController extends ChangeNotifier {
 
     _initialized = true;
     notifyListeners();
+    if (startupCleaned > 0) {
+      unawaited(_persist());
+    }
 
     if (effectiveSaveRootDir.isNotEmpty) {
       unawaited(refreshGallery());
@@ -440,6 +459,12 @@ class AppController extends ChangeNotifier {
           snippets: _snippets,
           categories: _categories,
           deletedCategoryNames: Set.of(_deletedCategoryNames),
+          deletedSnippetIds: Map<String, int>.from(_deletedSnippetIds),
+          deletedPresetIds: Map<String, int>.from(_deletedPresetIds),
+          deletedStoryIds: Map<String, int>.from(_deletedStoryIds),
+          deletedGalleryCollectionIds: Map<String, int>.from(
+            _deletedGalleryCollectionIds,
+          ),
           presets: _presets,
           aiProfiles: _aiProfiles,
           activeAiProfileId: _activeAiProfileId,
@@ -447,6 +472,7 @@ class AppController extends ChangeNotifier {
           favoriteImagePaths: _favoriteImagePaths,
           galleryCollections: _galleryCollections,
           galleryImageCollections: _galleryImageCollections,
+          galleryImageCollectionsUpdatedAt: _galleryImageCollectionsUpdatedAt,
           customEstimateCost: _customEstimateCost,
           stories: _stories,
           activeStoryId: _activeStoryId,
@@ -847,6 +873,7 @@ class AppController extends ChangeNotifier {
     final idx = _stories.indexWhere((s) => s.id == id);
     if (idx < 0) return null;
     final removed = _stories[idx];
+    _deletedStoryIds[id] = DateTime.now().millisecondsSinceEpoch;
     _stories = _stories.where((s) => s.id != id).toList();
     if (_stories.isEmpty) {
       _stories = StorageService.defaultStarterStories();
@@ -866,7 +893,11 @@ class AppController extends ChangeNotifier {
 
   void restoreStory(StoryDocument doc) {
     if (_stories.any((s) => s.id == doc.id)) return;
-    _stories = [doc, ..._stories];
+    _deletedStoryIds.remove(doc.id);
+    _stories = [
+      doc.copyWith(updatedAtMs: DateTime.now().millisecondsSinceEpoch),
+      ..._stories,
+    ];
     _activeStoryId = doc.id;
     _clearStoryUndoHistory();
     _storyContentVersion++;
@@ -1947,6 +1978,7 @@ class AppController extends ChangeNotifier {
       updatedAt: now,
     );
     _deletedCategoryNames.remove(clean.category);
+    _deletedSnippetIds.remove(clean.id);
     final idx = _snippets.indexWhere((s) => s.id == clean.id);
     if (idx >= 0) {
       _snippets[idx] = clean;
@@ -1961,6 +1993,10 @@ class AppController extends ChangeNotifier {
     final idx = _snippets.indexWhere((s) => s.id == id);
     if (idx < 0) return null;
     final removed = _snippets.removeAt(idx);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _deletedSnippetIds[id] = now > (removed.updatedAt ?? 0)
+        ? now
+        : (removed.updatedAt! + 1);
     // Orphan protection: detach any children safely into standalone snippets
     _snippets = _snippets
         .map(
@@ -1969,6 +2005,7 @@ class AppController extends ChangeNotifier {
                   clearParent: true,
                   clearBranchGroup: true,
                   branchDefault: false,
+                  updatedAt: now,
                 )
               : s,
         )
@@ -1980,7 +2017,11 @@ class AppController extends ChangeNotifier {
 
   void restoreSnippet(Snippet snippet) {
     if (_snippets.any((s) => s.id == snippet.id)) return;
-    _snippets = [snippet, ..._snippets];
+    _deletedSnippetIds.remove(snippet.id);
+    _snippets = [
+      snippet.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch),
+      ..._snippets,
+    ];
     notifyListeners();
     unawaited(_persist());
   }
@@ -2193,7 +2234,15 @@ class AppController extends ChangeNotifier {
 
   int deleteSnippetsBatch(Set<String> ids) {
     if (ids.isEmpty) return 0;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final before = _snippets.length;
+    for (final s in _snippets) {
+      if (ids.contains(s.id)) {
+        _deletedSnippetIds[s.id] = now > (s.updatedAt ?? 0)
+            ? now
+            : (s.updatedAt! + 1);
+      }
+    }
     _snippets = _snippets
         .where((s) => !ids.contains(s.id))
         .map(
@@ -2202,6 +2251,7 @@ class AppController extends ChangeNotifier {
                   clearParent: true,
                   clearBranchGroup: true,
                   branchDefault: false,
+                  updatedAt: now,
                 )
               : s,
         )
@@ -2385,6 +2435,7 @@ class AppController extends ChangeNotifier {
       createdAt: preset.createdAt ?? now,
       updatedAt: now,
     );
+    _deletedPresetIds.remove(clean.id);
     final idx = _presets.indexWhere((p) => p.id == clean.id);
     if (idx >= 0) {
       _presets[idx] = clean;
@@ -2430,6 +2481,10 @@ class AppController extends ChangeNotifier {
     final idx = _presets.indexWhere((p) => p.id == id);
     if (idx < 0) return null;
     final removed = _presets.removeAt(idx);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _deletedPresetIds[id] = now > (removed.updatedAt ?? 0)
+        ? now
+        : (removed.updatedAt! + 1);
     notifyListeners();
     unawaited(_persist());
     return removed;
@@ -2437,7 +2492,11 @@ class AppController extends ChangeNotifier {
 
   void restorePreset(Preset preset) {
     if (_presets.any((p) => p.id == preset.id)) return;
-    _presets = [preset, ..._presets];
+    _deletedPresetIds.remove(preset.id);
+    _presets = [
+      preset.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch),
+      ..._presets,
+    ];
     notifyListeners();
     unawaited(_persist());
   }
@@ -2946,6 +3005,7 @@ class AppController extends ChangeNotifier {
                 : img,
           )
           .toList();
+      _reconcileGalleryImageCollectionKeys();
       await _persist();
     } catch (e) {
       _driveStatusMessage = e.toString();
@@ -3148,6 +3208,18 @@ class AppController extends ChangeNotifier {
     deletedCategoryNames: _drive.syncConfig
         ? Set.of(_deletedCategoryNames)
         : const {},
+    deletedSnippetIds: _drive.syncConfig
+        ? Map<String, int>.from(_deletedSnippetIds)
+        : const {},
+    deletedPresetIds: _drive.syncConfig
+        ? Map<String, int>.from(_deletedPresetIds)
+        : const {},
+    deletedStoryIds: _drive.syncConfig
+        ? Map<String, int>.from(_deletedStoryIds)
+        : const {},
+    deletedGalleryCollectionIds: _drive.syncConfig
+        ? Map<String, int>.from(_deletedGalleryCollectionIds)
+        : const {},
     presets: _drive.syncConfig ? List.of(_presets) : const [],
     stories: _drive.syncConfig ? List.of(_stories) : const [],
     galleryCollections: _drive.syncConfig
@@ -3158,6 +3230,9 @@ class AppController extends ChangeNotifier {
             for (final e in _galleryImageCollections.entries)
               e.key: List<String>.from(e.value),
           }
+        : const {},
+    galleryImageCollectionsUpdatedAt: _drive.syncConfig
+        ? Map<String, int>.from(_galleryImageCollectionsUpdatedAt)
         : const {},
     usageEvents: _drive.syncStats ? List.of(_usageEvents) : const [],
     storyEvents: _drive.syncStats ? List.of(_storyEvents) : const [],
@@ -3199,6 +3274,9 @@ class AppController extends ChangeNotifier {
       if (!sameSession() || !_acceptDriveToken(batch.updatedConfig)) {
         return skipped;
       }
+      if (start.syncConfig) {
+        _reconcileGalleryImageCollectionKeys();
+      }
       final local = _syncState();
       final plan = DriveSyncPlan(_storage, batch.remotePayloads);
       var policy = start.conflictPolicy;
@@ -3227,9 +3305,14 @@ class AppController extends ChangeNotifier {
         state.snippets,
         state.categories,
         state.deletedCategoryNames.toList()..sort(),
+        state.deletedSnippetIds,
+        state.deletedPresetIds,
+        state.deletedStoryIds,
+        state.deletedGalleryCollectionIds,
         state.stories,
         state.galleryCollections,
         state.galleryImageCollections,
+        state.galleryImageCollectionsUpdatedAt,
         state.usageEvents,
         state.storyEvents,
       ]);
@@ -3256,6 +3339,12 @@ class AppController extends ChangeNotifier {
         _snippets = next.snippets;
         _categories = next.categories;
         _deletedCategoryNames.removeAll(_categories.map((c) => c.name));
+        _deletedSnippetIds = Map<String, int>.from(next.deletedSnippetIds);
+        _deletedPresetIds = Map<String, int>.from(next.deletedPresetIds);
+        _deletedStoryIds = Map<String, int>.from(next.deletedStoryIds);
+        _deletedGalleryCollectionIds = Map<String, int>.from(
+          next.deletedGalleryCollectionIds,
+        );
         if (next.stories.isNotEmpty) {
           _stories = next.stories;
           if (!_stories.any((s) => s.id == _activeStoryId)) {
@@ -3268,6 +3357,10 @@ class AppController extends ChangeNotifier {
           for (final e in next.galleryImageCollections.entries)
             e.key: List<String>.from(e.value),
         };
+        _galleryImageCollectionsUpdatedAt = Map<String, int>.from(
+          next.galleryImageCollectionsUpdatedAt,
+        );
+        _reconcileGalleryImageCollectionKeys();
       }
       if (start.syncStats) {
         _usageEvents = next.usageEvents;
@@ -3283,13 +3376,18 @@ class AppController extends ChangeNotifier {
             : '',
       );
       final count = batch.remotePayloads.length;
+      final dedupNote = result.deduplicatedCount > 0
+          ? (strings.zh
+                ? ' · 已自动清理 ${result.deduplicatedCount} 条重复项'
+                : ' · Cleaned ${result.deduplicatedCount} duplicate(s)')
+          : '';
       _driveStatusMessage = count == 0 && !_drive.hasFullDriveScope
           ? (strings.zh
                 ? '未读取到历史同步文件，请升级授权以读取 Chrome 插件目录'
                 : 'Upgrade authorization to read Chrome snapshots.')
           : (strings.zh
-                ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}）'
-                : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events)');
+                ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}$dedupNote）'
+                : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events$dedupNote)');
       await _persist();
       return DriveSyncResult(
         pulledPresets: result.presets,
@@ -3320,6 +3418,9 @@ class AppController extends ChangeNotifier {
         rootDir: root,
         favoritePaths: _favoriteImagePaths,
       );
+      if (_reconcileGalleryImageCollectionKeys()) {
+        unawaited(_persist());
+      }
     } catch (_) {
       _galleryItems = [];
     } finally {
@@ -3357,26 +3458,273 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
-  // ---- Gallery Collections & Batch Operations ----
+  // ---- Gallery Collections & Unified Local/Drive Classification ----
 
+  int _deduplicateLocalState({bool persistIfChanged = true}) {
+    var removed = 0;
+    final snRes = SyncDedupHelper.deduplicateSnippets(
+      _snippets,
+      existingDeletedIds: _deletedSnippetIds,
+    );
+    if (snRes.removedCount > 0) {
+      _snippets = snRes.snippets;
+      _deletedSnippetIds = snRes.deletedIds;
+      removed += snRes.removedCount;
+    }
+
+    final prRes = SyncDedupHelper.deduplicatePresets(
+      _presets,
+      existingDeletedIds: _deletedPresetIds,
+    );
+    if (prRes.removedCount > 0) {
+      _presets = prRes.presets;
+      _deletedPresetIds = prRes.deletedIds;
+      removed += prRes.removedCount;
+    }
+
+    final gcRes = SyncDedupHelper.deduplicateGalleryCollections(
+      _galleryCollections,
+      imageCollections: _galleryImageCollections,
+      existingDeletedIds: _deletedGalleryCollectionIds,
+    );
+    if (gcRes.removedCount > 0) {
+      _galleryCollections = gcRes.collections;
+      _galleryImageCollections = gcRes.imageCollections;
+      _deletedGalleryCollectionIds = gcRes.deletedIds;
+      removed += gcRes.removedCount;
+    }
+
+    final migratedKeys = _reconcileGalleryImageCollectionKeys();
+    if (persistIfChanged && (removed > 0 || migratedKeys)) {
+      notifyListeners();
+      unawaited(_persist());
+    }
+    return removed;
+  }
+
+  /// Cleans up duplicate snippets, presets, and gallery albums locally and
+  /// records tombstones so duplicates are also removed on Drive peers.
+  int deduplicateLocalLibrary() => _deduplicateLocalState();
+
+  /// Unified gallery key for a local file path:
+  /// - `<root>/2026-12-26/默认/091234_seed123_01.png` -> `path:2026-12-26/默认/091234_seed123_01.png`
+  /// - `<root>/Drive/2026-12-26/默认/091234_seed123_01.png` -> `path:2026-12-26/默认/091234_seed123_01.png`
+  /// Matches the exact same key returned by [galleryKeyForCloudImage] and
+  /// [galleryKeyForCloudId] so local & Google Drive views share albums seamlessly.
   String galleryKeyForLocalPath(String fullPath) {
     final root = effectiveSaveRootDir;
     if (root.isNotEmpty) {
       final rel = p.relative(fullPath, from: root).replaceAll(r'\', '/');
       if (!rel.startsWith('..') && !p.isAbsolute(rel)) {
-        return 'local:$rel';
+        final unified = SyncDedupHelper.galleryPathKeyFromRelative(rel);
+        if (unified.isNotEmpty) return unified;
       }
     }
     return 'local:${fullPath.replaceAll(r'\', '/')}';
   }
 
-  String galleryKeyForCloudId(String fileId) => 'cloud:$fileId';
+  String galleryKeyForCloudImage(DriveCloudImage img) {
+    final unified = SyncDedupHelper.galleryPathKeyForCloud(
+      folderPath: img.folderPath,
+      fileName: img.name,
+    );
+    return unified.isNotEmpty ? unified : 'cloud:${img.id}';
+  }
+
+  String galleryKeyForCloudId(String fileId) {
+    for (final img in _cloudImages) {
+      if (img.id == fileId) {
+        return galleryKeyForCloudImage(img);
+      }
+    }
+    return 'cloud:$fileId';
+  }
+
+  /// Resolves any canonical or legacy key (`path:...`, `local:...`, `cloud:<id>`)
+  /// into its canonical key plus any cross-folder local/cloud counterpart keys
+  /// matched by identical `(fileName, fileSize)`.
+  ({String canonical, Set<String> linkedKeys}) _resolveGalleryKeyCluster(
+    String rawKey,
+  ) {
+    var canonical = SyncDedupHelper.normalizeGalleryImageKey(rawKey);
+    final linked = <String>{if (canonical.isNotEmpty) canonical};
+    if (rawKey.trim().isNotEmpty) linked.add(rawKey.trim());
+
+    DriveCloudImage? matchedCloud;
+    GalleryItem? matchedLocal;
+
+    if (rawKey.startsWith('cloud:')) {
+      final cid = rawKey.substring(6);
+      matchedCloud = _cloudImages.where((e) => e.id == cid).firstOrNull;
+      if (matchedCloud != null) {
+        canonical = galleryKeyForCloudImage(matchedCloud);
+        linked.add(canonical);
+      }
+    } else if (canonical.startsWith('path:')) {
+      matchedCloud = _cloudImages
+          .where((e) => galleryKeyForCloudImage(e) == canonical)
+          .firstOrNull;
+      matchedLocal = _galleryItems
+          .where((e) => galleryKeyForLocalPath(e.path) == canonical)
+          .firstOrNull;
+    }
+
+    if (matchedCloud != null) {
+      linked.add('cloud:${matchedCloud.id}');
+      matchedLocal ??= _galleryItems
+          .where(
+            (e) =>
+                e.fileName == matchedCloud!.name &&
+                matchedCloud.size > 0 &&
+                e.fileSize == matchedCloud.size,
+          )
+          .firstOrNull;
+    }
+    if (matchedLocal != null) {
+      final localKey = galleryKeyForLocalPath(matchedLocal.path);
+      linked.add(localKey);
+      matchedCloud ??= _cloudImages
+          .where(
+            (e) =>
+                e.name == matchedLocal!.fileName &&
+                matchedLocal.fileSize > 0 &&
+                e.size == matchedLocal.fileSize,
+          )
+          .firstOrNull;
+      if (matchedCloud != null) {
+        linked.add('cloud:${matchedCloud.id}');
+        linked.add(galleryKeyForCloudImage(matchedCloud));
+      }
+    }
+
+    return (canonical: canonical, linkedKeys: linked);
+  }
+
+  /// Migrates legacy `local:<rel>` and `cloud:<fileId>` map entries into
+  /// unified `path:<rel>` keys whenever local or Drive image lists load.
+  bool _reconcileGalleryImageCollectionKeys() {
+    var changed = false;
+    final nextMap = <String, List<String>>{};
+    final nextTs = <String, int>{};
+
+    void absorb(String targetKey, List<String> cols, int ts) {
+      final existingTs = nextTs[targetKey] ?? 0;
+      final existingCols = nextMap[targetKey];
+      if (existingCols == null) {
+        nextMap[targetKey] = cols.toSet().toList()..sort();
+        if (ts > 0) nextTs[targetKey] = ts;
+        return;
+      }
+      if (ts > existingTs) {
+        nextMap[targetKey] = cols.toSet().toList()..sort();
+        nextTs[targetKey] = ts;
+      } else if (ts == existingTs) {
+        nextMap[targetKey] = <String>{...existingCols, ...cols}.toList()
+          ..sort();
+      }
+    }
+
+    final cloudById = {for (final img in _cloudImages) img.id: img};
+    final allKeys = <String>{
+      ..._galleryImageCollections.keys,
+      ..._galleryImageCollectionsUpdatedAt.keys,
+    };
+
+    for (final rawKey in allKeys) {
+      var targetKey = SyncDedupHelper.normalizeGalleryImageKey(rawKey);
+      if (targetKey.startsWith('cloud:')) {
+        final img = cloudById[targetKey.substring(6)];
+        if (img != null) {
+          targetKey = galleryKeyForCloudImage(img);
+        }
+      }
+      if (targetKey.isEmpty) continue;
+      if (targetKey != rawKey) changed = true;
+      final cols = _galleryImageCollections[rawKey] ?? const <String>[];
+      final ts = _galleryImageCollectionsUpdatedAt[rawKey] ?? 0;
+      if (cols.isEmpty && ts == 0) continue;
+      absorb(targetKey, cols, ts);
+    }
+
+    // Mirror classifications between cross-folder local <-> cloud pairs that
+    // match by exact (fileName, fileSize).
+    if (_galleryItems.isNotEmpty && _cloudImages.isNotEmpty) {
+      final cloudByNameSize = <String, DriveCloudImage>{};
+      for (final img in _cloudImages) {
+        if (img.size > 0) {
+          cloudByNameSize['${img.name}|${img.size}'] = img;
+        }
+      }
+      for (final localItem in _galleryItems) {
+        if (localItem.fileSize <= 0) continue;
+        final cloud =
+            cloudByNameSize['${localItem.fileName}|${localItem.fileSize}'];
+        if (cloud == null) continue;
+        final localKey = galleryKeyForLocalPath(localItem.path);
+        final cloudKey = galleryKeyForCloudImage(cloud);
+        if (localKey == cloudKey) continue;
+        final hasLocal = nextMap.containsKey(localKey);
+        final hasCloud = nextMap.containsKey(cloudKey);
+        if (!hasLocal && !hasCloud) continue;
+        final localTs = nextTs[localKey] ?? 0;
+        final cloudTs = nextTs[cloudKey] ?? 0;
+        final localCols = nextMap[localKey] ?? const <String>[];
+        final cloudCols = nextMap[cloudKey] ?? const <String>[];
+        final List<String> resolvedCols;
+        final int resolvedTs;
+        if (localTs > cloudTs) {
+          resolvedCols = localCols;
+          resolvedTs = localTs;
+        } else if (cloudTs > localTs) {
+          resolvedCols = cloudCols;
+          resolvedTs = cloudTs;
+        } else {
+          resolvedCols = <String>{...localCols, ...cloudCols}.toList()..sort();
+          resolvedTs = localTs;
+        }
+        if (jsonEncode(nextMap[localKey]) != jsonEncode(resolvedCols) ||
+            jsonEncode(nextMap[cloudKey]) != jsonEncode(resolvedCols)) {
+          nextMap[localKey] = List<String>.from(resolvedCols);
+          nextMap[cloudKey] = List<String>.from(resolvedCols);
+          if (resolvedTs > 0) {
+            nextTs[localKey] = resolvedTs;
+            nextTs[cloudKey] = resolvedTs;
+          }
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      _galleryImageCollections = nextMap;
+      _galleryImageCollectionsUpdatedAt = nextTs;
+    }
+    return changed;
+  }
 
   List<String> collectionIdsForImageKey(String key) {
     final validIds = _galleryCollections.map((c) => c.id).toSet();
-    final raw = _galleryImageCollections[key];
-    if (raw == null || raw.isEmpty) return const [];
-    return raw.where(validIds.contains).toList(growable: false);
+    if (validIds.isEmpty) return const [];
+    final cluster = _resolveGalleryKeyCluster(key);
+
+    // Pick the entry with the highest explicit timestamp if present; otherwise
+    // union across canonical & legacy alias keys.
+    var bestTs = -1;
+    List<String>? bestCols;
+    final unionCols = <String>{};
+    for (final k in cluster.linkedKeys) {
+      final cols = _galleryImageCollections[k];
+      final ts = _galleryImageCollectionsUpdatedAt[k] ?? 0;
+      if (ts > bestTs && (cols != null || ts > 0)) {
+        bestTs = ts;
+        bestCols = cols ?? const [];
+      }
+      if (cols != null) unionCols.addAll(cols);
+    }
+
+    final raw = bestTs > 0 ? (bestCols ?? const <String>[]) : unionCols;
+    if (raw.isEmpty) return const [];
+    return raw.where(validIds.contains).toSet().toList(growable: false);
   }
 
   GalleryCollection upsertGalleryCollection(GalleryCollection collection) {
@@ -3390,6 +3738,7 @@ class AppController extends ChangeNotifier {
       createdAtMs: collection.createdAtMs == 0 ? now : collection.createdAtMs,
       updatedAtMs: now,
     );
+    _deletedGalleryCollectionIds.remove(resolved.id);
     final idx = _galleryCollections.indexWhere((c) => c.id == resolved.id);
     if (idx >= 0) {
       final list = List<GalleryCollection>.from(_galleryCollections);
@@ -3404,37 +3753,78 @@ class AppController extends ChangeNotifier {
   }
 
   void deleteGalleryCollection(String id) {
-    if (!_galleryCollections.any((c) => c.id == id)) return;
+    final existing = _galleryCollections.where((c) => c.id == id).firstOrNull;
+    if (existing == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _deletedGalleryCollectionIds[id] = now > existing.updatedAtMs
+        ? now
+        : (existing.updatedAtMs + 1);
     _galleryCollections = _galleryCollections.where((c) => c.id != id).toList();
     final nextMap = <String, List<String>>{};
+    final nextTs = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
     for (final entry in _galleryImageCollections.entries) {
+      final had = entry.value.contains(id);
       final remaining = entry.value.where((cid) => cid != id).toList();
       if (remaining.isNotEmpty) {
         nextMap[entry.key] = remaining;
+        if (had) nextTs[entry.key] = now;
+      } else if (had) {
+        nextMap[entry.key] = const [];
+        nextTs[entry.key] = now;
+      } else if ((nextTs[entry.key] ?? 0) > 0) {
+        nextMap[entry.key] = const [];
       }
     }
     _galleryImageCollections = nextMap;
+    _galleryImageCollectionsUpdatedAt = nextTs;
     notifyListeners();
     unawaited(_persist());
   }
 
+  void _writeImageCollectionsForKey(
+    Map<String, List<String>> map,
+    Map<String, int> tsMap,
+    String rawKey,
+    List<String> updatedCols,
+    int now,
+  ) {
+    final cluster = _resolveGalleryKeyCluster(rawKey);
+    final sorted = updatedCols.toSet().toList()..sort();
+    // Write to all canonical `path:` keys in the cluster (usually just 1, or 2
+    // if local and Drive copies live in different subfolders), and clean up
+    // obsolete `local:` / `cloud:` alias keys.
+    final pathTargets = cluster.linkedKeys
+        .where((k) => k.startsWith('path:'))
+        .toSet();
+    final writeTargets = pathTargets.isNotEmpty
+        ? pathTargets
+        : {cluster.canonical};
+    for (final k in cluster.linkedKeys) {
+      if (!writeTargets.contains(k)) {
+        map.remove(k);
+        tsMap.remove(k);
+      }
+    }
+    for (final target in writeTargets) {
+      map[target] = List<String>.from(sorted);
+      tsMap[target] = now;
+    }
+  }
+
   void toggleImageCollection(String imageKey, String collectionId) {
     if (!_galleryCollections.any((c) => c.id == collectionId)) return;
-    final current = List<String>.from(
-      _galleryImageCollections[imageKey] ?? const [],
-    );
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final current = List<String>.from(collectionIdsForImageKey(imageKey));
     if (current.contains(collectionId)) {
       current.remove(collectionId);
     } else {
       current.add(collectionId);
     }
     final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
-    if (current.isEmpty) {
-      nextMap.remove(imageKey);
-    } else {
-      nextMap[imageKey] = current;
-    }
+    final nextTs = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
+    _writeImageCollectionsForKey(nextMap, nextTs, imageKey, current, now);
     _galleryImageCollections = nextMap;
+    _galleryImageCollectionsUpdatedAt = nextTs;
     notifyListeners();
     unawaited(_persist());
   }
@@ -3445,17 +3835,20 @@ class AppController extends ChangeNotifier {
     bool replaceExisting = false,
   }) {
     if (!_galleryCollections.any((c) => c.id == collectionId)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    final nextTs = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
     var changed = false;
     for (final key in imageKeys) {
       final cur = replaceExisting
           ? <String>[collectionId]
-          : <String>{...(nextMap[key] ?? const []), collectionId}.toList();
-      nextMap[key] = cur;
+          : <String>{...collectionIdsForImageKey(key), collectionId}.toList();
+      _writeImageCollectionsForKey(nextMap, nextTs, key, cur, now);
       changed = true;
     }
     if (!changed) return;
     _galleryImageCollections = nextMap;
+    _galleryImageCollectionsUpdatedAt = nextTs;
     notifyListeners();
     unawaited(_persist());
   }
@@ -3464,21 +3857,20 @@ class AppController extends ChangeNotifier {
     Iterable<String> imageKeys,
     String collectionId,
   ) {
+    final now = DateTime.now().millisecondsSinceEpoch;
     final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    final nextTs = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
     var changed = false;
     for (final key in imageKeys) {
-      final cur = nextMap[key];
-      if (cur == null || !cur.contains(collectionId)) continue;
+      final cur = collectionIdsForImageKey(key);
+      if (!cur.contains(collectionId)) continue;
       final remaining = cur.where((c) => c != collectionId).toList();
-      if (remaining.isEmpty) {
-        nextMap.remove(key);
-      } else {
-        nextMap[key] = remaining;
-      }
+      _writeImageCollectionsForKey(nextMap, nextTs, key, remaining, now);
       changed = true;
     }
     if (!changed) return;
     _galleryImageCollections = nextMap;
+    _galleryImageCollectionsUpdatedAt = nextTs;
     notifyListeners();
     unawaited(_persist());
   }
@@ -3507,13 +3899,20 @@ class AppController extends ChangeNotifier {
     if (targets.isEmpty) return 0;
     var deleted = 0;
     final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
+    final cloudKeys = _cloudImages.map(galleryKeyForCloudImage).toSet();
     for (final path in targets) {
       final file = File(path);
       if (await file.exists()) {
         await file.delete();
       }
       _favoriteImagePaths.remove(path);
-      nextMap.remove(galleryKeyForLocalPath(path));
+      final key = galleryKeyForLocalPath(path);
+      final keepForCloud =
+          _drive.isConnected &&
+          (_cloudImages.isEmpty || cloudKeys.contains(key));
+      if (!keepForCloud) {
+        nextMap.remove(key);
+      }
       deleted++;
     }
     _galleryImageCollections = nextMap;
@@ -3532,7 +3931,12 @@ class AppController extends ChangeNotifier {
     }
     _favoriteImagePaths.remove(path);
     final key = galleryKeyForLocalPath(path);
-    if (_galleryImageCollections.containsKey(key)) {
+    final stillInCloud = _cloudImages.any(
+      (img) => galleryKeyForCloudImage(img) == key,
+    );
+    final keepForCloud =
+        _drive.isConnected && (_cloudImages.isEmpty || stillInCloud);
+    if (!keepForCloud && _galleryImageCollections.containsKey(key)) {
       _galleryImageCollections = Map<String, List<String>>.from(
         _galleryImageCollections,
       )..remove(key);
@@ -3553,11 +3957,16 @@ class AppController extends ChangeNotifier {
         archive: _archive,
         snippets: _snippets,
         categories: _categories,
+        deletedSnippetIds: _deletedSnippetIds,
+        deletedPresetIds: _deletedPresetIds,
+        deletedStoryIds: _deletedStoryIds,
+        deletedGalleryCollectionIds: _deletedGalleryCollectionIds,
         presets: _presets,
         stories: _stories,
         storyEvents: _storyEvents,
         galleryCollections: _galleryCollections,
         galleryImageCollections: _galleryImageCollections,
+        galleryImageCollectionsUpdatedAt: _galleryImageCollectionsUpdatedAt,
         usageEvents: _usageEvents,
       ),
     );
@@ -3582,10 +3991,19 @@ class AppController extends ChangeNotifier {
       }
     }
 
-    final mergedCats = SnippetTreeHelper.allCategories(mergedSnippets, [
-      ..._categories,
-      ...parsed.categories,
-    ]);
+    final dedupedSnippets = SyncDedupHelper.deduplicateSnippets(
+      mergedSnippets,
+      existingDeletedIds: _deletedSnippetIds,
+    );
+    final dedupedPresets = SyncDedupHelper.deduplicatePresets(
+      mergedPresets,
+      existingDeletedIds: _deletedPresetIds,
+    );
+
+    final mergedCats = SnippetTreeHelper.allCategories(
+      dedupedSnippets.snippets,
+      [..._categories, ...parsed.categories],
+    );
 
     final existingStoryIds = _stories.map((e) => e.id).toSet();
     final mergedStories = [..._stories];
@@ -3602,20 +4020,38 @@ class AppController extends ChangeNotifier {
         mergedCols.add(col);
       }
     }
-    final validColIds = mergedCols.map((e) => e.id).toSet();
     final mergedGalleryMap = <String, List<String>>{
       for (final e in _galleryImageCollections.entries)
-        e.key: List<String>.from(e.value),
+        SyncDedupHelper.normalizeGalleryImageKey(e.key): List<String>.from(
+          e.value,
+        ),
     };
+    final mergedGalleryTs = Map<String, int>.from(
+      _galleryImageCollectionsUpdatedAt,
+    );
     for (final e in parsed.galleryImageCollections.entries) {
-      final combined = <String>{
-        ...(mergedGalleryMap[e.key] ?? const []),
-        ...e.value,
-      }.where(validColIds.contains).toList();
-      if (combined.isNotEmpty) {
-        mergedGalleryMap[e.key] = combined;
+      final normKey = SyncDedupHelper.normalizeGalleryImageKey(e.key);
+      if (normKey.isEmpty) continue;
+      final incomingTs = parsed.galleryImageCollectionsUpdatedAt[e.key] ?? 0;
+      final existingTs = mergedGalleryTs[normKey] ?? 0;
+      if (incomingTs > existingTs && incomingTs > 0) {
+        mergedGalleryMap[normKey] = List<String>.from(e.value);
+        mergedGalleryTs[normKey] = incomingTs;
+      } else if (existingTs == 0) {
+        final combined = <String>{
+          ...(mergedGalleryMap[normKey] ?? const []),
+          ...e.value,
+        }.toList()..sort();
+        if (combined.isNotEmpty) {
+          mergedGalleryMap[normKey] = combined;
+        }
       }
     }
+    final dedupedGc = SyncDedupHelper.deduplicateGalleryCollections(
+      mergedCols,
+      imageCollections: mergedGalleryMap,
+      existingDeletedIds: _deletedGalleryCollectionIds,
+    );
 
     final eventMap = {for (final e in _usageEvents) e.id: e};
     for (final e in parsed.events) {
@@ -3627,13 +4063,18 @@ class AppController extends ChangeNotifier {
       storyEventMap.putIfAbsent(e.id, () => e);
     }
 
-    _presets = mergedPresets;
-    _snippets = mergedSnippets;
+    _presets = dedupedPresets.presets;
+    _deletedPresetIds = dedupedPresets.deletedIds;
+    _snippets = dedupedSnippets.snippets;
+    _deletedSnippetIds = dedupedSnippets.deletedIds;
     _categories = mergedCats;
     _deletedCategoryNames.removeAll(mergedCats.map((c) => c.name));
     _stories = mergedStories;
-    _galleryCollections = mergedCols;
-    _galleryImageCollections = mergedGalleryMap;
+    _galleryCollections = dedupedGc.collections;
+    _deletedGalleryCollectionIds = dedupedGc.deletedIds;
+    _galleryImageCollections = dedupedGc.imageCollections;
+    _galleryImageCollectionsUpdatedAt = mergedGalleryTs;
+    _reconcileGalleryImageCollectionKeys();
     _usageEvents = eventMap.values.toList()
       ..sort((a, b) => b.timestampMs.compareTo(a.timestampMs));
     _storyEvents = storyEventMap.values.toList()
