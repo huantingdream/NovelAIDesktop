@@ -31,6 +31,8 @@ class DriveSyncPlan {
   final _deletedSnippets = <String, int>{};
   final _deletedStories = <String, int>{};
   final _deletedGalleryCollections = <String, int>{};
+  final _deletedCategories = <String, int>{};
+  final _categoryUpdatedAt = <String, int>{};
 
   static void _mergeTombstones(Map<String, int> target, Map<String, int> src) {
     for (final e in src.entries) {
@@ -56,6 +58,8 @@ class DriveSyncPlan {
         Map<String, int> deletedSnippetIds,
         Map<String, int> deletedStoryIds,
         Map<String, int> deletedGalleryCollectionIds,
+        Map<String, int> deletedCategoryTimestamps,
+        Map<String, int> categoryUpdatedAt,
         BackupImportSummary summary,
       })
       data;
@@ -72,6 +76,8 @@ class DriveSyncPlan {
         _deletedGalleryCollections,
         data.deletedGalleryCollectionIds,
       );
+      _mergeTombstones(_deletedCategories, data.deletedCategoryTimestamps);
+      _mergeTombstones(_categoryUpdatedAt, data.categoryUpdatedAt);
 
       for (final p in data.presets) {
         if ((_presets[p.id]?.updatedAt ?? -1) < (p.updatedAt ?? 0)) {
@@ -84,7 +90,19 @@ class DriveSyncPlan {
         }
       }
       for (final c in data.categories) {
-        _categories.update(c.name, (old) => _union(old, c), ifAbsent: () => c);
+        final incomingTs = data.categoryUpdatedAt[c.name] ?? 0;
+        final existingTs = _categoryUpdatedAt[c.name] ?? 0;
+        if (!_categories.containsKey(c.name)) {
+          _categories[c.name] = c;
+        } else if (incomingTs > 0 && existingTs > 0) {
+          if (incomingTs >= existingTs) {
+            _categories[c.name] = c;
+          }
+        } else if (incomingTs > 0 && existingTs == 0) {
+          _categories[c.name] = c;
+        } else {
+          _categories[c.name] = _union(_categories[c.name]!, c);
+        }
       }
       for (final e in data.events) {
         _events.putIfAbsent(e.id, () => e);
@@ -152,6 +170,10 @@ class DriveSyncPlan {
     _galleryCollections.removeWhere((id, gc) {
       final delAt = _deletedGalleryCollections[id] ?? 0;
       return delAt > 0 && delAt >= gc.updatedAtMs;
+    });
+    _categories.removeWhere((name, _) {
+      final delAt = _deletedCategories[name] ?? 0;
+      return delAt > 0 && delAt >= (_categoryUpdatedAt[name] ?? 0);
     });
   }
 
@@ -314,6 +336,10 @@ class DriveSyncPlan {
     var snippets = local.snippets;
     var deletedSnippets = Map<String, int>.from(local.deletedSnippetIds);
     var categories = local.categories;
+    var deletedCategories = Map<String, int>.from(
+      local.deletedCategoryTimestamps,
+    );
+    var categoryUpdatedAt = Map<String, int>.from(local.categoryUpdatedAt);
     var stories = local.stories;
     var deletedStories = Map<String, int>.from(local.deletedStoryIds);
     var galleryCollections = local.galleryCollections;
@@ -378,6 +404,9 @@ class DriveSyncPlan {
       deletedSnippets = dedupedSnippets.deletedIds;
       deduplicatedCount += dedupedSnippets.removedCount;
 
+      _mergeTombstones(deletedCategories, _deletedCategories);
+      _mergeTombstones(categoryUpdatedAt, _categoryUpdatedAt);
+
       categories = combineSimple(
         'category',
         local.categories,
@@ -394,17 +423,76 @@ class DriveSyncPlan {
           json['subgroups'] = subs;
           return json;
         },
-        _union,
+        (a, b) {
+          final localTs = local.categoryUpdatedAt[a.name] ?? 0;
+          final remoteTs = _categoryUpdatedAt[b.name] ?? 0;
+          if (localTs > 0 && remoteTs > 0 && localTs != remoteTs) {
+            return remoteTs > localTs ? b : a;
+          }
+          if (remoteTs > 0 && localTs == 0) return b;
+          if (localTs > 0 && remoteTs == 0) return a;
+          return _union(a, b);
+        },
       );
+
+      // Apply timestamped category tombstones across devices so deleted or
+      // renamed categories stay deleted on every peer without resurrecting.
+      final activeCategoryTombstones = <String, int>{};
+      for (final entry in deletedCategories.entries) {
+        final name = entry.key;
+        final delAt = entry.value;
+        if (delAt <= 0) continue;
+        final isLocalDel = (local.deletedCategoryTimestamps[name] ?? 0) > 0;
+        final isRemoteDel = (_deletedCategories[name] ?? 0) > 0;
+        if (policy == DriveConflictPolicy.local && !isLocalDel) continue;
+        if (policy == DriveConflictPolicy.remote && !isRemoteDel) continue;
+        final latestCatTs = categoryUpdatedAt[name] ?? 0;
+        if (delAt >= latestCatTs) {
+          activeCategoryTombstones[name] = delAt;
+        }
+      }
+
+      if (activeCategoryTombstones.isNotEmpty) {
+        final revivedByNewerSnippet = <String>{};
+        snippets = snippets.map((s) {
+          final cat = s.category.trim();
+          final delAt = activeCategoryTombstones[cat];
+          if (delAt == null) return s;
+          final sUpdated = s.updatedAt ?? 0;
+          if (sUpdated > delAt) {
+            revivedByNewerSnippet.add(cat);
+            return s;
+          }
+          return s.copyWith(category: '', clearSubgroup: true);
+        }).toList();
+        for (final revived in revivedByNewerSnippet) {
+          activeCategoryTombstones.remove(revived);
+          deletedCategories.remove(revived);
+        }
+        categories.removeWhere(
+          (c) => activeCategoryTombstones.containsKey(c.name.trim()),
+        );
+        for (final name in activeCategoryTombstones.keys) {
+          categoryUpdatedAt.remove(name);
+        }
+      }
+
+      // Legacy device-local fallback for untimestamped deletedCategoryNames.
       if (policy != DriveConflictPolicy.remote &&
           local.deletedCategoryNames.isNotEmpty) {
-        final inUse = snippets.map((s) => s.category).toSet();
+        final inUse = snippets.map((s) => s.category.trim()).toSet();
         categories.removeWhere(
           (c) =>
               local.deletedCategoryNames.contains(c.name) &&
               !inUse.contains(c.name),
         );
       }
+      // Clear stale tombstones for categories that genuinely survived.
+      final survivingCatNames = categories.map((c) => c.name.trim()).toSet();
+      for (final name in survivingCatNames) {
+        deletedCategories.remove(name);
+      }
+      deletedCategories = SyncDedupHelper.pruneTombstones(deletedCategories);
 
       final storyRes = combineWithTombstones(
         'story',
@@ -517,6 +605,8 @@ class DriveSyncPlan {
             ? SnippetTreeHelper.allCategories(snippets, categories)
             : categories,
         deletedCategoryNames: local.deletedCategoryNames,
+        deletedCategoryTimestamps: deletedCategories,
+        categoryUpdatedAt: categoryUpdatedAt,
         deletedSnippetIds: deletedSnippets,
         deletedPresetIds: deletedPresets,
         deletedStoryIds: deletedStories,

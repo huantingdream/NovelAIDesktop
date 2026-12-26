@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/gallery_models.dart';
@@ -9,6 +11,8 @@ import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/services/drive_sync.dart';
 import 'package:novel_ai_desktop/core/services/google_drive_service.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
+import 'package:novel_ai_desktop/core/theme/app_theme.dart';
+import 'package:novel_ai_desktop/features/studio/studio_library_panel.dart';
 import 'package:path/path.dart' as p;
 
 /// Shared multi-device Google Drive backend simulator that stores one snapshot
@@ -17,7 +21,19 @@ import 'package:path/path.dart' as p;
 class FakeSharedDriveService extends GoogleDriveService {
   final Map<String, String> snapshotsByFileName = {};
   List<DriveCloudImage> cloudImages = [];
+  Map<String, String> fakeFolderPathsById = {};
+  String? fakeStartPageToken;
+  List<DriveFileChange> pendingChanges = [];
+  int listCloudImagesCalls = 0;
+  int listDriveChangesCalls = 0;
+  int fetchThumbnailCalls = 0;
   int _clock = 100000;
+
+  @override
+  Map<String, String> get lastFolderPathsById => fakeFolderPathsById;
+
+  @override
+  String? get lastChangesStartPageToken => fakeStartPageToken;
 
   @override
   Future<
@@ -56,8 +72,54 @@ class FakeSharedDriveService extends GoogleDriveService {
   @override
   Future<({List<DriveCloudImage> images, GoogleDriveConfig updatedConfig})>
   listCloudImages({required GoogleDriveConfig config, int limit = 240}) async {
+    listCloudImagesCalls++;
     return (
       images: List<DriveCloudImage>.from(cloudImages),
+      updatedConfig: config,
+    );
+  }
+
+  @override
+  Future<
+    ({
+      String newStartPageToken,
+      List<DriveFileChange> changes,
+      GoogleDriveConfig updatedConfig,
+    })
+  >
+  listDriveChanges({
+    required GoogleDriveConfig config,
+    required String pageToken,
+  }) async {
+    listDriveChangesCalls++;
+    final batch = List<DriveFileChange>.from(pendingChanges);
+    pendingChanges.clear();
+    final nextToken = 'tok-${listDriveChangesCalls + 1}';
+    fakeStartPageToken = nextToken;
+    return (
+      newStartPageToken: nextToken,
+      changes: batch,
+      updatedConfig: config,
+    );
+  }
+
+  @override
+  Future<
+    ({
+      Uint8List? bytes,
+      String? refreshedThumbnailLink,
+      GoogleDriveConfig updatedConfig,
+    })
+  >
+  fetchThumbnailBytes({
+    required GoogleDriveConfig config,
+    required String thumbnailLink,
+    String? fileId,
+  }) async {
+    fetchThumbnailCalls++;
+    return (
+      bytes: Uint8List.fromList([137, 80, 78, 71, fetchThumbnailCalls]),
+      refreshedThumbnailLink: null,
       updatedConfig: config,
     );
   }
@@ -659,5 +721,277 @@ void main() {
     expect(pc.collectionIdsForImageKey(pc.galleryKeyForCloudImage(cloud2)), [
       'col-wall',
     ]);
+  });
+
+  test('Deleting, renaming, and removing subgroups from snippet categories sync cleanly across PC & Phone without ever resurrecting', () async {
+    // Missing `category` in JSON must NOT silently force `'画风'`.
+    expect(
+      Snippet.fromJson({'id': 'x', 'name': 'n', 'content': 'c'}).category,
+      isEmpty,
+    );
+
+    final dir = await _tempDir();
+    final drive = FakeSharedDriveService();
+    final pcStorage = StorageService(
+      customFilePath: p.join(dir.path, 'pc_cat.json'),
+    );
+    final phoneStorage = StorageService(
+      customFilePath: p.join(dir.path, 'phone_cat.json'),
+    );
+
+    const seedCats = [
+      SnippetCategory(
+        name: '画风',
+        target: SnippetTarget.positive,
+        subgroups: ['日系', '水彩'],
+      ),
+      SnippetCategory(name: '负面词', target: SnippetTarget.negative),
+      SnippetCategory(name: '旧分类', target: SnippetTarget.positive),
+    ];
+    const seedSnippets = [
+      Snippet(
+        id: 'sn-old-cat',
+        name: '归属旧分类',
+        category: '旧分类',
+        target: SnippetTarget.positive,
+        content: 'test tag',
+        updatedAt: 1000,
+      ),
+      Snippet(
+        id: 'sn-sub',
+        name: '水彩词块',
+        category: '画风',
+        subgroup: '水彩',
+        target: SnippetTarget.positive,
+        content: 'watercolor',
+        updatedAt: 1000,
+      ),
+    ];
+
+    await pcStorage.save(
+      AppPersistedState(
+        drive: _connectedDrive('pc')
+            .copyWith(conflictPolicy: DriveConflictPolicy.merge),
+        categories: seedCats,
+        snippets: seedSnippets,
+      ),
+    );
+    await phoneStorage.save(
+      AppPersistedState(
+        drive: _connectedDrive('phone')
+            .copyWith(conflictPolicy: DriveConflictPolicy.merge),
+        categories: seedCats,
+        snippets: seedSnippets,
+      ),
+    );
+
+    final pc = AppController(storage: pcStorage, driveService: drive);
+    final phone = AppController(storage: phoneStorage, driveService: drive);
+    addTearDown(pc.dispose);
+    addTearDown(phone.dispose);
+    await pc.initialize();
+    await phone.initialize();
+
+    // PC deletes '旧分类', renames '负面词' -> '反向词', and deletes subgroup '水彩'.
+    pc.deleteCategory('旧分类');
+    pc.renameCategory('负面词', '反向词');
+    pc.removeSubgroupFromCategory('画风', '水彩');
+
+    // Sync back and forth 4 times across PC & Phone!
+    for (var i = 0; i < 4; i++) {
+      await pc.syncGoogleDriveNow(silent: true);
+      await phone.syncGoogleDriveNow(silent: true);
+    }
+
+    for (final device in [pc, phone]) {
+      final names = device.categories.map((c) => c.name).toList();
+      expect(names, isNot(contains('旧分类')));
+      expect(names, isNot(contains('负面词')));
+      expect(names, contains('反向词'));
+      final styleCat = device.categories.singleWhere((c) => c.name == '画风');
+      expect(styleCat.subgroups, isNot(contains('水彩')));
+      expect(styleCat.subgroups, contains('日系'));
+      // Snippets remain preserved cleanly without resurrecting the deleted category.
+      final sOld = device.snippets.singleWhere((s) => s.id == 'sn-old-cat');
+      expect(sOld.category, isEmpty);
+    }
+
+    // Explicitly re-adding '旧分类' later revives it cleanly on both devices.
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    pc.addCategory(
+      const SnippetCategory(name: '旧分类', target: SnippetTarget.positive),
+    );
+    await pc.syncGoogleDriveNow(silent: true);
+    await phone.syncGoogleDriveNow(silent: true);
+    expect(phone.categories.map((c) => c.name), contains('旧分类'));
+  });
+
+  testWidgets(
+    'Deleting the first and all categories inside Studio Category Manager dialog never crashes DropdownButtonFormField',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 760);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final c = AppController();
+      addTearDown(c.dispose);
+      // Add a snippet in the first category ('画风') to verify confirmation dialog flow too.
+      c.upsertSnippet(
+        const Snippet(
+          id: 's-1',
+          name: '画风词',
+          category: '画风',
+          target: SnippetTarget.positive,
+          content: 'anime style',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(c.themePreset),
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: c,
+              builder: (_, _) => StudioLibraryPanel(controller: c),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open 「管理词块分类与子分组」 dialog.
+      await tester.tap(find.byTooltip('管理分类与子分组'));
+      await tester.pumpAndSettle();
+      expect(find.text('管理词块分类与子分组'), findsOneWidget);
+
+      final initialCount = c.categories.length;
+      expect(initialCount, greaterThanOrEqualTo(2));
+
+      // Delete the FIRST category (currently selected as `subParent` in DropdownButtonFormField!).
+      final deleteBtns = find.byTooltip('删除分类');
+      expect(deleteBtns, findsWidgets);
+      await tester.tap(deleteBtns.first);
+      await tester.pumpAndSettle();
+      // Confirm deletion dialog for '画风' (has 1 snippet).
+      await tester.tap(find.text('删除分类').last);
+      await tester.pumpAndSettle();
+
+      expect(c.categories.length, initialCount - 1);
+      expect(c.categories.any((cat) => cat.name == '画风'), isFalse);
+      expect(tester.takeException(), isNull);
+
+      // Delete the next first category too (0 snippets -> deletes immediately without error).
+      await tester.tap(find.byTooltip('删除分类').first);
+      await tester.pumpAndSettle();
+      expect(c.categories.length, initialCount - 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test('Cloud Gallery auto-detects Drive changes incrementally and never reloads unchanged thumbnails when thumbnailLink rotates', () async {
+    final dir = await _tempDir();
+    final drive = FakeSharedDriveService()
+      ..fakeFolderPathsById = {
+        'drive-root-1': '',
+        'folder-day': '2026-12-26/默认',
+      }
+      ..fakeStartPageToken = 'tok-1'
+      ..cloudImages = [
+        DriveCloudImage(
+          id: 'img-1',
+          name: '01.png',
+          folderPath: '2026-12-26/默认',
+          size: 100,
+          modifiedAt: DateTime(2026, 12, 26, 10, 0, 1),
+          thumbnailLink: 'https://lh3.googleusercontent.com/t1?tok=v1=s220',
+        ),
+        DriveCloudImage(
+          id: 'img-2',
+          name: '02.png',
+          folderPath: '2026-12-26/默认',
+          size: 200,
+          modifiedAt: DateTime(2026, 12, 26, 10, 0, 2),
+          thumbnailLink: 'https://lh3.googleusercontent.com/t2?tok=v1=s220',
+        ),
+        DriveCloudImage(
+          id: 'img-3',
+          name: '03.png',
+          folderPath: '2026-12-26/默认',
+          size: 300,
+          modifiedAt: DateTime(2026, 12, 26, 10, 0, 3),
+          thumbnailLink: 'https://lh3.googleusercontent.com/t3?tok=v1=s220',
+        ),
+      ];
+
+    final storage = StorageService(
+      customFilePath: p.join(dir.path, 'cloud_inc.json'),
+    );
+    await storage.save(AppPersistedState(drive: _connectedDrive('pc')));
+    final c = AppController(storage: storage, driveService: drive);
+    addTearDown(c.dispose);
+    await c.initialize();
+
+    // Initial load: 3 images listed and 3 thumbnails fetched.
+    await c.refreshCloudImages(silent: true);
+    expect(c.cloudImages.length, 3);
+    final initialListCalls = drive.listCloudImagesCalls;
+    for (final img in c.cloudImages) {
+      await c.ensureCloudThumbnailLoaded(img);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(drive.fetchThumbnailCalls, 3);
+
+    // Simulate Drive returning rotated thumbnailLink URLs for unchanged files!
+    drive.cloudImages = [
+      for (final img in drive.cloudImages)
+        img.copyWith(thumbnailLink: '${img.thumbnailLink}_rotated'),
+    ];
+    final fullDiff = await c.refreshCloudImages(silent: true);
+    expect(fullDiff.hasChanges, isFalse);
+    // Unchanged images keep cached thumbnails -> 0 extra thumbnail downloads!
+    for (final img in c.cloudImages) {
+      expect(c.cachedCloudThumbnailBytes(img), isNotNull);
+      await c.ensureCloudThumbnailLoaded(img);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(drive.fetchThumbnailCalls, 3);
+
+    // Simulate Drive Changes API reporting 1 new image (img-4) & 1 trashed image (img-2).
+    final listCallsBeforeDelta = drive.listCloudImagesCalls;
+    drive.pendingChanges = [
+      const DriveFileChange(fileId: 'img-2', removed: false, trashed: true),
+      DriveFileChange(
+        fileId: 'img-4',
+        removed: false,
+        mimeType: 'image/png',
+        name: '04.png',
+        size: 400,
+        modifiedAt: DateTime(2026, 12, 26, 10, 5, 0),
+        parents: const ['folder-day'],
+        thumbnailLink: 'https://lh3.googleusercontent.com/t4?tok=v1=s220',
+      ),
+    ];
+
+    final delta = await c.checkCloudImagesForUpdates(silent: true, force: true);
+    expect(delta.usedIncremental, isTrue);
+    expect(delta.added, 1);
+    expect(delta.removed, 1);
+    // Zero full listCloudImages rescan needed!
+    expect(drive.listCloudImagesCalls, listCallsBeforeDelta);
+    expect(drive.listDriveChangesCalls, 1);
+    expect(c.cloudImages.map((e) => e.id).toList(), [
+      'img-4',
+      'img-3',
+      'img-1',
+    ]);
+
+    // Existing img-1 & img-3 stay cached; ONLY new img-4 triggers 1 thumbnail fetch!
+    for (final img in c.cloudImages) {
+      await c.ensureCloudThumbnailLoaded(img);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(drive.fetchThumbnailCalls, 4);
+    expect(initialListCalls, greaterThanOrEqualTo(1));
   });
 }

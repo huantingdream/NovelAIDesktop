@@ -33,6 +33,16 @@ class GoogleDriveService {
 
   final http.Client _client;
   Completer<String>? _pendingAuthCompleter;
+  Map<String, String> _lastFolderPathsById = const {};
+  String? _lastChangesStartPageToken;
+
+  /// Folder-ID -> relative path map captured on the most recent
+  /// [listCloudImages] scan, used to resolve incremental Drive change events
+  /// without rescanning the entire folder tree.
+  Map<String, String> get lastFolderPathsById => _lastFolderPathsById;
+
+  /// Drive Changes API start page token captured during [listCloudImages].
+  String? get lastChangesStartPageToken => _lastChangesStartPageToken;
 
   void cancelPendingConnect() {
     final pending = _pendingAuthCompleter;
@@ -478,6 +488,32 @@ class GoogleDriveService {
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
 
+    // Capture a Changes API checkpoint before walking folders so concurrent
+    // uploads/deletes during this scan are never missed on the next delta check.
+    try {
+      final tokenResp = await _client
+          .get(
+            Uri.https(
+              'www.googleapis.com',
+              '/drive/v3/changes/startPageToken',
+              {'spaces': 'drive'},
+            ),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (tokenResp.statusCode >= 200 && tokenResp.statusCode < 300) {
+        final tokenData = jsonDecode(tokenResp.body) as Map<String, dynamic>;
+        final startToken = (tokenData['startPageToken'] ?? '')
+            .toString()
+            .trim();
+        if (startToken.isNotEmpty) {
+          _lastChangesStartPageToken = startToken;
+        }
+      }
+    } catch (_) {
+      // Non-fatal: incremental check falls back to diff-merged full listing.
+    }
+
     final root = config.rootFolderId;
     final folderPaths = <String, String>{root: ''};
     final queue = <({String id, String path, int depth})>[
@@ -569,8 +605,201 @@ class GoogleDriveService {
     }
 
     images.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+    _lastFolderPathsById = Map<String, String>.unmodifiable(folderPaths);
     return (
       images: images.take(limit).toList(),
+      updatedConfig: tok.updatedConfig,
+    );
+  }
+
+  /// Fetches the current Google Drive Changes API start page token so future
+  /// background checks only query incremental file changes.
+  Future<({String? pageToken, GoogleDriveConfig updatedConfig})>
+  fetchChangesStartPageToken({required GoogleDriveConfig config}) async {
+    if (!config.isConnected) {
+      return (pageToken: null, updatedConfig: config);
+    }
+    final tok = await ensureValidToken(config);
+    final resp = await _client
+        .get(
+          Uri.https('www.googleapis.com', '/drive/v3/changes/startPageToken', {
+            'spaces': 'drive',
+          }),
+          headers: {'Authorization': 'Bearer ${tok.accessToken}'},
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      return (pageToken: null, updatedConfig: tok.updatedConfig);
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final token = (data['startPageToken'] ?? '').toString().trim();
+    return (
+      pageToken: token.isEmpty ? null : token,
+      updatedConfig: tok.updatedConfig,
+    );
+  }
+
+  /// Lists incremental changes on Google Drive since [pageToken] via the
+  /// official Drive Changes API.
+  Future<
+    ({
+      String newStartPageToken,
+      List<DriveFileChange> changes,
+      GoogleDriveConfig updatedConfig,
+    })
+  >
+  listDriveChanges({
+    required GoogleDriveConfig config,
+    required String pageToken,
+  }) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    final tok = await ensureValidToken(config);
+    final accessToken = tok.accessToken;
+    final changes = <DriveFileChange>[];
+    String? cursor = pageToken;
+    var newStart = pageToken;
+
+    for (
+      var page = 0;
+      page < 8 && cursor != null && cursor.isNotEmpty;
+      page++
+    ) {
+      final uri = Uri.https('www.googleapis.com', '/drive/v3/changes', {
+        'pageToken': cursor,
+        'includeRemoved': 'true',
+        'spaces': 'drive',
+        'pageSize': '100',
+        'fields': 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,modifiedTime,parents,trashed,thumbnailLink,webViewLink))',
+      });
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '检测 Google Drive 变更失败 (${resp.statusCode})',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final rawChanges = (data['changes'] as List<dynamic>?) ?? const [];
+      for (final item in rawChanges.whereType<Map>()) {
+        final fileId = (item['fileId'] ?? '').toString().trim();
+        if (fileId.isEmpty) continue;
+        final removed = item['removed'] == true;
+        final fileMap = item['file'] as Map?;
+        final trashed = fileMap?['trashed'] == true;
+        final modStr = (fileMap?['modifiedTime'] ?? '').toString();
+        final parents = (fileMap?['parents'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .toList();
+        changes.add(
+          DriveFileChange(
+            fileId: fileId,
+            removed: removed,
+            trashed: trashed,
+            mimeType: (fileMap?['mimeType'] ?? '').toString(),
+            name: (fileMap?['name'] ?? '').toString(),
+            size: int.tryParse((fileMap?['size'] ?? '0').toString()) ?? 0,
+            modifiedAt: DateTime.tryParse(modStr)?.toLocal(),
+            parents: parents,
+            thumbnailLink: fileMap?['thumbnailLink']?.toString(),
+            webViewLink: fileMap?['webViewLink']?.toString(),
+          ),
+        );
+      }
+      final nextToken = data['nextPageToken']?.toString();
+      final nextStart = data['newStartPageToken']?.toString();
+      if (nextStart != null && nextStart.isNotEmpty) {
+        newStart = nextStart;
+      }
+      if (nextToken == null || nextToken.isEmpty) break;
+      cursor = nextToken;
+    }
+
+    return (
+      newStartPageToken: newStart,
+      changes: changes,
+      updatedConfig: tok.updatedConfig,
+    );
+  }
+
+  /// Fetches thumbnail bytes (`=s640`) for caching so unchanged Drive images
+  /// never re-download across refreshes or tab switches. Automatically refreshes
+  /// an expired signed `thumbnailLink` once when [fileId] is provided.
+  Future<
+    ({
+      Uint8List? bytes,
+      String? refreshedThumbnailLink,
+      GoogleDriveConfig updatedConfig,
+    })
+  >
+  fetchThumbnailBytes({
+    required GoogleDriveConfig config,
+    required String thumbnailLink,
+    String? fileId,
+  }) async {
+    if (!config.isConnected || thumbnailLink.trim().isEmpty) {
+      return (bytes: null, refreshedThumbnailLink: null, updatedConfig: config);
+    }
+    final tok = await ensureValidToken(config);
+    final accessToken = tok.accessToken;
+
+    Future<Uint8List?> downloadUrl(String rawLink) async {
+      final hiRes = rawLink.replaceFirst(RegExp(r'=s\d+$'), '=s640');
+      final resp = await _client
+          .get(
+            Uri.parse(hiRes),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode >= 200 &&
+          resp.statusCode < 300 &&
+          resp.bodyBytes.isNotEmpty) {
+        return resp.bodyBytes;
+      }
+      return null;
+    }
+
+    final firstTry = await downloadUrl(thumbnailLink);
+    if (firstTry != null) {
+      return (
+        bytes: firstTry,
+        refreshedThumbnailLink: null,
+        updatedConfig: tok.updatedConfig,
+      );
+    }
+
+    // Expired temporary thumbnailLink: fetch fresh link for this single file.
+    if (fileId != null && fileId.isNotEmpty) {
+      final metaResp = await _client
+          .get(
+            Uri.https('www.googleapis.com', '/drive/v3/files/$fileId', {
+              'fields': 'thumbnailLink',
+            }),
+            headers: {'Authorization': 'Bearer $accessToken'},
+          )
+          .timeout(const Duration(seconds: 15));
+      if (metaResp.statusCode >= 200 && metaResp.statusCode < 300) {
+        final meta = jsonDecode(metaResp.body) as Map<String, dynamic>;
+        final freshLink = (meta['thumbnailLink'] ?? '').toString().trim();
+        if (freshLink.isNotEmpty && freshLink != thumbnailLink) {
+          final secondTry = await downloadUrl(freshLink);
+          if (secondTry != null) {
+            return (
+              bytes: secondTry,
+              refreshedThumbnailLink: freshLink,
+              updatedConfig: tok.updatedConfig,
+            );
+          }
+        }
+      }
+    }
+
+    return (
+      bytes: null,
+      refreshedThumbnailLink: null,
       updatedConfig: tok.updatedConfig,
     );
   }

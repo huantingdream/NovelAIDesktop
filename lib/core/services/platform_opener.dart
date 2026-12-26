@@ -2,8 +2,34 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+enum AndroidApkInstallResult { launched, needsPermission, failed }
+
 abstract final class PlatformOpener {
   static const MethodChannel _channel = MethodChannel('novelai_desktop/window');
+
+  /// Invokes Android's native PackageInstaller via `FileProvider` for a
+  /// verified APK file stored under the app's `updates/` cache directory.
+  static Future<AndroidApkInstallResult> installAndroidApk(
+    String apkFilePath,
+  ) async {
+    try {
+      final res = await _channel.invokeMethod<String>(
+        'installApk',
+        apkFilePath,
+      );
+      return switch (res) {
+        'launched' => AndroidApkInstallResult.launched,
+        'needs_permission' => AndroidApkInstallResult.needsPermission,
+        _ => AndroidApkInstallResult.failed,
+      };
+    } on MissingPluginException {
+      return AndroidApkInstallResult.failed;
+    } on PlatformException {
+      return AndroidApkInstallResult.failed;
+    } catch (_) {
+      return AndroidApkInstallResult.failed;
+    }
+  }
 
   static Future<bool?> _invokeNativeBool(String method, String argument) async {
     if (!Platform.isMacOS &&

@@ -286,6 +286,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     minRowWidth: 320,
                     secondFlex: 1,
                     first: DropdownButtonFormField<String>(
+                      key: ValueKey('dlg-sn-cat-$category-${cats.length}'),
                       isExpanded: true,
                       hint: Text(
                         zh ? '未分类' : 'Uncategorized',
@@ -642,6 +643,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         first: SizedBox(
                           width: 130,
                           child: DropdownButtonFormField<String>(
+                            key: ValueKey(
+                              'cat-mgr-subparent-$subParent-${cats.length}',
+                            ),
                             initialValue: subParent,
                             isExpanded: true,
                             items: cats
@@ -727,6 +731,12 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                             );
                             if (!mounted || !ctx.mounted || !confirmed) return;
                             c.deleteCategory(cat.name);
+                            if (_selectedCat == cat.name) {
+                              setState(() {
+                                _selectedCat = '';
+                                _selectedSubgroup = '';
+                              });
+                            }
                             setS(() {});
                           },
                         ),

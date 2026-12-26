@@ -33,6 +33,8 @@ class AppPersistedState {
     this.snippets = const [],
     this.categories = const [],
     this.deletedCategoryNames = const {},
+    this.deletedCategoryTimestamps = const {},
+    this.categoryUpdatedAt = const {},
     this.deletedSnippetIds = const {},
     this.deletedPresetIds = const {},
     this.deletedStoryIds = const {},
@@ -65,8 +67,13 @@ class AppPersistedState {
   final NetworkProxyConfig proxy;
   final List<Snippet> snippets;
   final List<SnippetCategory> categories;
-  // Device-local only. Never instruct another device to delete its categories.
+  // Device-local legacy set kept for backwards compatibility.
   final Set<String> deletedCategoryNames;
+  // Synced category tombstones (`categoryName -> deletedAtMs`) and timestamps
+  // (`categoryName -> updatedAtMs`) so category deletions, renames, and
+  // subgroup removals sync cleanly across devices without resurrecting.
+  final Map<String, int> deletedCategoryTimestamps;
+  final Map<String, int> categoryUpdatedAt;
   // Tombstones (`id -> deletedAtMs`) synced across devices so deletions never
   // resurrect as duplicates on the next sync.
   final Map<String, int> deletedSnippetIds;
@@ -181,6 +188,10 @@ class StorageService {
           galleryImageCollectionsUpdatedAt[norm] = entry.value;
         }
       }
+      final deletedCategoryTimestamps = _parseTimestampMap(
+        json['deletedCategoryTimestamps'],
+      );
+      final categoryUpdatedAt = _parseTimestampMap(json['categoryUpdatedAt']);
       final deletedSnippetIds = _parseTimestampMap(json['deletedSnippetIds']);
       final deletedPresetIds = _parseTimestampMap(json['deletedPresetIds']);
       final deletedStoryIds = _parseTimestampMap(json['deletedStoryIds']);
@@ -236,6 +247,8 @@ class StorageService {
             (json['deletedCategoryNames'] as List? ?? const [])
                 .whereType<String>()
                 .toSet(),
+        deletedCategoryTimestamps: deletedCategoryTimestamps,
+        categoryUpdatedAt: categoryUpdatedAt,
         deletedSnippetIds: deletedSnippetIds,
         deletedPresetIds: deletedPresetIds,
         deletedStoryIds: deletedStoryIds,
@@ -282,6 +295,12 @@ class StorageService {
       'categories': state.categories.map((e) => e.toJson()).toList(),
       if (state.deletedCategoryNames.isNotEmpty)
         'deletedCategoryNames': state.deletedCategoryNames.toList(),
+      if (state.deletedCategoryTimestamps.isNotEmpty)
+        'deletedCategoryTimestamps': SyncDedupHelper.pruneTombstones(
+          state.deletedCategoryTimestamps,
+        ),
+      if (state.categoryUpdatedAt.isNotEmpty)
+        'categoryUpdatedAt': state.categoryUpdatedAt,
       if (state.deletedSnippetIds.isNotEmpty)
         'deletedSnippetIds': SyncDedupHelper.pruneTombstones(
           state.deletedSnippetIds,
@@ -406,6 +425,18 @@ class StorageService {
       normalizedGalleryMap.putIfAbsent(normKey, () => const []);
     }
 
+    final activeCatNames = state.categories.map((c) => c.name.trim()).toSet();
+    final exportedDeletedCats = <String, int>{
+      for (final e in SyncDedupHelper.pruneTombstones(
+        state.deletedCategoryTimestamps,
+      ).entries)
+        if (!activeCatNames.contains(e.key)) e.key: e.value,
+    };
+    final exportedCatUpdatedAt = <String, int>{
+      for (final e in state.categoryUpdatedAt.entries)
+        if (activeCatNames.contains(e.key) && e.value > 0) e.key: e.value,
+    };
+
     final payload = <String, dynamic>{
       'kind': 'novelai-assistant',
       'source': 'novelai-desktop',
@@ -419,6 +450,10 @@ class StorageService {
           'file': state.archive.fileTemplate,
         },
         'snippetCategories': state.categories.map((e) => e.toJson()).toList(),
+        if (exportedDeletedCats.isNotEmpty)
+          'deletedSnippetCategories': exportedDeletedCats,
+        if (exportedCatUpdatedAt.isNotEmpty)
+          'snippetCategoryUpdatedAt': exportedCatUpdatedAt,
         if (galleryCollectionPayload.isNotEmpty)
           'galleryCollections': galleryCollectionPayload,
         if (normalizedGalleryMap.isNotEmpty)
@@ -512,6 +547,8 @@ class StorageService {
     Map<String, int> deletedSnippetIds,
     Map<String, int> deletedStoryIds,
     Map<String, int> deletedGalleryCollectionIds,
+    Map<String, int> deletedCategoryTimestamps,
+    Map<String, int> categoryUpdatedAt,
     BackupImportSummary summary,
   })
   parseBackupJson(String rawJson) {
@@ -573,9 +610,18 @@ class StorageService {
                 (decoded['categories'] as List<dynamic>?) ??
                 const [])
             .whereType<Map<String, dynamic>>()
+            .where((m) => m['deleted'] != true)
             .map(SnippetCategory.fromJson)
             .where((c) => c.name.isNotEmpty)
             .toList();
+    final deletedCategoryTimestamps = _parseTimestampMap(
+      prefsMap?['deletedSnippetCategories'] ??
+          decoded['deletedSnippetCategories'],
+    );
+    final categoryUpdatedAt = _parseTimestampMap(
+      prefsMap?['snippetCategoryUpdatedAt'] ??
+          decoded['snippetCategoryUpdatedAt'],
+    );
 
     final rawEvents =
         ((decoded['events'] as List<dynamic>?) ??
@@ -661,6 +707,8 @@ class StorageService {
       deletedSnippetIds: deletedSnippetIds,
       deletedStoryIds: deletedStoryIds,
       deletedGalleryCollectionIds: deletedGalleryCollectionIds,
+      deletedCategoryTimestamps: deletedCategoryTimestamps,
+      categoryUpdatedAt: categoryUpdatedAt,
       summary: BackupImportSummary(
         importedPresets: rawPresets.length,
         importedSnippets: rawSnippets.length,

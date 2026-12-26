@@ -76,11 +76,25 @@ class _GalleryPageState extends State<GalleryPage> {
   String? _selectedPath;
   String? _selectedCloudId;
   int _visibleCount = 60;
+  Timer? _cloudAutoCheckTimer;
 
   @override
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScroll);
+  }
+
+  void _syncCloudAutoCheckTimer() {
+    _cloudAutoCheckTimer?.cancel();
+    _cloudAutoCheckTimer = null;
+    if (_sourceTab == 1 && widget.controller.drive.isConnected) {
+      _cloudAutoCheckTimer = Timer.periodic(const Duration(seconds: 35), (_) {
+        if (!mounted || _sourceTab != 1) return;
+        if (widget.controller.drive.isConnected) {
+          unawaited(widget.controller.checkCloudImagesForUpdates(silent: true));
+        }
+      });
+    }
   }
 
   void _onScroll() {
@@ -98,6 +112,7 @@ class _GalleryPageState extends State<GalleryPage> {
 
   @override
   void dispose() {
+    _cloudAutoCheckTimer?.cancel();
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
@@ -1052,12 +1067,20 @@ class _GalleryPageState extends State<GalleryPage> {
                             _batchSelectedIds.clear();
                             _visibleCount = 60;
                           });
-                          if (v == 1 &&
-                              c.drive.isConnected &&
-                              c.cloudImages.isEmpty &&
-                              !c.isLoadingCloudImages) {
-                            unawaited(c.refreshCloudImages(silent: true));
+                          if (v == 1 && c.drive.isConnected) {
+                            if (c.cloudImages.isEmpty &&
+                                !c.isLoadingCloudImages) {
+                              unawaited(c.refreshCloudImages(silent: true));
+                            } else {
+                              unawaited(
+                                c.checkCloudImagesForUpdates(
+                                  silent: true,
+                                  force: true,
+                                ),
+                              );
+                            }
                           }
+                          _syncCloudAutoCheckTimer();
                         },
                       ),
                       ConstrainedBox(
@@ -1199,14 +1222,58 @@ class _GalleryPageState extends State<GalleryPage> {
                       ] else ...[
                         StudioTopPill(
                           icon: Icons.refresh_rounded,
-                          label: c.isLoadingCloudImages
-                              ? (zh ? '加载中...' : 'Loading...')
+                          label:
+                              (c.isLoadingCloudImages ||
+                                  c.isCheckingCloudUpdates)
+                              ? (zh ? '检测中...' : 'Checking...')
                               : (isCompact ? null : (zh ? '刷新云端' : 'Refresh')),
-                          tooltip: zh ? '刷新 Google Drive' : 'Refresh Drive',
-                          onTap: () {
-                            if (c.drive.isConnected &&
-                                !c.isLoadingCloudImages) {
-                              unawaited(c.refreshCloudImages(silent: true));
+                          tooltip: zh
+                              ? '增量检测并刷新 Google Drive（未变动图片不重载）'
+                              : 'Incremental Drive Refresh',
+                          onTap: () async {
+                            if (!c.drive.isConnected ||
+                                c.isLoadingCloudImages ||
+                                c.isCheckingCloudUpdates) {
+                              return;
+                            }
+                            try {
+                              final diff = await c.checkCloudImagesForUpdates(
+                                silent: false,
+                                force: true,
+                              );
+                              if (!context.mounted) return;
+                              if (!diff.hasChanges) {
+                                showStudioFeedback(
+                                  context,
+                                  zh
+                                      ? '云端图库已是最新（无变动）'
+                                      : 'Cloud gallery is already up to date',
+                                );
+                              } else {
+                                final parts = <String>[
+                                  if (diff.added > 0)
+                                    zh
+                                        ? '新增 ${diff.added} 张'
+                                        : '+${diff.added}',
+                                  if (diff.updated > 0)
+                                    zh
+                                        ? '更新 ${diff.updated} 张'
+                                        : '~${diff.updated}',
+                                  if (diff.removed > 0)
+                                    zh
+                                        ? '移除 ${diff.removed} 张'
+                                        : '-${diff.removed}',
+                                ];
+                                showStudioFeedback(
+                                  context,
+                                  zh
+                                      ? '云端图库已增量更新：${parts.join(" · ")}'
+                                      : 'Cloud updated: ${parts.join(", ")}',
+                                );
+                              }
+                            } catch (e) {
+                              if (!context.mounted) return;
+                              showStudioFeedback(context, e.toString());
                             }
                           },
                         ),
@@ -2167,13 +2234,17 @@ class _GalleryPageState extends State<GalleryPage> {
               .toList();
           final active = showSideInspector && selectedCloud?.id == img.id;
           return _CloudThumbCard(
+            key: ValueKey('cloud-tile-${img.id}'),
             image: img,
-            cachedBytes: c.cachedCloudImageBytes(img.id),
+            cachedBytes: c.cachedCloudThumbnailBytes(img),
+            isLoadingThumb: c.isLoadingCloudThumbnail(img),
             accessToken: c.drive.accessToken,
             active: active,
             batchMode: _batchMode,
             batchChecked: _batchSelectedIds.contains(img.id),
             collectionDots: colColors,
+            onRequestThumbnail: () =>
+                unawaited(c.ensureCloudThumbnailLoaded(img)),
             onTap: () {
               if (_batchMode) {
                 _toggleBatchSelection(img.id);
@@ -2590,7 +2661,8 @@ class _GalleryPageState extends State<GalleryPage> {
     final palette = StudioPalette.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final bytes = c.cachedCloudImageBytes(item.id);
+    final bytes =
+        c.cachedCloudImageBytes(item.id) ?? c.cachedCloudThumbnailBytes(item);
     final loading = c.isLoadingCloudImage(item.id);
     final hiResThumb = item.thumbnailLink?.replaceFirst(
       RegExp(r'=s\d+$'),
@@ -2622,6 +2694,7 @@ class _GalleryPageState extends State<GalleryPage> {
                       child: Image.memory(
                         bytes,
                         fit: BoxFit.contain,
+                        gaplessPlayback: true,
                         filterQuality: FilterQuality.medium,
                       ),
                     ),
@@ -3296,13 +3369,16 @@ class _GalleryThumbCardState extends State<_GalleryThumbCard> {
 
 class _CloudThumbCard extends StatefulWidget {
   const _CloudThumbCard({
+    super.key,
     required this.image,
     required this.cachedBytes,
+    required this.isLoadingThumb,
     required this.accessToken,
     required this.active,
     required this.batchMode,
     required this.batchChecked,
     required this.collectionDots,
+    required this.onRequestThumbnail,
     required this.onTap,
     required this.onDoubleTap,
     required this.onLongPress,
@@ -3310,11 +3386,13 @@ class _CloudThumbCard extends StatefulWidget {
 
   final DriveCloudImage image;
   final Uint8List? cachedBytes;
+  final bool isLoadingThumb;
   final String accessToken;
   final bool active;
   final bool batchMode;
   final bool batchChecked;
   final List<Color> collectionDots;
+  final VoidCallback onRequestThumbnail;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
   final VoidCallback onLongPress;
@@ -3327,14 +3405,36 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
   bool _hovered = false;
 
   @override
+  void initState() {
+    super.initState();
+    _maybeLoadThumb();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CloudThumbCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.image.thumbCacheKey != widget.image.thumbCacheKey ||
+        (oldWidget.image.thumbnailLink != widget.image.thumbnailLink &&
+            widget.cachedBytes == null)) {
+      _maybeLoadThumb();
+    }
+  }
+
+  void _maybeLoadThumb() {
+    if (widget.cachedBytes == null &&
+        !widget.isLoadingThumb &&
+        (widget.image.thumbnailLink?.isNotEmpty ?? false)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onRequestThumbnail();
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
     final img = widget.image;
-    final hiResThumb = img.thumbnailLink?.replaceFirst(
-      RegExp(r'=s\d+$'),
-      '=s640',
-    );
     final highlightBorder = widget.batchChecked || widget.active;
 
     return MouseRegion(
@@ -3367,21 +3467,17 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
                   widget.cachedBytes!,
                   fit: BoxFit.cover,
                   cacheWidth: 640,
+                  gaplessPlayback: true,
                   filterQuality: FilterQuality.medium,
                 )
-              else if (hiResThumb != null && hiResThumb.isNotEmpty)
-                Image.network(
-                  hiResThumb,
-                  fit: BoxFit.cover,
-                  filterQuality: FilterQuality.medium,
-                  headers: widget.accessToken.isNotEmpty
-                      ? {'Authorization': 'Bearer ${widget.accessToken}'}
-                      : null,
-                  errorBuilder: (_, _, _) => Center(
-                    child: Icon(
-                      Icons.cloud_outlined,
-                      size: 26,
-                      color: palette.mutedText,
+              else if (widget.isLoadingThumb)
+                Center(
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: palette.mutedText.withValues(alpha: 0.65),
                     ),
                   ),
                 )

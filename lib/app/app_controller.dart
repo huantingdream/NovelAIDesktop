@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/l10n/app_strings.dart';
@@ -120,6 +121,8 @@ class AppController extends ChangeNotifier {
     SnippetTreeHelper.defaultCategories,
   );
   final _deletedCategoryNames = <String>{};
+  Map<String, int> _deletedCategoryTimestamps = {};
+  Map<String, int> _categoryUpdatedAt = {};
   Map<String, int> _deletedSnippetIds = {};
   Map<String, int> _deletedPresetIds = {};
   Map<String, int> _deletedStoryIds = {};
@@ -158,12 +161,21 @@ class AppController extends ChangeNotifier {
   String? _driveStatusMessage;
   List<DriveCloudImage> _cloudImages = [];
   bool _isLoadingCloudImages = false;
+  bool _isCheckingCloudUpdates = false;
   bool _isSyncingCloudImages = false;
+  String? _cloudChangesPageToken;
+  DateTime? _lastCloudCheckAt;
   List<DriveLegacyFolder> _legacyDriveFolders = [];
   bool _isScanningLegacyDrive = false;
   bool _isMigratingDrive = false;
   final Map<String, Uint8List> _cloudImageCache = {};
   final Set<String> _loadingCloudImageIds = {};
+  final Map<String, Uint8List> _cloudThumbCache = {};
+  final Set<String> _loadingCloudThumbKeys = {};
+  final List<DriveCloudImage> _pendingThumbQueue = [];
+  int _activeThumbFetches = 0;
+  Directory? _thumbCacheDir;
+  bool _thumbCacheDirResolved = false;
   String _resolvedSaveRootDir = '';
   List<GalleryItem> _galleryItems = [];
   bool _isScanningGallery = false;
@@ -355,6 +367,10 @@ class AppController extends ChangeNotifier {
     _deletedCategoryNames
       ..clear()
       ..addAll(state.deletedCategoryNames);
+    _deletedCategoryTimestamps = Map<String, int>.from(
+      state.deletedCategoryTimestamps,
+    );
+    _categoryUpdatedAt = Map<String, int>.from(state.categoryUpdatedAt);
     _deletedSnippetIds = Map<String, int>.from(state.deletedSnippetIds);
     _deletedPresetIds = Map<String, int>.from(state.deletedPresetIds);
     _deletedStoryIds = Map<String, int>.from(state.deletedStoryIds);
@@ -459,6 +475,10 @@ class AppController extends ChangeNotifier {
           snippets: _snippets,
           categories: _categories,
           deletedCategoryNames: Set.of(_deletedCategoryNames),
+          deletedCategoryTimestamps: Map<String, int>.from(
+            _deletedCategoryTimestamps,
+          ),
+          categoryUpdatedAt: Map<String, int>.from(_categoryUpdatedAt),
           deletedSnippetIds: Map<String, int>.from(_deletedSnippetIds),
           deletedPresetIds: Map<String, int>.from(_deletedPresetIds),
           deletedStoryIds: Map<String, int>.from(_deletedStoryIds),
@@ -493,6 +513,13 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     if (dest == AppDestination.gallery) {
       unawaited(refreshGallery());
+      if (_drive.isConnected) {
+        if (_cloudImages.isEmpty) {
+          unawaited(refreshCloudImages(silent: true));
+        } else {
+          unawaited(checkCloudImagesForUpdates(silent: true));
+        }
+      }
     }
   }
 
@@ -1977,7 +2004,11 @@ class AppController extends ChangeNotifier {
       createdAt: snippet.createdAt ?? now,
       updatedAt: now,
     );
-    _deletedCategoryNames.remove(clean.category);
+    if (clean.category.isNotEmpty) {
+      _deletedCategoryNames.remove(clean.category);
+      _deletedCategoryTimestamps.remove(clean.category);
+      _categoryUpdatedAt[clean.category] = now;
+    }
     _deletedSnippetIds.remove(clean.id);
     final idx = _snippets.indexWhere((s) => s.id == clean.id);
     if (idx >= 0) {
@@ -2113,8 +2144,13 @@ class AppController extends ChangeNotifier {
   void addCategory(SnippetCategory category) {
     final name = category.name.trim();
     if (name.isEmpty) return;
-    if (_categories.any((c) => c.name == name)) return;
+    if (_categories.any((c) => c.name.trim() == name)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prevDel = _deletedCategoryTimestamps[name] ?? 0;
+    final stamp = now > prevDel ? now : prevDel + 1;
     _deletedCategoryNames.remove(name);
+    _deletedCategoryTimestamps.remove(name);
+    _categoryUpdatedAt[name] = stamp;
     _categories = [..._categories, category.copyWith(name: name)];
     notifyListeners();
     unawaited(_persist());
@@ -2139,32 +2175,44 @@ class AppController extends ChangeNotifier {
   }
 
   void addSubgroupToCategory(String categoryName, String subgroupName) {
+    final catName = categoryName.trim();
     final sub = subgroupName.trim();
-    if (sub.isEmpty) return;
-    final idx = _categories.indexWhere((c) => c.name == categoryName);
+    if (catName.isEmpty || sub.isEmpty) return;
+    final idx = _categories.indexWhere((c) => c.name.trim() == catName);
     if (idx < 0) return;
     final c = _categories[idx];
     if (c.subgroups.contains(sub)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     _categories[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
+    _categoryUpdatedAt[catName] = now;
     notifyListeners();
     unawaited(_persist());
   }
 
   void deleteCategory(String categoryName) {
     final name = categoryName.trim();
-    if (name.isEmpty || !categories.any((c) => c.name == name)) return;
-    _categories = _categories.where((c) => c.name != name).toList();
+    if (name.isEmpty || !categories.any((c) => c.name.trim() == name)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var tombstoneAt = now;
+    final prevCatTs = _categoryUpdatedAt[name] ?? 0;
+    if (prevCatTs >= tombstoneAt) tombstoneAt = prevCatTs + 1;
+    for (final s in _snippets) {
+      if (s.category.trim() == name && (s.updatedAt ?? 0) >= tombstoneAt) {
+        tombstoneAt = s.updatedAt! + 1;
+      }
+    }
+    _categories = _categories.where((c) => c.name.trim() != name).toList();
     _deletedCategoryNames.add(name);
+    _deletedCategoryTimestamps[name] = tombstoneAt;
+    _categoryUpdatedAt.remove(name);
     // allCategories also infers categories from branches and imported snippets.
     // Leave the content and branch links intact and show them under All.
-    final now = DateTime.now().millisecondsSinceEpoch;
     _snippets = _snippets.map((s) {
       if (s.category.trim() != name) return s;
-      final previous = s.updatedAt ?? 0;
       return s.copyWith(
         category: '',
         clearSubgroup: true,
-        updatedAt: now > previous ? now : previous + 1,
+        updatedAt: tombstoneAt,
       );
     }).toList();
     notifyListeners();
@@ -2172,36 +2220,74 @@ class AppController extends ChangeNotifier {
   }
 
   void renameCategory(String oldName, String newName) {
+    final oldClean = oldName.trim();
     final clean = newName.trim();
-    if (clean.isEmpty || clean == oldName) return;
-    if (_categories.any((c) => c.name == clean)) return;
+    if (oldClean.isEmpty || clean.isEmpty || clean == oldClean) return;
+    if (_categories.any((c) => c.name.trim() == clean)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final prevDel = _deletedCategoryTimestamps[clean] ?? 0;
+    final stamp = now > prevDel ? now : prevDel + 1;
     _deletedCategoryNames.remove(clean);
-    _categories = _categories
-        .map((c) => c.name == oldName ? c.copyWith(name: clean) : c)
-        .toList();
+    _deletedCategoryTimestamps.remove(clean);
+    _deletedCategoryNames.add(oldClean);
+    _deletedCategoryTimestamps[oldClean] = stamp;
+    _categoryUpdatedAt.remove(oldClean);
+    _categoryUpdatedAt[clean] = stamp;
+    if (_categories.any((c) => c.name.trim() == oldClean)) {
+      _categories = _categories
+          .map((c) => c.name.trim() == oldClean ? c.copyWith(name: clean) : c)
+          .toList();
+    } else {
+      final inferred = categories
+          .where((c) => c.name.trim() == oldClean)
+          .firstOrNull;
+      _categories = [
+        ..._categories,
+        (inferred ??
+                SnippetCategory(name: clean, target: SnippetTarget.positive))
+            .copyWith(name: clean),
+      ];
+    }
     _snippets = _snippets
-        .map((s) => s.category == oldName ? s.copyWith(category: clean) : s)
+        .map(
+          (s) => s.category.trim() == oldClean
+              ? s.copyWith(
+                  category: clean,
+                  updatedAt: stamp > (s.updatedAt ?? 0)
+                      ? stamp
+                      : (s.updatedAt! + 1),
+                )
+              : s,
+        )
         .toList();
     notifyListeners();
     unawaited(_persist());
   }
 
   void removeSubgroupFromCategory(String categoryName, String subgroupName) {
+    final catName = categoryName.trim();
+    final sub = subgroupName.trim();
+    if (catName.isEmpty || sub.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
     _categories = _categories
         .map(
-          (c) => c.name == categoryName
+          (c) => c.name.trim() == catName
               ? c.copyWith(
-                  subgroups: c.subgroups
-                      .where((s) => s != subgroupName)
-                      .toList(),
+                  subgroups: c.subgroups.where((s) => s != sub).toList(),
                 )
               : c,
         )
         .toList();
+    _categoryUpdatedAt[catName] = now;
     _snippets = _snippets
         .map(
-          (s) => s.category == categoryName && s.subgroup == subgroupName
-              ? s.copyWith(clearSubgroup: true)
+          (s) => s.category.trim() == catName && s.subgroup?.trim() == sub
+              ? s.copyWith(
+                  clearSubgroup: true,
+                  updatedAt: now > (s.updatedAt ?? 0)
+                      ? now
+                      : (s.updatedAt! + 1),
+                )
               : s,
         )
         .toList();
@@ -2219,6 +2305,9 @@ class AppController extends ChangeNotifier {
     final cleanCat = category.trim();
     final cleanSub = subgroup?.trim() ?? '';
     final now = DateTime.now().millisecondsSinceEpoch;
+    _deletedCategoryNames.remove(cleanCat);
+    _deletedCategoryTimestamps.remove(cleanCat);
+    _categoryUpdatedAt[cleanCat] = now;
     _snippets = _snippets.map((s) {
       if (!ids.contains(s.id)) return s;
       return s.copyWith(
@@ -2976,6 +3065,11 @@ class AppController extends ChangeNotifier {
     _drive = _drive.disconnected();
     _cloudImages = [];
     _cloudImageCache.clear();
+    _cloudThumbCache.clear();
+    _loadingCloudThumbKeys.clear();
+    _pendingThumbQueue.clear();
+    _cloudChangesPageToken = null;
+    _lastCloudCheckAt = null;
     _legacyDriveFolders = [];
     _driveStatusMessage = null;
   }
@@ -2987,32 +3081,373 @@ class AppController extends ChangeNotifier {
     await _persist();
   }
 
-  Future<void> refreshCloudImages({bool silent = false}) async {
-    if (!_drive.isConnected || _isLoadingCloudImages) return;
+  bool get isCheckingCloudUpdates => _isCheckingCloudUpdates;
+
+  Uint8List? cachedCloudThumbnailBytes(DriveCloudImage img) =>
+      _cloudImageCache[img.id] ?? _cloudThumbCache[img.thumbCacheKey];
+
+  bool isLoadingCloudThumbnail(DriveCloudImage img) =>
+      _loadingCloudThumbKeys.contains(img.thumbCacheKey);
+
+  Future<Directory?> _resolveThumbCacheDir() async {
+    if (_thumbCacheDirResolved) return _thumbCacheDir;
+    _thumbCacheDirResolved = true;
+    try {
+      final tmp = await getTemporaryDirectory();
+      final dir = Directory(p.join(tmp.path, 'novelai_drive_thumbs'));
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      _thumbCacheDir = dir;
+    } catch (_) {
+      _thumbCacheDir = null;
+    }
+    return _thumbCacheDir;
+  }
+
+  String _safeThumbFileName(String cacheKey) =>
+      '${cacheKey.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_')}.thumb';
+
+  void _storeThumbInMemory(String key, Uint8List bytes) {
+    if (_cloudThumbCache.length >= 320) {
+      _cloudThumbCache.remove(_cloudThumbCache.keys.first);
+    }
+    _cloudThumbCache[key] = bytes;
+  }
+
+  void _evictThumbFor(DriveCloudImage img) {
+    final key = img.thumbCacheKey;
+    _cloudThumbCache.remove(key);
+    _cloudImageCache.remove(img.id);
+    if (_thumbCacheDir != null) {
+      final file = File(p.join(_thumbCacheDir!.path, _safeThumbFileName(key)));
+      unawaited(
+        file
+            .exists()
+            .then((exists) async {
+              if (exists) await file.delete();
+            })
+            .catchError((_) {}),
+      );
+    }
+  }
+
+  /// Lazily loads & caches a Drive thumbnail (memory + disk) keyed by
+  /// `(fileId, modifiedAtMs)` so unchanged cloud images NEVER re-download on
+  /// refresh, tab switch, or app restart.
+  Future<void> ensureCloudThumbnailLoaded(DriveCloudImage img) async {
+    final key = img.thumbCacheKey;
+    if (_cloudImageCache.containsKey(img.id) ||
+        _cloudThumbCache.containsKey(key) ||
+        _loadingCloudThumbKeys.contains(key)) {
+      return;
+    }
+    final link = img.thumbnailLink?.trim() ?? '';
+    if (link.isEmpty || !_drive.isConnected) return;
+
+    _loadingCloudThumbKeys.add(key);
+
+    // 1. Fast path: read from local disk cache without touching the network.
+    try {
+      final dir = await _resolveThumbCacheDir();
+      if (dir != null) {
+        final file = File(p.join(dir.path, _safeThumbFileName(key)));
+        if (await file.exists()) {
+          final bytes = await file.readAsBytes();
+          if (bytes.isNotEmpty) {
+            _storeThumbInMemory(key, bytes);
+            _loadingCloudThumbKeys.remove(key);
+            notifyListeners();
+            return;
+          }
+        }
+      }
+    } catch (_) {
+      // Fall through to network fetch.
+    }
+
+    // 2. Network path with concurrency cap (max 6 concurrent fetches).
+    _pendingThumbQueue.add(img);
+    _pumpThumbQueue();
+  }
+
+  void _pumpThumbQueue() {
+    while (_activeThumbFetches < 6 && _pendingThumbQueue.isNotEmpty) {
+      final next = _pendingThumbQueue.removeAt(0);
+      _activeThumbFetches++;
+      unawaited(_downloadSingleThumbnail(next));
+    }
+  }
+
+  Future<void> _downloadSingleThumbnail(DriveCloudImage img) async {
+    final key = img.thumbCacheKey;
+    try {
+      final link = img.thumbnailLink?.trim() ?? '';
+      if (link.isEmpty || !_drive.isConnected) return;
+      final res = await _driveService.fetchThumbnailBytes(
+        config: _drive,
+        thumbnailLink: link,
+        fileId: img.id,
+      );
+      if (!_acceptDriveToken(res.updatedConfig)) return;
+      if (res.refreshedThumbnailLink != null &&
+          res.refreshedThumbnailLink!.isNotEmpty) {
+        final idx = _cloudImages.indexWhere((e) => e.id == img.id);
+        if (idx >= 0) {
+          _cloudImages[idx] = _cloudImages[idx].copyWith(
+            thumbnailLink: res.refreshedThumbnailLink,
+          );
+        }
+      }
+      final bytes = res.bytes;
+      if (bytes != null && bytes.isNotEmpty) {
+        _storeThumbInMemory(key, bytes);
+        final dir = await _resolveThumbCacheDir();
+        if (dir != null) {
+          final file = File(p.join(dir.path, _safeThumbFileName(key)));
+          unawaited(
+            file.writeAsBytes(bytes, flush: false).catchError((_) => file),
+          );
+        }
+      }
+    } catch (_) {
+      // Keep placeholder cleanly on transient errors.
+    } finally {
+      _loadingCloudThumbKeys.remove(key);
+      _activeThumbFetches = (_activeThumbFetches - 1).clamp(0, 64);
+      notifyListeners();
+      _pumpThumbQueue();
+    }
+  }
+
+  /// Diff-merges incoming cloud image listings against the current list so
+  /// unchanged items keep their existing instances, parsed metadata, and
+  /// cached thumbnails with zero reload or flicker.
+  CloudGalleryRefreshResult _mergeCloudImagesDiff(
+    List<DriveCloudImage> incoming, {
+    bool usedIncremental = false,
+  }) {
+    final existingById = {for (final item in _cloudImages) item.id: item};
+    final incomingIds = <String>{};
+    final merged = <DriveCloudImage>[];
+    var added = 0;
+    var updated = 0;
+
+    for (final img in incoming) {
+      incomingIds.add(img.id);
+      final old = existingById[img.id];
+      if (old == null) {
+        merged.add(img);
+        added++;
+      } else if (old.sameRemoteState(img)) {
+        // Keep the existing instance (preserving stable thumbnailLink & meta)
+        // unless it had no thumbnailLink before and now has one.
+        if ((old.thumbnailLink == null || old.thumbnailLink!.isEmpty) &&
+            (img.thumbnailLink != null && img.thumbnailLink!.isNotEmpty)) {
+          merged.add(old.copyWith(thumbnailLink: img.thumbnailLink));
+        } else {
+          merged.add(old);
+        }
+      } else {
+        _evictThumbFor(old);
+        merged.add(img);
+        updated++;
+      }
+    }
+
+    var removed = 0;
+    for (final old in _cloudImages) {
+      if (!incomingIds.contains(old.id)) {
+        _evictThumbFor(old);
+        removed++;
+      }
+    }
+
+    final result = CloudGalleryRefreshResult(
+      added: added,
+      updated: updated,
+      removed: removed,
+      usedIncremental: usedIncremental,
+    );
+    if (result.hasChanges || _cloudImages.length != merged.length) {
+      _cloudImages = merged;
+    }
+    return result;
+  }
+
+  Future<CloudGalleryRefreshResult> refreshCloudImages({
+    bool silent = false,
+  }) async {
+    if (!_drive.isConnected || _isLoadingCloudImages) {
+      return const CloudGalleryRefreshResult();
+    }
     _isLoadingCloudImages = true;
     notifyListeners();
     try {
       final res = await _driveService.listCloudImages(config: _drive);
-      if (!_acceptDriveToken(res.updatedConfig)) return;
-      final existingMetaById = {
-        for (final item in _cloudImages)
-          if (item.meta != null) item.id: item.meta!,
-      };
-      _cloudImages = res.images
-          .map(
-            (img) => existingMetaById.containsKey(img.id)
-                ? img.copyWith(meta: existingMetaById[img.id])
-                : img,
-          )
-          .toList();
-      _reconcileGalleryImageCollectionKeys();
-      await _persist();
+      if (!_acceptDriveToken(res.updatedConfig)) {
+        return const CloudGalleryRefreshResult();
+      }
+      final diff = _mergeCloudImagesDiff(res.images);
+      final token = _driveService.lastChangesStartPageToken;
+      if (token != null && token.isNotEmpty) {
+        _cloudChangesPageToken = token;
+      }
+      _lastCloudCheckAt = DateTime.now();
+      final reconciled = _reconcileGalleryImageCollectionKeys();
+      if (diff.hasChanges || reconciled) {
+        await _persist();
+      }
+      return diff;
     } catch (e) {
       _driveStatusMessage = e.toString();
       if (!silent) rethrow;
+      return const CloudGalleryRefreshResult();
     } finally {
       _isLoadingCloudImages = false;
       notifyListeners();
+    }
+  }
+
+  /// Lightweight auto-detection for Google Drive gallery updates using the
+  /// Drive Changes API: only touches added/modified/removed items and leaves
+  /// all unchanged thumbnails untouched without reloading.
+  Future<CloudGalleryRefreshResult> checkCloudImagesForUpdates({
+    bool silent = true,
+    bool force = false,
+  }) async {
+    if (!_drive.isConnected ||
+        _isLoadingCloudImages ||
+        _isCheckingCloudUpdates) {
+      return const CloudGalleryRefreshResult();
+    }
+    final now = DateTime.now();
+    if (!force &&
+        _lastCloudCheckAt != null &&
+        now.difference(_lastCloudCheckAt!) < const Duration(seconds: 10)) {
+      return const CloudGalleryRefreshResult(usedIncremental: true);
+    }
+
+    final pageToken = _cloudChangesPageToken;
+    if (_cloudImages.isEmpty || pageToken == null || pageToken.isEmpty) {
+      return refreshCloudImages(silent: silent);
+    }
+
+    _isCheckingCloudUpdates = true;
+    if (!silent) notifyListeners();
+    try {
+      final delta = await _driveService.listDriveChanges(
+        config: _drive,
+        pageToken: pageToken,
+      );
+      if (!_acceptDriveToken(delta.updatedConfig)) {
+        return const CloudGalleryRefreshResult(usedIncremental: true);
+      }
+      _cloudChangesPageToken = delta.newStartPageToken;
+      _lastCloudCheckAt = DateTime.now();
+
+      if (delta.changes.isEmpty) {
+        return const CloudGalleryRefreshResult(usedIncremental: true);
+      }
+
+      final folderPaths = _driveService.lastFolderPathsById;
+      var needsFullDiffScan = false;
+      final byId = {for (final img in _cloudImages) img.id: img};
+      var added = 0;
+      var updated = 0;
+      var removed = 0;
+
+      for (final ch in delta.changes) {
+        if (ch.isFolder) {
+          // A folder inside our tree may have been created, renamed, or trashed.
+          if (ch.removed ||
+              ch.trashed ||
+              folderPaths.containsKey(ch.fileId) ||
+              ch.parents.any(folderPaths.containsKey)) {
+            needsFullDiffScan = true;
+            break;
+          }
+          continue;
+        }
+
+        if (ch.removed || ch.trashed) {
+          final old = byId.remove(ch.fileId);
+          if (old != null) {
+            _evictThumbFor(old);
+            removed++;
+          }
+          continue;
+        }
+
+        if (!ch.isSupportedImage) continue;
+
+        final matchedParent = ch.parents
+            .where(folderPaths.containsKey)
+            .firstOrNull;
+        if (matchedParent == null) {
+          // Image might belong to a newly created subfolder not yet indexed.
+          if (byId.containsKey(ch.fileId)) {
+            // Moved out of our folder tree.
+            final old = byId.remove(ch.fileId);
+            if (old != null) {
+              _evictThumbFor(old);
+              removed++;
+            }
+          }
+          continue;
+        }
+
+        final folderPath = folderPaths[matchedParent]!.isEmpty
+            ? '根目录'
+            : folderPaths[matchedParent]!;
+        final nextImg = DriveCloudImage(
+          id: ch.fileId,
+          name: ch.name.isEmpty ? 'image.png' : ch.name,
+          folderPath: folderPath,
+          size: ch.size,
+          modifiedAt: ch.modifiedAt ?? DateTime.now(),
+          thumbnailLink: ch.thumbnailLink,
+          webViewLink: ch.webViewLink,
+        );
+        final old = byId[ch.fileId];
+        if (old == null) {
+          byId[ch.fileId] = nextImg;
+          added++;
+        } else if (!old.sameRemoteState(nextImg)) {
+          _evictThumbFor(old);
+          byId[ch.fileId] = nextImg;
+          updated++;
+        }
+      }
+
+      if (needsFullDiffScan) {
+        _isCheckingCloudUpdates = false;
+        return await refreshCloudImages(silent: silent);
+      }
+
+      final result = CloudGalleryRefreshResult(
+        added: added,
+        updated: updated,
+        removed: removed,
+        usedIncremental: true,
+      );
+      if (result.hasChanges) {
+        final nextList = byId.values.toList()
+          ..sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
+        _cloudImages = nextList;
+        _reconcileGalleryImageCollectionKeys();
+        await _persist();
+        notifyListeners();
+      }
+      return result;
+    } catch (e) {
+      // Token expired or Changes API unavailable -> fall back to diff-merged scan.
+      _cloudChangesPageToken = null;
+      _isCheckingCloudUpdates = false;
+      return await refreshCloudImages(silent: silent);
+    } finally {
+      _isCheckingCloudUpdates = false;
+      if (!silent) notifyListeners();
     }
   }
 
@@ -3096,7 +3531,7 @@ class AppController extends ChangeNotifier {
     );
     _acceptDriveToken(updated);
     _cloudImages = _cloudImages.where((e) => e.id != img.id).toList();
-    _cloudImageCache.remove(img.id);
+    _evictThumbFor(img);
     _driveStatusMessage = permanent
         ? '已从 Google Drive 永久删除：${img.name}'
         : '已将云端图片移入 Google Drive 回收站：${img.name}';
@@ -3171,8 +3606,13 @@ class AppController extends ChangeNotifier {
         bytes: bytes,
       );
       if (!_acceptDriveToken(res.updatedConfig)) return;
+      if (_cloudImageCache.length >= 24) {
+        _cloudImageCache.remove(_cloudImageCache.keys.first);
+      }
+      _cloudImageCache[res.fileId] = bytes;
       _driveStatusMessage = '已直传 Google Drive：${res.fileName}';
       await _persist();
+      unawaited(checkCloudImagesForUpdates(silent: true, force: true));
     } catch (e) {
       _driveStatusMessage = 'Drive 上传失败：$e';
     } finally {
@@ -3207,6 +3647,12 @@ class AppController extends ChangeNotifier {
     categories: _drive.syncConfig ? List.of(_categories) : const [],
     deletedCategoryNames: _drive.syncConfig
         ? Set.of(_deletedCategoryNames)
+        : const {},
+    deletedCategoryTimestamps: _drive.syncConfig
+        ? Map<String, int>.from(_deletedCategoryTimestamps)
+        : const {},
+    categoryUpdatedAt: _drive.syncConfig
+        ? Map<String, int>.from(_categoryUpdatedAt)
         : const {},
     deletedSnippetIds: _drive.syncConfig
         ? Map<String, int>.from(_deletedSnippetIds)
@@ -3305,6 +3751,8 @@ class AppController extends ChangeNotifier {
         state.snippets,
         state.categories,
         state.deletedCategoryNames.toList()..sort(),
+        state.deletedCategoryTimestamps,
+        state.categoryUpdatedAt,
         state.deletedSnippetIds,
         state.deletedPresetIds,
         state.deletedStoryIds,
@@ -3339,6 +3787,10 @@ class AppController extends ChangeNotifier {
         _snippets = next.snippets;
         _categories = next.categories;
         _deletedCategoryNames.removeAll(_categories.map((c) => c.name));
+        _deletedCategoryTimestamps = Map<String, int>.from(
+          next.deletedCategoryTimestamps,
+        );
+        _categoryUpdatedAt = Map<String, int>.from(next.categoryUpdatedAt);
         _deletedSnippetIds = Map<String, int>.from(next.deletedSnippetIds);
         _deletedPresetIds = Map<String, int>.from(next.deletedPresetIds);
         _deletedStoryIds = Map<String, int>.from(next.deletedStoryIds);
@@ -3957,6 +4409,8 @@ class AppController extends ChangeNotifier {
         archive: _archive,
         snippets: _snippets,
         categories: _categories,
+        deletedCategoryTimestamps: _deletedCategoryTimestamps,
+        categoryUpdatedAt: _categoryUpdatedAt,
         deletedSnippetIds: _deletedSnippetIds,
         deletedPresetIds: _deletedPresetIds,
         deletedStoryIds: _deletedStoryIds,

@@ -215,18 +215,84 @@ class DriveCloudImage {
   final String? webViewLink;
   final ParsedPngMeta? meta;
 
-  DriveCloudImage copyWith({ParsedPngMeta? meta}) {
+  String get thumbCacheKey => '${id}_${modifiedAt.millisecondsSinceEpoch}';
+
+  bool sameRemoteState(DriveCloudImage other) =>
+      id == other.id &&
+      name == other.name &&
+      folderPath == other.folderPath &&
+      size == other.size &&
+      modifiedAt.millisecondsSinceEpoch ==
+          other.modifiedAt.millisecondsSinceEpoch;
+
+  DriveCloudImage copyWith({
+    String? name,
+    String? folderPath,
+    int? size,
+    DateTime? modifiedAt,
+    String? thumbnailLink,
+    String? webViewLink,
+    ParsedPngMeta? meta,
+  }) {
     return DriveCloudImage(
       id: id,
-      name: name,
-      folderPath: folderPath,
-      size: size,
-      modifiedAt: modifiedAt,
-      thumbnailLink: thumbnailLink,
-      webViewLink: webViewLink,
+      name: name ?? this.name,
+      folderPath: folderPath ?? this.folderPath,
+      size: size ?? this.size,
+      modifiedAt: modifiedAt ?? this.modifiedAt,
+      thumbnailLink: thumbnailLink ?? this.thumbnailLink,
+      webViewLink: webViewLink ?? this.webViewLink,
       meta: meta ?? this.meta,
     );
   }
+}
+
+class DriveFileChange {
+  const DriveFileChange({
+    required this.fileId,
+    required this.removed,
+    this.trashed = false,
+    this.mimeType = '',
+    this.name = '',
+    this.size = 0,
+    this.modifiedAt,
+    this.parents = const [],
+    this.thumbnailLink,
+    this.webViewLink,
+  });
+
+  final String fileId;
+  final bool removed;
+  final bool trashed;
+  final String mimeType;
+  final String name;
+  final int size;
+  final DateTime? modifiedAt;
+  final List<String> parents;
+  final String? thumbnailLink;
+  final String? webViewLink;
+
+  bool get isFolder => mimeType == 'application/vnd.google-apps.folder';
+  bool get isSupportedImage =>
+      mimeType == 'image/png' ||
+      mimeType == 'image/webp' ||
+      mimeType == 'image/jpeg';
+}
+
+class CloudGalleryRefreshResult {
+  const CloudGalleryRefreshResult({
+    this.added = 0,
+    this.updated = 0,
+    this.removed = 0,
+    this.usedIncremental = false,
+  });
+
+  final int added;
+  final int updated;
+  final int removed;
+  final bool usedIncremental;
+
+  bool get hasChanges => added > 0 || updated > 0 || removed > 0;
 }
 
 class DriveLegacyFolder {

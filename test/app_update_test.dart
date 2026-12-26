@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/app/app_destinations.dart';
@@ -14,10 +15,16 @@ import 'package:novel_ai_desktop/core/services/app_update_service.dart';
 import 'package:novel_ai_desktop/features/settings/settings_page.dart';
 import 'package:novel_ai_desktop/shared/widgets/app_update_dialog.dart';
 
-Map<String, dynamic> release(String tag, {bool mac = false}) {
-  final name = mac
-      ? 'NovelAI-Desktop-macOS.pkg'
-      : 'NovelAI-Desktop-Windows-Setup.exe';
+Map<String, dynamic> release(
+  String tag, {
+  bool mac = false,
+  bool android = false,
+}) {
+  final name = android
+      ? 'NovelAI-Studio-Android.apk'
+      : (mac
+            ? 'NovelAI-Desktop-macOS.pkg'
+            : 'NovelAI-Desktop-Windows-Setup.exe');
   return {
     'tag_name': tag,
     'draft': false,
@@ -179,4 +186,120 @@ void main() {
     await f.delete();
     await f.parent.delete();
   });
+
+  test('Android parses APK asset, reports progress, verifies SHA-256 and reuses verified APK', () async {
+    final update = AppUpdate.parse(
+      release('v2.0.0', android: true),
+      macOS: false,
+      android: true,
+      current: '1.0.0',
+    )!;
+    expect(update.name, 'NovelAI-Studio-Android.apk');
+    expect(update.isAndroidApk, isTrue);
+
+    final tmpDir = await Directory.systemTemp.createTemp('apk-update-test-');
+    addTearDown(() async {
+      if (await tmpDir.exists()) await tmpDir.delete(recursive: true);
+    });
+
+    var downloads = 0;
+    final progressEvents = <(int, int)>[];
+    final client = MockClient((r) async {
+      downloads++;
+      return http.Response.bytes([1, 2, 3], 200);
+    });
+    final f1 = await update.download(
+      client,
+      targetDir: tmpDir,
+      onProgress: (got, total) => progressEvents.add((got, total)),
+    );
+    expect(downloads, 1);
+    expect(progressEvents.last, (3, 3));
+    expect(await f1.readAsBytes(), [1, 2, 3]);
+
+    // Second call reuses the already-verified APK without re-downloading.
+    final f2 = await update.download(client, targetDir: tmpDir);
+    expect(f2.path, f1.path);
+    expect(downloads, 1);
+  });
+
+  testWidgets(
+    'Android downloads APK in-app, handles install permission flow without re-downloading, and invokes native installer',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const channel = MethodChannel('novelai_desktop/window');
+      final methodCalls = <String>[];
+      var installAttempt = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            methodCalls.add(call.method);
+            if (call.method == 'installApk') {
+              installAttempt++;
+              expect((call.arguments as String), endsWith('.apk'));
+              return installAttempt == 1 ? 'needs_permission' : 'launched';
+            }
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+
+      final controller = AppController()
+        ..selectDestination(AppDestination.settings);
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(NovelAiDesktopApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      var apkDownloadCount = 0;
+      await http.runWithClient(
+        () async {
+          await tester.tap(find.textContaining('检查更新'));
+          await tester.pumpAndSettle();
+          expect(find.text('发现新版本 v99.0.0'), findsOneWidget);
+          expect(find.text('下载并安装'), findsOneWidget);
+
+          Future<void> flushRealIoUntil(bool Function() condition) async {
+            for (var i = 0; i < 40 && !condition(); i++) {
+              await tester.pump();
+              await tester.runAsync(
+                () => Future<void>.delayed(const Duration(milliseconds: 10)),
+              );
+            }
+            await tester.pumpAndSettle();
+          }
+
+          // First click downloads APK and prompts for install permission.
+          await tester.tap(find.text('下载并安装'));
+          await flushRealIoUntil(() => installAttempt >= 1);
+          expect(apkDownloadCount, 1);
+          expect(installAttempt, 1);
+          expect(find.text('立即安装'), findsOneWidget);
+          expect(methodCalls, isNot(contains('openUrl')));
+
+          // Second click after granting permission reuses verified APK!
+          await tester.tap(find.text('立即安装'));
+          await flushRealIoUntil(() => installAttempt >= 2);
+          expect(apkDownloadCount, 1);
+          expect(installAttempt, 2);
+          expect(find.text('发现新版本 v99.0.0'), findsNothing);
+        },
+        () => MockClient((req) async {
+          if (req.url.host == 'api.github.com') {
+            return http.Response(
+              jsonEncode(release('v99.0.0', android: true)),
+              200,
+            );
+          }
+          apkDownloadCount++;
+          return http.Response.bytes([1, 2, 3], 200);
+        }),
+      );
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.android}),
+  );
 }

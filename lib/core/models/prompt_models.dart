@@ -194,7 +194,7 @@ class Snippet {
     return Snippet(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? '').toString().trim(),
-      category: (json['category'] ?? '画风').toString().trim(),
+      category: (json['category'] ?? '').toString().trim(),
       subgroup: json['subgroup']?.toString().trim(),
       target: SnippetTarget.fromString(
         (json['target'] ?? 'positive').toString(),

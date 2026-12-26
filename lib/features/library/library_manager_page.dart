@@ -708,6 +708,12 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                             );
                                         if (!mounted || !confirmed) return;
                                         c.deleteCategory(cat.name);
+                                        if (_selectedCat == cat.name) {
+                                          setState(() {
+                                            _selectedCat = '';
+                                            _selectedSub = '';
+                                          });
+                                        }
                                       }
                                     },
                                     itemBuilder: (_) => [
@@ -1916,6 +1922,7 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
                   spacing: 8,
                   secondFlex: 1,
                   first: DropdownButtonFormField<String>(
+                    key: ValueKey('ed-sn-cat-$_category-${cats.length}'),
                     initialValue: cats.any((x) => x.name == _category)
                         ? _category
                         : null,
@@ -2058,6 +2065,7 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
 
                 // Parent Master selector (make this a branch OR standalone)
                 DropdownButtonFormField<String>(
+                  key: ValueKey('ed-sn-parent-$_parentId-${masters.length}'),
                   initialValue: masters.any((m) => m.id == _parentId)
                       ? _parentId
                       : '',
