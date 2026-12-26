@@ -17,6 +17,7 @@ import 'storage_service.dart';
 /// and collapses duplicate snippets / presets / albums deterministically so
 /// repeated syncs converge cleanly without accumulation.
 class DriveSyncPlan {
+  final Map<String, String> _baseline;
   final _presets = <String, Preset>{};
   final _snippets = <String, Snippet>{};
   final _categories = <String, SnippetCategory>{};
@@ -42,7 +43,11 @@ class DriveSyncPlan {
     }
   }
 
-  DriveSyncPlan(StorageService storage, List<String> payloads) {
+  DriveSyncPlan(
+    StorageService storage,
+    List<String> payloads, {
+    this._baseline = const {},
+  }) {
     for (final raw in payloads) {
       final ({
         List<Preset> presets,
@@ -77,7 +82,6 @@ class DriveSyncPlan {
         data.deletedGalleryCollectionIds,
       );
       _mergeTombstones(_deletedCategories, data.deletedCategoryTimestamps);
-      _mergeTombstones(_categoryUpdatedAt, data.categoryUpdatedAt);
 
       for (final p in data.presets) {
         if ((_presets[p.id]?.updatedAt ?? -1) < (p.updatedAt ?? 0)) {
@@ -92,15 +96,10 @@ class DriveSyncPlan {
       for (final c in data.categories) {
         final incomingTs = data.categoryUpdatedAt[c.name] ?? 0;
         final existingTs = _categoryUpdatedAt[c.name] ?? 0;
-        if (!_categories.containsKey(c.name)) {
+        if (!_categories.containsKey(c.name) || incomingTs > existingTs) {
           _categories[c.name] = c;
-        } else if (incomingTs > 0 && existingTs > 0) {
-          if (incomingTs >= existingTs) {
-            _categories[c.name] = c;
-          }
-        } else if (incomingTs > 0 && existingTs == 0) {
-          _categories[c.name] = c;
-        } else {
+          if (incomingTs > 0) _categoryUpdatedAt[c.name] = incomingTs;
+        } else if (incomingTs == existingTs) {
           _categories[c.name] = _union(_categories[c.name]!, c);
         }
       }
@@ -180,9 +179,213 @@ class DriveSyncPlan {
   static SnippetCategory _union(SnippetCategory a, SnippetCategory b) =>
       a.copyWith(subgroups: {...a.subgroups, ...b.subgroups}.toList());
 
-  DriveResolution resolve(AppPersistedState local, DriveConflictPolicy policy) {
+  static Map<String, dynamic> _categoryContent(SnippetCategory category) => {
+    ...category.toJson(),
+    'subgroups': category.subgroups.toSet().toList()..sort(),
+  };
+
+  static Map<String, dynamic> _fields(Map<String, dynamic> json) => json
+    ..remove('createdAt')
+    ..remove('updatedAt')
+    ..remove('createdAtMs')
+    ..remove('updatedAtMs');
+
+  static String _content(Map<String, dynamic> json) =>
+      jsonEncode(_fields(json));
+
+  static String _digest(String text) =>
+      sha256.convert(utf8.encode(text)).toString();
+
+  static int _nextRevisionAfter(int time) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return now > time ? now : time + 1;
+  }
+
+  // Related properties must travel together. Taking a category from one
+  // device and a subgroup from another would manufacture a new assignment.
+  static const _snippetSections = {
+    'name': ['name'],
+    'text': ['content'],
+    'placement': ['category', 'subgroup'],
+    'branch': [
+      'target',
+      'parentId',
+      'branchGroup',
+      'branchDefault',
+      'branchModes',
+    ],
+    'order': ['pinned', 'sortOrder'],
+  };
+
+  static String _section(Map<String, dynamic> json, List<String> fields) =>
+      jsonEncode([for (final key in fields) json[key]]);
+
+  Snippet? _mergeSnippetFields(Snippet a, Snippet b) {
+    final local = a.toJson();
+    final peer = b.toJson();
+    final merged = Map.of(local);
+    for (final group in _snippetSections.entries) {
+      final left = _section(local, group.value);
+      final right = _section(peer, group.value);
+      if (left == right) continue;
+      final base = _baseline['section/${group.key}/${a.id}'];
+      if (base == null) return null;
+      if (_digest(right) == base) continue;
+      if (_digest(left) != base) return null;
+      for (final field in group.value) {
+        if (peer.containsKey(field)) {
+          merged[field] = peer[field];
+        } else {
+          merged.remove(field);
+        }
+      }
+    }
+    final latest = (a.updatedAt ?? 0) > (b.updatedAt ?? 0) ? a : b;
+    merged['updatedAt'] = _nextRevisionAfter(latest.updatedAt ?? 0);
+    return Snippet.fromJson(merged);
+  }
+
+  /// Save only after a successful upload. An offline device can keep returning
+  /// its old copy across multiple local edits. Remember that exact peer version
+  /// until it catches up, without storing a second copy of the user's data.
+  Map<String, String> syncedRevisionDigests(AppPersistedState state) {
+    final output = <String, String>{};
+    void remember(
+      String key,
+      Map<String, dynamic> local,
+      Map<String, dynamic>? peer, {
+      int? peerTime,
+      int? deletedAt,
+    }) {
+      final value = _content(local);
+      output[key] = _digest(value);
+      if (peer == null) {
+        if (deletedAt != null) output['peer/$key'] = _digest('$deletedAt/null');
+        return;
+      }
+      final time = peerTime ?? peer['updatedAt'] ?? peer['updatedAtMs'] ?? 0;
+      final remote = _content(peer);
+      if (remote != value) {
+        output['peer/$key'] = _digest('$time/$remote');
+      }
+    }
+
+    for (final p in state.presets) {
+      remember(
+        'preset/${p.id}',
+        p.toJson(),
+        _presets[p.id]?.toJson(),
+        deletedAt: _deletedPresets[p.id],
+      );
+    }
+    for (final s in state.snippets) {
+      final fields = s.toJson();
+      for (final group in _snippetSections.entries) {
+        output['section/${group.key}/${s.id}'] = _digest(
+          _section(fields, group.value),
+        );
+      }
+      remember(
+        'snippet/${s.id}',
+        s.toJson(),
+        _snippets[s.id]?.toJson(),
+        deletedAt: _deletedSnippets[s.id],
+      );
+    }
+    for (final s in state.stories) {
+      remember(
+        'story/${s.id}',
+        s.toJson(),
+        _stories[s.id]?.toJson(),
+        deletedAt: _deletedStories[s.id],
+      );
+    }
+    for (final g in state.galleryCollections) {
+      remember(
+        'galleryCollection/${g.id}',
+        g.toJson(),
+        _galleryCollections[g.id]?.toJson(),
+        deletedAt: _deletedGalleryCollections[g.id],
+      );
+    }
+    for (final c in state.categories) {
+      final peer = _categories[c.name];
+      remember(
+        'category/${c.name}',
+        _categoryContent(c),
+        peer == null ? null : _categoryContent(peer),
+        peerTime: _categoryUpdatedAt[c.name],
+        deletedAt: _deletedCategories[c.name],
+      );
+    }
+    for (final event in state.usageEvents) {
+      if (_events.containsKey(event.id)) {
+        remember(
+          'usage/${event.id}',
+          event.toJson(),
+          _events[event.id]!.toJson(),
+        );
+      }
+    }
+    for (final event in state.storyEvents) {
+      if (_storyEvents.containsKey(event.id)) {
+        remember(
+          'storyUsage/${event.id}',
+          event.toJson(),
+          _storyEvents[event.id]!.toJson(),
+        );
+      }
+    }
+    return output;
+  }
+
+  /// Set [conflictsOnly] for an answer to the ask dialog. A fixed local or
+  /// remote preference instead applies to every difference as before.
+  DriveResolution resolve(
+    AppPersistedState local,
+    DriveConflictPolicy policy, {
+    bool conflictsOnly = false,
+    Map<String, DriveConflictPolicy> choices = const {},
+  }) {
     final differences = <String, String>{};
+    final details = <String, DriveConflict>{};
     final changed = <String, int>{};
+    final useBaseline =
+        conflictsOnly ||
+        policy == DriveConflictPolicy.ask ||
+        policy == DriveConflictPolicy.merge;
+
+    bool unchangedPeer(String revision, String content, int time) {
+      final prior = _baseline['peer/$revision'];
+      return (prior != null && _digest('$time/$content') == prior) ||
+          (content != 'null' && _digest(content) == _baseline[revision]);
+    }
+
+    DriveConflictPolicy registerConflict(
+      String kind,
+      String id,
+      Map<String, dynamic>? left,
+      Map<String, dynamic>? right,
+    ) {
+      final key = '$kind/$id';
+      final name =
+          (left?['name'] ??
+                  left?['title'] ??
+                  right?['name'] ??
+                  right?['title'] ??
+                  id)
+              .toString()
+              .trim();
+      differences[key] = jsonEncode([left, right]);
+      details[key] = DriveConflict(
+        key: key,
+        kind: kind,
+        name: name.isEmpty ? id : name,
+        local: left,
+        remote: right,
+      );
+      return choices[key] ?? policy;
+    }
 
     ({List<T> items, Map<String, int> tombstones})
     combineWithTombstones<T extends Object>(
@@ -201,29 +404,72 @@ class DriveSyncPlan {
       final mergedDeleted = <String, int>{...localDeleted};
       _mergeTombstones(mergedDeleted, remoteDeleted);
 
-      // 1. Apply remote tombstones against local-only or older local items.
-      if (policy != DriveConflictPolicy.local) {
-        final toDeleteLocally = <String>[];
-        for (final entry in result.entries) {
-          final id = entry.key;
-          final remoteDelAt = remoteDeleted[id] ?? 0;
-          if (remoteDelAt <= 0) continue;
-          final localUpdated = time?.call(entry.value) ?? 0;
-          if (remoteDelAt >= localUpdated) {
-            toDeleteLocally.add(id);
-          } else {
-            // Local edit is strictly newer than the remote tombstone.
-            mergedDeleted.remove(id);
+      // A deletion is a change only when the peer actually published a
+      // tombstone. Missing records in a partial snapshot are never deletions.
+      void resolveDeletion(
+        String id,
+        T item,
+        int deletedAt, {
+        required bool deletedLocally,
+      }) {
+        final revision = '$kind/$id';
+        final previous = _baseline[revision];
+        final updatedAt = time?.call(item) ?? 0;
+        var remove = deletedAt >= updatedAt;
+        var decision = conflictsOnly ? DriveConflictPolicy.merge : policy;
+        if (previous != null) {
+          final live = _fields(encode(item));
+          final content = jsonEncode(live);
+          final peerUnchanged = deletedLocally
+              ? unchangedPeer(revision, content, updatedAt)
+              : unchangedPeer(revision, 'null', deletedAt);
+          if (peerUnchanged) {
+            // Includes a previously rejected peer deletion. An offline
+            // device can keep returning it after the user edits again.
+            remove = deletedLocally;
+          } else if (deletedLocally || _digest(content) != previous) {
+            decision = registerConflict(
+              kind,
+              id,
+              deletedLocally ? null : live,
+              deletedLocally ? live : null,
+            );
           }
         }
-        for (final id in toDeleteLocally) {
+
+        // On a first sync, preserve the previous rule: a newer live edit
+        // survives an older deletion, with no edit/delete prompt.
+        if (decision == DriveConflictPolicy.local) {
+          remove = deletedLocally && (previous != null || remove);
+        } else if (decision == DriveConflictPolicy.remote) {
+          remove = !deletedLocally && (previous != null || remove);
+        }
+        if (remove) {
           result.remove(id);
+          if (deletedAt < updatedAt) {
+            mergedDeleted[id] = _nextRevisionAfter(updatedAt);
+          }
+        } else {
+          mergedDeleted.remove(id);
+          result[id] =
+              previous != null && stamp != null && updatedAt <= deletedAt
+              ? stamp(item, _nextRevisionAfter(deletedAt))
+              : item;
+        }
+        if (remove != deletedLocally) {
           changed[kind] = (changed[kind] ?? 0) + 1;
         }
-      } else {
-        for (final id in result.keys) {
-          mergedDeleted.remove(id);
+      }
+
+      for (final entry in remoteDeleted.entries) {
+        final id = entry.key;
+        final item = result[id];
+        if (item == null || entry.value <= 0) continue;
+        // An even newer remote revision already superseded this tombstone.
+        if (remote.containsKey(id) && _baseline.containsKey('$kind/$id')) {
+          continue;
         }
+        resolveDeletion(id, item, entry.value, deletedLocally: false);
       }
 
       // 2. Merge live remote records while honoring local tombstones.
@@ -234,12 +480,8 @@ class DriveSyncPlan {
 
         if (a == null) {
           final localDelAt = localDeleted[id] ?? 0;
-          final remoteUpdated = time?.call(b) ?? 0;
-          if (localDelAt > 0 &&
-              localDelAt >= remoteUpdated &&
-              policy != DriveConflictPolicy.remote) {
-            // Local deleted this record more recently than remote's copy:
-            // keep it deleted and retain tombstone so remote deletes it too!
+          if (localDelAt > 0) {
+            resolveDeletion(id, b, localDelAt, deletedLocally: true);
             continue;
           }
           // Remote record is live & newer (or never deleted locally): accept it.
@@ -251,46 +493,72 @@ class DriveSyncPlan {
 
         // Present on both sides -> check for content conflict.
         mergedDeleted.remove(id);
-        final left = encode(a)
-          ..remove('createdAt')
-          ..remove('updatedAt')
-          ..remove('createdAtMs')
-          ..remove('updatedAtMs');
-        final right = encode(b)
-          ..remove('createdAt')
-          ..remove('updatedAt')
-          ..remove('createdAtMs')
-          ..remove('updatedAtMs');
-        if (jsonEncode(left) == jsonEncode(right)) {
+        final localFields = _fields(encode(a));
+        final remoteFields = _fields(encode(b));
+        final left = jsonEncode(localFields);
+        final right = jsonEncode(remoteFields);
+        if (left == right) {
           result[id] = merge(a, b);
           continue;
         }
-        differences['$kind/$id'] = jsonEncode([left, right]);
-        var chosen = switch (policy) {
-          DriveConflictPolicy.local => a,
-          DriveConflictPolicy.remote => b,
-          _ => merge(a, b),
-        };
-        // A manual override is a fresh edit. Other clients that rely on
-        // updatedAt must also be able to pick the selected revision.
+        final revision = '$kind/$id';
+        final previous = useBaseline ? _baseline[revision] : null;
+        T? automatic;
+        if (previous != null) {
+          final localTime =
+              time?.call(a) ??
+              (kind == 'category' ? local.categoryUpdatedAt[id] : null) ??
+              0;
+          final remoteTime =
+              time?.call(b) ??
+              (kind == 'category' ? _categoryUpdatedAt[id] : null) ??
+              0;
+          if (unchangedPeer(revision, right, remoteTime)) {
+            automatic = a;
+          } else if (_digest(left) == previous) {
+            // A peer snapshot older than our last published revision
+            // must not undo it. Equal timestamps can occur on older clients.
+            automatic = remoteTime < localTime ? a : b;
+          } else if (a is Snippet && b is Snippet) {
+            automatic = _mergeSnippetFields(a, b) as T?;
+          } else if (a is SnippetCategory &&
+              b is SnippetCategory &&
+              a.target == b.target) {
+            // Different new subgroups can be combined when the intersection
+            // exactly matches the last shared version. Never infer a removal.
+            final shared = a.copyWith(
+              subgroups: a.subgroups
+                  .toSet()
+                  .intersection(b.subgroups.toSet())
+                  .toList(),
+            );
+            if (_digest(jsonEncode(_categoryContent(shared))) == previous) {
+              automatic = _union(a, b) as T;
+            }
+          }
+        }
+        final decision = automatic == null
+            ? registerConflict(kind, id, localFields, remoteFields)
+            : policy;
+        var chosen =
+            automatic ??
+            switch (decision) {
+              DriveConflictPolicy.local => a,
+              DriveConflictPolicy.remote => b,
+              _ => merge(a, b),
+            };
+        // Publish the chosen edit with a newer timestamp when needed so
+        // clients that only compare timestamps also pick that revision.
         if (time != null &&
             stamp != null &&
-            policy != DriveConflictPolicy.ask) {
+            (automatic != null || decision != DriveConflictPolicy.ask)) {
           final other = identical(chosen, a) ? b : a;
           final latest = time(other) ?? 0;
           if ((time(chosen) ?? 0) <= latest) {
-            final now = DateTime.now().millisecondsSinceEpoch;
-            chosen = stamp(chosen, now > latest ? now : latest + 1);
+            chosen = stamp(chosen, _nextRevisionAfter(latest));
           }
         }
-        if (jsonEncode(
-              encode(chosen)
-                ..remove('createdAt')
-                ..remove('updatedAt')
-                ..remove('createdAtMs')
-                ..remove('updatedAtMs'),
-            ) ==
-            jsonEncode(left)) {
+        if (identical(chosen, a) || _content(encode(chosen)) == left) {
           result[id] = chosen;
           continue;
         }
@@ -336,6 +604,7 @@ class DriveSyncPlan {
     var snippets = local.snippets;
     var deletedSnippets = Map<String, int>.from(local.deletedSnippetIds);
     var categories = local.categories;
+    final hiddenCategoryNames = Set.of(local.deletedCategoryNames);
     var deletedCategories = Map<String, int>.from(
       local.deletedCategoryTimestamps,
     );
@@ -407,22 +676,19 @@ class DriveSyncPlan {
       _mergeTombstones(deletedCategories, _deletedCategories);
       _mergeTombstones(categoryUpdatedAt, _categoryUpdatedAt);
 
+      final localByName = {for (final c in local.categories) c.name: c};
+      final localRoots = SnippetTreeHelper.buildTree(local.snippets).roots;
+      final localNames = {
+        ...localByName.keys,
+        for (final s in localRoots) s.category.trim(),
+      };
+
       categories = combineSimple(
         'category',
         local.categories,
         _categories,
         (c) => c.name,
-        (c) {
-          final json = c.toJson();
-          final subs =
-              (json['subgroups'] as List<dynamic>? ?? const [])
-                  .map((e) => e.toString())
-                  .toSet()
-                  .toList()
-                ..sort();
-          json['subgroups'] = subs;
-          return json;
-        },
+        _categoryContent,
         (a, b) {
           final localTs = local.categoryUpdatedAt[a.name] ?? 0;
           final remoteTs = _categoryUpdatedAt[b.name] ?? 0;
@@ -435,21 +701,96 @@ class DriveSyncPlan {
         },
       );
 
-      // Apply timestamped category tombstones across devices so deleted or
-      // renamed categories stay deleted on every peer without resurrecting.
-      final activeCategoryTombstones = <String, int>{};
-      for (final entry in deletedCategories.entries) {
-        final name = entry.key;
-        final delAt = entry.value;
-        if (delAt <= 0) continue;
-        final isLocalDel = (local.deletedCategoryTimestamps[name] ?? 0) > 0;
-        final isRemoteDel = (_deletedCategories[name] ?? 0) > 0;
-        if (policy == DriveConflictPolicy.local && !isLocalDel) continue;
-        if (policy == DriveConflictPolicy.remote && !isRemoteDel) continue;
-        final latestCatTs = categoryUpdatedAt[name] ?? 0;
-        if (delAt >= latestCatTs) {
-          activeCategoryTombstones[name] = delAt;
+      // Keep category timestamps attached to the chosen version. A manual
+      // decision against a newer peer must win on that peer's next merge.
+      for (final c in categories) {
+        final a = localByName[c.name];
+        final b = _categories[c.name];
+        if (a == null || b == null) continue;
+        final left = _categoryContent(a);
+        final right = _categoryContent(b);
+        if (jsonEncode(left) == jsonEncode(right)) continue;
+        final localTs = local.categoryUpdatedAt[c.name] ?? 0;
+        final remoteTs = _categoryUpdatedAt[c.name] ?? 0;
+        if ((identical(c, a) && localTs <= remoteTs) ||
+            (identical(c, b) && remoteTs <= localTs) ||
+            (!identical(c, a) && !identical(c, b))) {
+          categoryUpdatedAt[c.name] = _nextRevisionAfter(
+            categoryUpdatedAt[c.name] ?? 0,
+          );
         }
+      }
+
+      // A category rename is a deletion of the old name. Keep that deletion
+      // even when a stale device's clock is ahead and it still uses the name.
+      final keepLocal = policy == DriveConflictPolicy.local;
+      final useRemote = policy == DriveConflictPolicy.remote;
+      final rejectedAssignments = <String>{
+        for (final s in _snippets.values)
+          if (choices['snippet/${s.id}'] == DriveConflictPolicy.local)
+            s.category.trim(),
+      };
+      final newest = Map.of(_categoryUpdatedAt);
+      for (final s in _snippets.values) {
+        final name = s.category.trim();
+        if ((s.updatedAt ?? 0) > (newest[name] ?? 0)) {
+          newest[name] = s.updatedAt!;
+        }
+      }
+      final activeCategoryTombstones = <String, int>{};
+      final restored = <String>{};
+      for (final name in deletedCategories.keys.toList()) {
+        var delAt = deletedCategories[name]!;
+        if (delAt <= 0) continue;
+        final a = localByName[name];
+        final b = _categories[name];
+        final revision = 'category/$name';
+        final previous = _baseline[revision];
+        final localDeletion =
+            (local.deletedCategoryTimestamps[name] ?? 0) > 0 && a == null;
+        final peerDeletion = (_deletedCategories[name] ?? 0) > 0 && b == null;
+        final catTs = categoryUpdatedAt[name] ?? 0;
+        var decision = conflictsOnly ? DriveConflictPolicy.merge : policy;
+        // A first-sync move has only a snippet conflict, since the old name
+        // is already gone locally. Its explicit deletion belongs to that
+        // decision as well. Otherwise it loses to the same peer on the next
+        // unattended sync, even though the snippet itself stayed moved.
+        if (localDeletion && rejectedAssignments.contains(name)) {
+          decision = DriveConflictPolicy.local;
+        }
+        if (previous != null &&
+            (localDeletion && b != null || peerDeletion && a != null)) {
+          final left = a == null ? null : _categoryContent(a);
+          final right = b == null ? null : _categoryContent(b);
+          if (unchangedPeer(
+            revision,
+            jsonEncode(right),
+            peerDeletion ? delAt : _categoryUpdatedAt[name] ?? 0,
+          )) {
+            if (useBaseline) decision = DriveConflictPolicy.local;
+          } else if (localDeletion || _digest(jsonEncode(left)) != previous) {
+            decision = registerConflict('category', name, left, right);
+          }
+        }
+        final preferLocal = decision == DriveConflictPolicy.local;
+        final preferRemote = decision == DriveConflictPolicy.remote;
+        if ((preferLocal && !localDeletion && localNames.contains(name)) ||
+            (preferRemote && !peerDeletion && b != null)) {
+          if (catTs <= delAt) {
+            categoryUpdatedAt[name] = _nextRevisionAfter(delAt);
+          }
+          restored.add(name);
+          continue;
+        }
+        final latest = newest[name] ?? 0;
+        if ((preferLocal && localDeletion) || (preferRemote && peerDeletion)) {
+          final conflictingTime = latest > catTs ? latest : catTs;
+          if (conflictingTime >= delAt) {
+            delAt = _nextRevisionAfter(conflictingTime);
+            deletedCategories[name] = delAt;
+          }
+        }
+        if (delAt >= catTs) activeCategoryTombstones[name] = delAt;
       }
 
       if (activeCategoryTombstones.isNotEmpty) {
@@ -463,7 +804,11 @@ class DriveSyncPlan {
             revivedByNewerSnippet.add(cat);
             return s;
           }
-          return s.copyWith(category: '', clearSubgroup: true);
+          return s.copyWith(
+            category: '',
+            clearSubgroup: true,
+            updatedAt: delAt,
+          );
         }).toList();
         for (final revived in revivedByNewerSnippet) {
           activeCategoryTombstones.remove(revived);
@@ -477,18 +822,39 @@ class DriveSyncPlan {
         }
       }
 
-      // Legacy device-local fallback for untimestamped deletedCategoryNames.
-      if (policy != DriveConflictPolicy.remote &&
-          local.deletedCategoryNames.isNotEmpty) {
-        final inUse = snippets.map((s) => s.category.trim()).toSet();
-        categories.removeWhere(
-          (c) =>
-              local.deletedCategoryNames.contains(c.name) &&
-              !inUse.contains(c.name),
-        );
-      }
+      // Category names are not stable IDs. Once a moved snippet has won,
+      // the old name from another snapshot otherwise looks like an addition.
+      // Suppress unused remote-only names on this device, without publishing
+      // a deletion for a possibly intentional empty folder on a peer.
+      final inUse = SnippetTreeHelper.buildTree(snippets).roots
+          .map((s) => s.category.trim())
+          .toSet();
+      categories.removeWhere((c) {
+        final name = c.name.trim();
+        if (inUse.contains(name) ||
+            restored.contains(name) ||
+            (useRemote && !conflictsOnly)) {
+          return false;
+        }
+        final newerRecreation =
+            (local.deletedCategoryTimestamps[name] ?? 0) > 0 &&
+            (categoryUpdatedAt[name] ?? 0) >
+                local.deletedCategoryTimestamps[name]!;
+        if (((keepLocal || rejectedAssignments.contains(name)) &&
+                !localNames.contains(name)) ||
+            (hiddenCategoryNames.contains(name) && !newerRecreation)) {
+          hiddenCategoryNames.add(name);
+          categoryUpdatedAt.remove(name);
+          return true;
+        }
+        return false;
+      });
       // Clear stale tombstones for categories that genuinely survived.
-      final survivingCatNames = categories.map((c) => c.name.trim()).toSet();
+      final survivingCatNames = {
+        ...inUse,
+        for (final c in categories) c.name.trim(),
+      };
+      hiddenCategoryNames.removeAll(survivingCatNames);
       for (final name in survivingCatNames) {
         deletedCategories.remove(name);
       }
@@ -604,7 +970,7 @@ class DriveSyncPlan {
         categories: config.syncConfig
             ? SnippetTreeHelper.allCategories(snippets, categories)
             : categories,
-        deletedCategoryNames: local.deletedCategoryNames,
+        deletedCategoryNames: hiddenCategoryNames,
         deletedCategoryTimestamps: deletedCategories,
         categoryUpdatedAt: categoryUpdatedAt,
         deletedSnippetIds: deletedSnippets,
@@ -619,6 +985,7 @@ class DriveSyncPlan {
         galleryImageCollectionsUpdatedAt: mergedGalleryTs,
       ),
       conflicts: keys.length,
+      details: [for (final key in keys) details[key]!],
       // Remember only a digest of the unresolved pairs, never prompt text.
       fingerprint: keys.isEmpty
           ? ''
@@ -643,6 +1010,7 @@ class DriveResolution {
   const DriveResolution({
     required this.state,
     required this.conflicts,
+    this.details = const [],
     required this.fingerprint,
     required this.presets,
     required this.snippets,
@@ -653,6 +1021,7 @@ class DriveResolution {
   });
   final AppPersistedState state;
   final int conflicts;
+  final List<DriveConflict> details;
   final String fingerprint;
   final int presets;
   final int snippets;

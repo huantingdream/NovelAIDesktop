@@ -23,7 +23,7 @@ import 'package:novel_ai_desktop/shared/widgets/interactive_guide_dialog.dart';
 import 'package:path/path.dart' as p;
 
 final Uint8List _kTinyPngBytes = base64Decode(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
 );
 
 Widget _mobileHost(AppController c, WidgetBuilder builder) {
@@ -351,6 +351,11 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(PageView), findsOneWidget);
         expect(find.textContaining('1 / 2'), findsOneWidget);
+        // Finish queued state writes and file image reads before Windows
+        // removes the test directory.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpIo(tester);
+        c.dispose();
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
@@ -451,6 +456,9 @@ void main() {
         final exportedMd = File(p.join(outDir, 'Stories', '手机粘贴故事.md'));
         expect(exportedMd.existsSync(), isTrue);
         expect(exportedMd.readAsStringSync(), contains('# 手机粘贴故事'));
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpIo(tester);
+        c.dispose();
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );

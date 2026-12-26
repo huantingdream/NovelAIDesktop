@@ -24,7 +24,7 @@ abstract final class SyncDedupHelper {
   }
 
   static String stableFallbackPresetId(Preset p) {
-    return 'p-${_shortHash([p.name.trim(), (p.group ?? '').trim(), p.style.trim(), p.prompt.trim(), p.quality.trim(), p.negative.trim(), p.model.trim(), p.width, p.height, p.steps, p.guidance, p.sampler.trim(), p.seed])}';
+    return 'p-${_shortHash(_presetIdentity(p))}';
   }
 
   static String stableFallbackStoryId(StoryDocument st) {
@@ -281,8 +281,10 @@ abstract final class SyncDedupHelper {
     );
   }
 
-  static String _presetSignature(Preset p) {
-    return jsonEncode([
+  // Share identity across imports and deduplication. Omit the optional block
+  // for simple legacy presets so their existing fallback IDs stay unchanged.
+  static List<Object?> _presetIdentity(Preset p) {
+    return [
       p.name.trim(),
       (p.group ?? '').trim(),
       p.style.trim(),
@@ -296,11 +298,20 @@ abstract final class SyncDedupHelper {
       p.guidance,
       p.sampler.trim(),
       p.seed,
-      p.qualityToggle,
-      p.ucPreset,
-      p.useCoords,
-      p.roles.map((r) => r.toJson()).toList(),
-    ]);
+      if (p.qualityToggle != null ||
+          p.ucPreset != null ||
+          p.useCoords ||
+          p.roles.isNotEmpty ||
+          p.customDirTemplate != null ||
+          p.customFileTemplate != null) ...[
+        p.qualityToggle,
+        p.ucPreset,
+        p.useCoords,
+        p.roles.map((r) => r.toJson()).toList(),
+        if (p.customDirTemplate != null || p.customFileTemplate != null)
+          p.toJson()['archive'],
+      ],
+    ];
   }
 
   /// Collapses identical presets (e.g. duplicate starter presets across devices)
@@ -325,7 +336,7 @@ abstract final class SyncDedupHelper {
     final groups = <String, List<Preset>>{};
     for (final p in input) {
       if (p.id.isEmpty) continue;
-      groups.putIfAbsent(_presetSignature(p), () => []).add(p);
+      groups.putIfAbsent(jsonEncode(_presetIdentity(p)), () => []).add(p);
     }
 
     final survivingById = <String, Preset>{};

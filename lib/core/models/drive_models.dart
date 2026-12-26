@@ -2,6 +2,24 @@ import 'gallery_models.dart';
 
 enum DriveConflictPolicy { ask, merge, local, remote }
 
+/// A single unresolved pair shown in the sync dialog. A null side represents
+/// a deletion. The comparison only includes portable record fields.
+class DriveConflict {
+  const DriveConflict({
+    required this.key,
+    required this.kind,
+    required this.name,
+    required this.local,
+    required this.remote,
+  });
+
+  final String key;
+  final String kind;
+  final String name;
+  final Map<String, dynamic>? local;
+  final Map<String, dynamic>? remote;
+}
+
 class GoogleDriveConfig {
   const GoogleDriveConfig({
     this.clientId = '',
@@ -22,6 +40,7 @@ class GoogleDriveConfig {
     this.autoSync = true,
     this.conflictPolicy = DriveConflictPolicy.ask,
     this.resolvedConflictHash = '',
+    this.syncBaseline = const {},
     this.lastSyncAtMs = 0,
   });
 
@@ -46,6 +65,10 @@ class GoogleDriveConfig {
   final bool autoSync;
   final DriveConflictPolicy conflictPolicy;
   final String resolvedConflictHash;
+
+  /// Local-only record digests from the last completed configuration sync.
+  /// These never enter a Drive snapshot or a portable backup.
+  final Map<String, String> syncBaseline;
   final int lastSyncAtMs;
 
   bool get hasGrant => accessToken.isNotEmpty || refreshToken.isNotEmpty;
@@ -81,6 +104,7 @@ class GoogleDriveConfig {
     bool? autoSync,
     DriveConflictPolicy? conflictPolicy,
     String? resolvedConflictHash,
+    Map<String, String>? syncBaseline,
     int? lastSyncAtMs,
   }) {
     return GoogleDriveConfig(
@@ -102,6 +126,7 @@ class GoogleDriveConfig {
       autoSync: autoSync ?? this.autoSync,
       conflictPolicy: conflictPolicy ?? this.conflictPolicy,
       resolvedConflictHash: resolvedConflictHash ?? this.resolvedConflictHash,
+      syncBaseline: syncBaseline ?? this.syncBaseline,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
     );
   }
@@ -118,6 +143,7 @@ class GoogleDriveConfig {
       owner: '',
       lastSyncAtMs: 0,
       resolvedConflictHash: '',
+      syncBaseline: const {},
       uploadImages: false,
       syncConfig: false,
       syncStats: false,
@@ -143,6 +169,7 @@ class GoogleDriveConfig {
     'autoSync': autoSync,
     'conflictPolicy': conflictPolicy.name,
     'resolvedConflictHash': resolvedConflictHash,
+    if (syncBaseline.isNotEmpty) 'syncBaseline': syncBaseline,
     'lastSyncAtMs': lastSyncAtMs,
   };
 
@@ -169,6 +196,12 @@ class GoogleDriveConfig {
         orElse: () => DriveConflictPolicy.ask,
       ),
       resolvedConflictHash: (json['resolvedConflictHash'] ?? '').toString(),
+      syncBaseline: {
+        if (json['syncBaseline'] is Map)
+          for (final e in (json['syncBaseline'] as Map).entries)
+            if (e.key is String && e.value is String)
+              e.key as String: e.value as String,
+      },
       lastSyncAtMs: (json['lastSyncAtMs'] as num?)?.toInt() ?? 0,
     );
   }

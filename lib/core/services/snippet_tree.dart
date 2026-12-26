@@ -144,7 +144,11 @@ abstract final class SnippetTreeHelper {
         );
       }
     }
+    // Both category panes count roots only. A linked branch can still carry
+    // its parent's old category after a move. Orphans remain visible roots.
+    final children = buildTree(snippets).childIds;
     for (final s in snippets) {
+      if (children.contains(s.id)) continue;
       final name = s.category.trim();
       if (name.isEmpty) continue;
       final sub = s.subgroup?.trim() ?? '';

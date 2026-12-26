@@ -469,6 +469,68 @@ class StorageService {
     return const JsonEncoder.withIndent('  ').convert(payload);
   }
 
+  /// Preserve the disabled section of this device's portable snapshot,
+  /// including deletion markers and legacy Chrome field names. Only portable
+  /// fields may cross this boundary, never the full local settings object.
+  static String buildPartialDriveSnapshot({
+    required String localPayloadJson,
+    required String? previousPayloadJson,
+    required bool syncConfig,
+  }) {
+    const metadata = ['kind', 'source', 'version', 'exportedAt'];
+    const statistics = ['events', 'usageEvents', 'storyEvents'];
+    const collections = [
+      'deletedSnippetCategories',
+      'snippetCategoryUpdatedAt',
+      'galleryCollections',
+      'galleryImageCollections',
+      'galleryImageCollectionsUpdatedAt',
+    ];
+    const configuration = [
+      'presets',
+      'items',
+      'snippets',
+      'stories',
+      'categories',
+      ...collections,
+    ];
+    const sections = {...configuration, ...statistics, 'prefs', 'settings'};
+
+    Map<String, dynamic> decode(String json) {
+      final value = jsonDecode(json);
+      if (value is! Map<String, dynamic> ||
+          !value.keys.any(sections.contains)) {
+        throw const FormatException('无法识别同步快照');
+      }
+      return value;
+    }
+
+    final local = decode(localPayloadJson);
+    final previous = previousPayloadJson == null
+        ? const <String, dynamic>{}
+        : decode(previousPayloadJson);
+    final config = syncConfig ? local : previous;
+    final stats = syncConfig ? previous : local;
+    final payload = <String, dynamic>{
+      for (final key in metadata) key: ?local[key],
+      for (final key in configuration) key: ?config[key],
+      for (final key in statistics) key: ?stats[key],
+    };
+    for (final key in const ['prefs', 'settings']) {
+      final prefs = config[key];
+      if (prefs == null) continue;
+      if (prefs is! Map) throw const FormatException('同步设置格式错误');
+      final archive = prefs['archive'];
+      payload[key] = {
+        if (archive is Map)
+          'archive': {'dir': ?archive['dir'], 'file': ?archive['file']},
+        'snippetCategories': ?prefs['snippetCategories'],
+        for (final field in collections) field: ?prefs[field],
+      };
+    }
+    return jsonEncode(payload);
+  }
+
   static Map<String, int> _parseTimestampMap(dynamic raw) {
     if (raw is! Map) return const {};
     final out = <String, int>{};

@@ -18,6 +18,8 @@ import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'drive_conflict_dialog.dart';
+import 'drive_history_dialog.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.controller});
@@ -655,38 +657,15 @@ class _SettingsPageState extends State<SettingsPage> {
     DriveConflictPolicy.remote => zh ? '接受远端' : 'Use remote',
   };
 
-  Future<DriveConflictPolicy?> _resolveConflicts(int count) async {
+  Future<Map<String, DriveConflictPolicy>?> _resolveDetails(
+    List<DriveConflict> details,
+  ) async {
     if (!mounted) return null;
-    final zh = widget.controller.strings.zh;
-    return showDialog<DriveConflictPolicy>(
+    return showDialog<Map<String, DriveConflictPolicy>>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          zh ? 'Drive 同步发现 $count 项冲突' : 'Drive found $count conflicts',
-        ),
-        content: Text(
-          zh
-              ? '仅处理同一条记录的不同版本，双方新增的内容都会保留。合并时，预设和词块取较新版本，分类合并子分组，重复的用量记录保留本地版本。'
-              : 'Only conflicting records are affected. Additions from both sides are kept. Merge uses newer presets and snippets, combines subgroups and keeps local usage records for duplicate IDs.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(zh ? '取消' : 'Cancel'),
-          ),
-          for (final policy in [
-            DriveConflictPolicy.local,
-            DriveConflictPolicy.remote,
-          ])
-            OutlinedButton(
-              onPressed: () => Navigator.pop(ctx, policy),
-              child: Text(_policyLabel(policy, zh)),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, DriveConflictPolicy.merge),
-            child: Text(_policyLabel(DriveConflictPolicy.merge, zh)),
-          ),
-        ],
+      builder: (_) => DriveConflictDialog(
+        details: details,
+        zh: widget.controller.strings.zh,
       ),
     );
   }
@@ -957,7 +936,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       if (c.drive.syncConfig ||
                                           c.drive.syncStats) {
                                         await c.syncGoogleDriveNow(
-                                          resolveConflicts: _resolveConflicts,
+                                          resolveDetails: _resolveDetails,
                                         );
                                       }
                                     } catch (e) {
@@ -1087,7 +1066,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   );
                                   if (c.drive.syncConfig || c.drive.syncStats) {
                                     await c.syncGoogleDriveNow(
-                                      resolveConflicts: _resolveConflicts,
+                                      resolveDetails: _resolveDetails,
                                     );
                                   }
                                 } catch (e) {
@@ -1174,7 +1153,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       if (c.drive.syncConfig ||
                                           c.drive.syncStats) {
                                         await c.syncGoogleDriveNow(
-                                          resolveConflicts: _resolveConflicts,
+                                          resolveDetails: _resolveDetails,
                                         );
                                       }
                                     } catch (e) {
@@ -1289,7 +1268,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       if (c.drive.syncConfig ||
                                           c.drive.syncStats) {
                                         await c.syncGoogleDriveNow(
-                                          resolveConflicts: _resolveConflicts,
+                                          resolveDetails: _resolveDetails,
                                         );
                                       }
                                     } catch (e) {
@@ -1334,7 +1313,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     border: Border.all(color: palette.hairline),
                   ),
                   child: ResponsivePair(
-                    minRowWidth: 520,
+                    minRowWidth: 650,
                     first: Row(
                       children: [
                         const Icon(
@@ -1420,15 +1399,41 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                           label: Text(zh ? '检查旧目录' : 'Scan Legacy'),
                         ),
+                        OutlinedButton.icon(
+                          onPressed:
+                              c.isSyncingDrive ||
+                                  c.isMigratingDrive ||
+                                  c.isConnectingDrive
+                              ? null
+                              : () async {
+                                  final restored = await showDialog<bool>(
+                                    context: context,
+                                    builder: (_) => DriveHistoryDialog(
+                                      controller: c,
+                                      zh: zh,
+                                    ),
+                                  );
+                                  if (!context.mounted || restored != true) {
+                                    return;
+                                  }
+                                  showStudioFeedback(
+                                    context,
+                                    zh ? '已恢复到本地，自动同步已暂停。检查后可手动同步。' : 'Restored locally. Auto-sync is paused. Review the changes, then sync manually.',
+                                  );
+                                },
+                          icon: const Icon(Icons.history_rounded, size: 16),
+                          label: Text(zh ? '同步历史' : 'Sync history'),
+                        ),
                         FilledButton.tonalIcon(
                           onPressed:
                               c.isSyncingDrive ||
+                                  c.isMigratingDrive ||
                                   (!drive.syncConfig && !drive.syncStats)
                               ? null
                               : () async {
                                   try {
                                     final r = await c.syncGoogleDriveNow(
-                                      resolveConflicts: _resolveConflicts,
+                                      resolveDetails: _resolveDetails,
                                     );
                                     if (!r.uploadedSnapshot) return;
                                     unawaited(
@@ -1483,9 +1488,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       c.updateDriveConfig(drive.copyWith(uploadImages: v)),
                 ),
                 StudioSwitchRow(
-                  label: zh
-                      ? '跨设备同步预设、词块与分类标签'
-                      : 'Sync presets, snippets & categories',
+                  label: zh ? '同步词库、预设、故事与画廊分类' : 'Sync library, presets, stories and gallery collections',
                   subtitle: zh ? '不含明文密码与 API Key，兼容读取 Chrome 插件同步文件' : 'Excludes secrets; reads Chrome assistant sync files too',
                   value: drive.syncConfig,
                   onChanged: (v) =>
@@ -1528,11 +1531,11 @@ class _SettingsPageState extends State<SettingsPage> {
                 Text(
                   drive.conflictPolicy == DriveConflictPolicy.ask
                       ? (zh
-                            ? '后台遇到冲突会暂停，点击「立即同步 Drive」处理。'
-                            : 'Background sync pauses on conflict. Choose Sync Now to resolve it.')
+                            ? '以上次同步为基准，自动合并互不冲突的修改。遇到冲突时暂停，点击「立即同步 Drive」逐条对比并选择。'
+                            : 'Non-conflicting changes merge automatically. If sync pauses, choose Sync Now to compare conflicting versions.')
                       : (zh
-                            ? '手动与后台同步均采用此规则，仅影响冲突项，保留双方新增内容。'
-                            : 'Applies to manual and background sync. Additions from both sides are kept.'),
+                            ? '手动与后台同步都按此规则处理。选择「保留本地」时不会导入云端独有的空分类。'
+                            : 'This setting applies to manual and automatic sync. Keep local skips remote-only empty categories.'),
                   style: Theme.of(context).textTheme.labelSmall
                       ?.copyWith(color: palette.mutedText),
                 ),

@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/drive_models.dart';
 import 'platform_opener.dart';
+import 'storage_service.dart';
 
 class GoogleDriveException implements Exception {
   const GoogleDriveException(this.message, {this.statusCode});
@@ -197,21 +198,24 @@ class GoogleDriveService {
       }
 
       final user = await _fetchAboutUser(accessToken);
-      final enableDefaults = !current.hasGrant;
-      final authorized = current.copyWith(
+      // A Drive grant allows browsing. Never infer permission to publish this
+      // computer's library to a different account from the OAuth grant alone.
+      final sameAccount =
+          current.hasGrant &&
+          current.accountEmail.isNotEmpty &&
+          current.accountEmail.toLowerCase() == user.email.toLowerCase();
+      final previous = sameAccount ? current : current.disconnected();
+      final authorized = previous.copyWith(
         accessToken: accessToken,
         refreshToken: refreshToken.isNotEmpty
             ? refreshToken
-            : current.refreshToken,
+            : previous.refreshToken,
         tokenExpiresAtMs:
             DateTime.now().millisecondsSinceEpoch + (expiresIn - 60) * 1000,
         grantedScope: grantedScope,
         accountName: user.displayName,
         accountEmail: user.email,
         deviceId: current.deviceId.isEmpty ? _uuid.v4() : current.deviceId,
-        uploadImages: enableDefaults ? true : current.uploadImages,
-        syncConfig: enableDefaults ? true : current.syncConfig,
-        syncStats: enableDefaults ? true : current.syncStats,
       );
       onAuthorized?.call(authorized);
       return await bindRootFolder(authorized);
@@ -360,10 +364,9 @@ class GoogleDriveService {
       accessToken,
       config.rootFolderId,
     );
-    final legacyChildren = (await _listChildFolders(
-      accessToken,
+    final legacyChildren = (await _listChildFolders(accessToken, [
       config.rootFolderId,
-    )).where((f) => _legacyAccountFolderPattern.hasMatch(f.name)).toList();
+    ])).where((f) => _legacyAccountFolderPattern.hasMatch(f.name)).toList();
 
     final legacyFiles = <({String id, String name})>[];
     for (final child in legacyChildren) {
@@ -411,11 +414,9 @@ class GoogleDriveService {
     );
   }
 
-  Future<String?> _downloadSyncPayload(
+  Future<Uint8List> _readSnapshotBytes(
     String accessToken, {
     required String fileId,
-    required int accumulatedBytes,
-    required void Function(int added) onBytes,
   }) async {
     final resp = await _client
         .get(
@@ -429,11 +430,24 @@ class GoogleDriveService {
         statusCode: resp.statusCode,
       );
     }
-    if (accumulatedBytes + resp.bodyBytes.length > 64 * 1024 * 1024) {
+    if (resp.bodyBytes.length > 24 * 1024 * 1024) {
+      throw const GoogleDriveException('Drive 快照超过 24 MiB');
+    }
+    return resp.bodyBytes;
+  }
+
+  Future<String?> _downloadSyncPayload(
+    String accessToken, {
+    required String fileId,
+    required int accumulatedBytes,
+    required void Function(int added) onBytes,
+  }) async {
+    final bytes = await _readSnapshotBytes(accessToken, fileId: fileId);
+    if (accumulatedBytes + bytes.length > 64 * 1024 * 1024) {
       throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
     }
-    onBytes(resp.bodyBytes.length);
-    final raw = utf8.decode(resp.bodyBytes);
+    onBytes(bytes.length);
+    final raw = utf8.decode(bytes);
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return null;
@@ -453,7 +467,24 @@ class GoogleDriveService {
     }
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
-    final uploadBytes = Uint8List.fromList(utf8.encode(localPayloadJson));
+    // A Drive update replaces the entire file. Read this device's own copy
+    // only for a partial sync, never as a peer in the conflict resolver.
+    var payload = localPayloadJson;
+    if (config.syncConfig != config.syncStats) {
+      final previous = fileId == null
+          ? null
+          : await _readSnapshotBytes(accessToken, fileId: fileId);
+      try {
+        payload = StorageService.buildPartialDriveSnapshot(
+          localPayloadJson: localPayloadJson,
+          previousPayloadJson: previous == null ? null : utf8.decode(previous),
+          syncConfig: config.syncConfig,
+        );
+      } on FormatException {
+        throw const GoogleDriveException('无法解析 Drive 快照，已停止写入以保留原有数据');
+      }
+    }
+    final uploadBytes = Uint8List.fromList(utf8.encode(payload));
     if (uploadBytes.length > 24 * 1024 * 1024) {
       throw const GoogleDriveException('Drive 快照超过 24 MiB');
     }
@@ -479,9 +510,10 @@ class GoogleDriveService {
     );
   }
 
-  /// Only walk this NovelAI account's directory, never neighboring accounts.
+  /// Walk the configured root in bounded batches. A caller-supplied [limit]
+  /// applies to the newest files across the whole tree, never to a single batch.
   Future<({List<DriveCloudImage> images, GoogleDriveConfig updatedConfig})>
-  listCloudImages({required GoogleDriveConfig config, int limit = 240}) async {
+  listCloudImages({required GoogleDriveConfig config, int limit = -1}) async {
     if (!config.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
@@ -490,88 +522,39 @@ class GoogleDriveService {
 
     // Capture a Changes API checkpoint before walking folders so concurrent
     // uploads/deletes during this scan are never missed on the next delta check.
+    String? checkpoint;
     try {
-      final tokenResp = await _client
-          .get(
-            Uri.https(
-              'www.googleapis.com',
-              '/drive/v3/changes/startPageToken',
-              {'spaces': 'drive'},
-            ),
-            headers: {'Authorization': 'Bearer $accessToken'},
-          )
-          .timeout(const Duration(seconds: 12));
-      if (tokenResp.statusCode >= 200 && tokenResp.statusCode < 300) {
-        final tokenData = jsonDecode(tokenResp.body) as Map<String, dynamic>;
-        final startToken = (tokenData['startPageToken'] ?? '')
-            .toString()
-            .trim();
-        if (startToken.isNotEmpty) {
-          _lastChangesStartPageToken = startToken;
-        }
-      }
+      checkpoint = (await fetchChangesStartPageToken(config: tok.updatedConfig))
+          .pageToken;
     } catch (_) {
       // Non-fatal: incremental check falls back to diff-merged full listing.
     }
 
     final root = config.rootFolderId;
     final folderPaths = <String, String>{root: ''};
-    final queue = <({String id, String path, int depth})>[
-      (id: root, path: '', depth: 0),
-    ];
-    final visited = <String>{root};
-    var scannedFolders = 0;
-    while (queue.isNotEmpty && scannedFolders < 140) {
-      final cur = queue.removeAt(0);
-      scannedFolders++;
-      if (cur.depth >= 4) continue;
-
-      final children = await _listChildFolders(accessToken, cur.id);
-      for (final ch in children) {
-        if (visited.contains(ch.id)) continue;
-        visited.add(ch.id);
-        final nextPath = cur.path.isEmpty ? ch.name : '${cur.path}/${ch.name}';
-        folderPaths[ch.id] = nextPath;
-        queue.add((id: ch.id, path: nextPath, depth: cur.depth + 1));
-      }
-    }
-
-    // Batch-query images whose parent is in our collected folder tree
-    final allFolderIds = visited.toList();
+    final queue = [root];
     final images = <DriveCloudImage>[];
     final seenFileIds = <String>{};
+    var offset = 0;
+    while (offset < queue.length) {
+      final end = min(offset + 15, queue.length);
+      final batch = queue.sublist(offset, end);
+      offset = end;
+      final children = await _listChildFolders(accessToken, batch);
+      for (final child in children) {
+        if (folderPaths.containsKey(child.id)) continue;
+        final parent = folderPaths[child.parentId]!;
+        folderPaths[child.id] = parent.isEmpty
+            ? child.name
+            : '$parent/${child.name}';
+        queue.add(child.id);
+      }
 
-    for (var offset = 0; offset < allFolderIds.length; offset += 15) {
-      if (images.length >= limit) break;
-      final batch = allFolderIds.skip(offset).take(15).toList();
-      final parentClauses = batch
-          .map((id) => "'${_escapeQuery(id)}' in parents")
-          .join(' or ');
-      final q =
-          '($parentClauses) and trashed = false '
-          "and (mimeType = 'image/png' or mimeType = 'image/webp' or mimeType = 'image/jpeg')";
-
-      String? pageToken;
-      for (var page = 0; page < 4 && images.length < limit; page++) {
-        final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
-          'q': q,
-          'spaces': 'drive',
-          'orderBy': 'modifiedTime desc',
-          'fields': 'nextPageToken,files(id,name,size,modifiedTime,parents,thumbnailLink,webViewLink)',
-          'pageSize': '100',
-          'pageToken': ?pageToken,
-        });
-        final resp = await _client
-            .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
-            .timeout(const Duration(seconds: 25));
-        if (resp.statusCode < 200 || resp.statusCode >= 300) {
-          throw GoogleDriveException(
-            '读取 Google Drive 云端图片失败 (${resp.statusCode})',
-            statusCode: resp.statusCode,
-          );
-        }
-        final data = jsonDecode(resp.body) as Map<String, dynamic>;
-        final rawFiles = (data['files'] as List<dynamic>?) ?? const [];
+      await for (final rawFiles in _listChildPages(
+        accessToken,
+        batch,
+        folders: false,
+      )) {
         for (final item in rawFiles.whereType<Map>()) {
           final id = (item['id'] ?? '').toString();
           if (id.isEmpty || seenFileIds.contains(id)) continue;
@@ -599,15 +582,14 @@ class GoogleDriveService {
             ),
           );
         }
-        pageToken = data['nextPageToken']?.toString();
-        if (pageToken == null || pageToken.isEmpty) break;
       }
     }
 
     images.sort((a, b) => b.modifiedAt.compareTo(a.modifiedAt));
     _lastFolderPathsById = Map<String, String>.unmodifiable(folderPaths);
+    _lastChangesStartPageToken = checkpoint;
     return (
-      images: images.take(limit).toList(),
+      images: limit < 0 ? images : images.take(limit).toList(),
       updatedConfig: tok.updatedConfig,
     );
   }
@@ -658,14 +640,9 @@ class GoogleDriveService {
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
     final changes = <DriveFileChange>[];
-    String? cursor = pageToken;
-    var newStart = pageToken;
-
-    for (
-      var page = 0;
-      page < 8 && cursor != null && cursor.isNotEmpty;
-      page++
-    ) {
+    final seenTokens = <String>{};
+    var cursor = pageToken;
+    while (seenTokens.add(cursor)) {
       final uri = Uri.https('www.googleapis.com', '/drive/v3/changes', {
         'pageToken': cursor,
         'includeRemoved': 'true',
@@ -682,7 +659,8 @@ class GoogleDriveService {
           statusCode: resp.statusCode,
         );
       }
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       final rawChanges = (data['changes'] as List<dynamic>?) ?? const [];
       for (final item in rawChanges.whereType<Map>()) {
         final fileId = (item['fileId'] ?? '').toString().trim();
@@ -710,19 +688,20 @@ class GoogleDriveService {
         );
       }
       final nextToken = data['nextPageToken']?.toString();
-      final nextStart = data['newStartPageToken']?.toString();
-      if (nextStart != null && nextStart.isNotEmpty) {
-        newStart = nextStart;
+      if (nextToken != null && nextToken.isNotEmpty) {
+        cursor = nextToken;
+        continue;
       }
-      if (nextToken == null || nextToken.isEmpty) break;
-      cursor = nextToken;
+      final nextStart = data['newStartPageToken']?.toString();
+      if (nextStart == null || nextStart.isEmpty) break;
+      return (
+        newStartPageToken: nextStart,
+        changes: changes,
+        updatedConfig: tok.updatedConfig,
+      );
     }
-
-    return (
-      newStartPageToken: newStart,
-      changes: changes,
-      updatedConfig: tok.updatedConfig,
-    );
+    // Do not apply a partial change set or repeatedly revisit the same pages.
+    throw const GoogleDriveException('Drive 变更分页不完整，需要重新扫描');
   }
 
   /// Fetches thumbnail bytes (`=s640`) for caching so unchanged Drive images
@@ -938,19 +917,36 @@ class GoogleDriveService {
 
   Future<bool> _folderHasAnyChild(String token, String folderId) async {
     final q = "'${_escapeQuery(folderId)}' in parents and trashed = false";
-    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
-      'q': q,
-      'spaces': 'drive',
-      'fields': 'files(id)',
-      'pageSize': '1',
-    });
-    final resp = await _client
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 20));
-    if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final files = (data['files'] as List<dynamic>?) ?? const [];
-    return files.isNotEmpty;
+    final seenTokens = <String>{};
+    String? cursor;
+    do {
+      final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+        'q': q,
+        'spaces': 'drive',
+        'fields': 'nextPageToken,incompleteSearch,files(id)',
+        'pageSize': '1',
+        'pageToken': ?cursor,
+      });
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) {
+        throw GoogleDriveException(
+          '无法确认 Drive 目录是否为空',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final files = data['files'];
+      cursor = data['nextPageToken'] as String?;
+      if (data['incompleteSearch'] == true ||
+          files is! List ||
+          (cursor != null && cursor.isNotEmpty && !seenTokens.add(cursor))) {
+        throw const GoogleDriveException('Drive 目录列表不完整，无法确认目录是否为空');
+      }
+      if (files.isNotEmpty) return true;
+    } while (cursor != null && cursor.isNotEmpty);
+    return false;
   }
 
   /// Resolves or creates the configured root folder (e.g. `NovelAI/`) directly
@@ -997,6 +993,7 @@ class GoogleDriveService {
       rootFolderId: id,
       owner: '',
       lastSyncAtMs: id == config.rootFolderId ? config.lastSyncAtMs : 0,
+      syncBaseline: id == config.rootFolderId ? config.syncBaseline : const {},
       resolvedConflictHash: id == config.rootFolderId
           ? config.resolvedConflictHash
           : '',
@@ -1015,7 +1012,7 @@ class GoogleDriveService {
     final found = <DriveLegacyFolder>[];
 
     // 1. Legacy 12-hex account subfolders directly inside `rootFolderId`.
-    final children = await _listChildFolders(token, config.rootFolderId);
+    final children = await _listChildFolders(token, [config.rootFolderId]);
     for (final child in children) {
       if (!_legacyAccountFolderPattern.hasMatch(child.name)) continue;
       final items = await _listDirectChildren(token, child.id);
@@ -1337,36 +1334,77 @@ class GoogleDriveService {
     }
   }
 
-  Future<List<({String id, String name})>> _listChildFolders(
+  Stream<List<dynamic>> _listChildPages(
     String token,
-    String parentId,
+    List<String> parentIds, {
+    required bool folders,
+  }) async* {
+    final parents = parentIds
+        .map((id) => "'${_escapeQuery(id)}' in parents")
+        .join(' or ');
+    final filter = folders
+        ? "mimeType = '$_folderMime'"
+        : "(mimeType = 'image/png' or mimeType = 'image/webp' or mimeType = 'image/jpeg')";
+    final fields = folders
+        ? 'id,name,parents'
+        : 'id,name,size,modifiedTime,parents,thumbnailLink,webViewLink';
+    final seenTokens = <String>{};
+    String? cursor;
+    do {
+      final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+        'q': '($parents) and trashed = false and $filter',
+        'spaces': 'drive',
+        'fields': 'nextPageToken,incompleteSearch,files($fields)',
+        'pageSize': '100',
+        'pageToken': ?cursor,
+      });
+      final resp = await _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '读取 Google Drive ${folders ? '子目录' : '云端图片'}失败 (${resp.statusCode})',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      cursor = data['nextPageToken'] as String?;
+      if (data['incompleteSearch'] == true ||
+          (cursor != null && cursor.isNotEmpty && !seenTokens.add(cursor))) {
+        throw const GoogleDriveException('Drive 文件列表不完整，请稍后重试');
+      }
+      yield (data['files'] as List<dynamic>?) ?? const [];
+    } while (cursor != null && cursor.isNotEmpty);
+  }
+
+  Future<List<({String id, String name, String parentId})>> _listChildFolders(
+    String token,
+    List<String> parentIds,
   ) async {
-    final q =
-        "'${_escapeQuery(parentId)}' in parents and trashed = false "
-        "and mimeType = '$_folderMime'";
-    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
-      'q': q,
-      'spaces': 'drive',
-      'fields': 'files(id,name)',
-      'pageSize': '100',
-    });
-    final resp = await _client
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 20));
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      return const [];
+    final result = <({String id, String name, String parentId})>[];
+    final seen = <String>{};
+    await for (final page in _listChildPages(token, parentIds, folders: true)) {
+      for (final folder in page.whereType<Map>()) {
+        final id = (folder['id'] ?? '').toString();
+        if (id.isEmpty || !seen.add(id)) continue;
+        final parentId = parentIds.length == 1
+            ? parentIds.single
+            : (folder['parents'] as List? ?? const [])
+                  .whereType<String>()
+                  .where(parentIds.contains)
+                  .firstOrNull;
+        if (parentId == null) {
+          throw const GoogleDriveException('Drive 子目录缺少父目录信息，请重新扫描');
+        }
+        result.add((
+          id: id,
+          name: (folder['name'] ?? '').toString(),
+          parentId: parentId,
+        ));
+      }
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    return ((data['files'] as List<dynamic>?) ?? const [])
-        .whereType<Map>()
-        .map(
-          (f) => (
-            id: (f['id'] ?? '').toString(),
-            name: (f['name'] ?? '').toString(),
-          ),
-        )
-        .where((f) => f.id.isNotEmpty)
-        .toList();
+    return result;
   }
 
   Future<String?> _findFile(

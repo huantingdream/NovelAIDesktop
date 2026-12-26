@@ -243,6 +243,138 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
     nameCtrl.dispose();
   }
 
+  Future<void> _showEmptyCategories(List<SnippetCategory> candidates) async {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final selected = <String>{};
+    final branchCounts = <String, int>{};
+    for (final branches in c.snippetTree.childrenByParent.values) {
+      for (final branch in branches) {
+        final name = branch.category.trim();
+        branchCounts[name] = (branchCounts[name] ?? 0) + 1;
+      }
+    }
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final all = selected.length == candidates.length;
+          return AlertDialog(
+            insetPadding: const EdgeInsets.all(16),
+            title: Text(zh ? '清理空分类' : 'Clean up empty categories'),
+            content: SizedBox(
+              width: 420,
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: candidates.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          zh
+                              ? '以下分类没有主词块。删除分类及其子分组后，分支只会解除分类关联，所有词块和分支链接都会保留。下次同步词库时，其他设备也会删除这些分类。'
+                              : 'These categories have no main snippets. Deleting categories and subgroups unassigns their branches. All snippets and branch links stay intact. The next library sync applies these deletions to other devices.',
+                          style: Theme.of(ctx).textTheme.bodySmall,
+                        ),
+                        Row(
+                          children: [
+                            TextButton(
+                              onPressed: () => update(() {
+                                if (all) {
+                                  selected.clear();
+                                } else {
+                                  selected.addAll(
+                                    candidates.map((e) => e.name.trim()),
+                                  );
+                                }
+                              }),
+                              child: Text(
+                                all
+                                    ? (zh ? '取消全选' : 'Clear all')
+                                    : (zh ? '全选' : 'Select all'),
+                              ),
+                            ),
+                            const Spacer(),
+                            Text('${selected.length} / ${candidates.length}'),
+                          ],
+                        ),
+                        const Divider(height: 1),
+                      ],
+                    );
+                  }
+                  final cat = candidates[index - 1];
+                  final groups = cat.subgroups.length;
+                  final branches = branchCounts[cat.name.trim()] ?? 0;
+                  final details = [
+                    if (groups > 0)
+                      zh
+                          ? '$groups 个子分组'
+                          : '$groups ${groups == 1 ? 'subgroup' : 'subgroups'}',
+                    if (branches > 0)
+                      zh
+                          ? '$branches 个分支引用'
+                          : '$branches ${branches == 1 ? 'branch' : 'branches'}',
+                  ];
+                  return CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(cat.name),
+                    subtitle: details.isEmpty
+                        ? null
+                        : Text(details.join(' · ')),
+                    value: selected.contains(cat.name.trim()),
+                    onChanged: (checked) => update(() {
+                      if (checked == true) {
+                        selected.add(cat.name.trim());
+                      } else {
+                        selected.remove(cat.name.trim());
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(zh ? '取消' : 'Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(ctx).colorScheme.error,
+                ),
+                onPressed: selected.isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                child: Text(zh ? '删除所选' : 'Delete selected'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final removed = c.deleteEmptyCategories(selected);
+    final remaining = c.categories.map((cat) => cat.name).toSet();
+    setState(() {
+      _expandedCats.retainAll(remaining);
+      if (!remaining.contains(_selectedCat)) {
+        _selectedCat = '';
+        _selectedSub = '';
+      }
+    });
+    showStudioFeedback(
+      context,
+      zh
+          ? '已删除 $removed 个空分类'
+          : 'Removed $removed empty ${removed == 1 ? 'category' : 'categories'}',
+    );
+  }
+
   Future<void> _showAddSubgroupDialog(String categoryName) async {
     final zh = widget.controller.strings.zh;
     final ctrl = TextEditingController();
@@ -409,8 +541,12 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
 
     final catCounts = <String, int>{};
     for (final r in tree.roots) {
-      catCounts[r.category] = (catCounts[r.category] ?? 0) + 1;
+      final name = r.category.trim();
+      catCounts[name] = (catCounts[name] ?? 0) + 1;
     }
+    final emptyCats = cats
+        .where((cat) => !catCounts.containsKey(cat.name.trim()))
+        .toList();
 
     final visibleRoots =
         tree.roots.where((root) {
@@ -675,7 +811,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                               children: [
                                 _TreeNavTile(
                                   label: cat.name,
-                                  count: catCounts[cat.name] ?? 0,
+                                  count: catCounts[cat.name.trim()] ?? 0,
                                   dotColor: meta.color,
                                   selected:
                                       _selectedCat == cat.name &&
@@ -837,6 +973,23 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                     ],
                   ),
           ),
+          if (emptyCats.isNotEmpty) ...[
+            Container(height: 1, color: palette.hairline),
+            Padding(
+              padding: const EdgeInsets.all(8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: StudioTopPill(
+                    icon: Icons.cleaning_services_outlined,
+                    label: zh ? '清理空分类' : 'Clean up empty categories',
+                    onTap: () => _showEmptyCategories(emptyCats),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

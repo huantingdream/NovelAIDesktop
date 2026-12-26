@@ -6,6 +6,7 @@ import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/account_models.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
+import 'package:novel_ai_desktop/core/services/drive_history.dart';
 import 'package:novel_ai_desktop/core/services/drive_sync.dart';
 import 'package:novel_ai_desktop/core/services/google_drive_service.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
@@ -81,6 +82,17 @@ class MemoryStorage extends StorageService {
   Future<void> save(AppPersistedState state) async {}
 }
 
+class _MemoryHistory extends DriveHistory {
+  _MemoryHistory(super.storage);
+
+  @override
+  Future<void> record(
+    GoogleDriveConfig drive,
+    String portableJson, {
+    required bool beforeSync,
+  }) async {}
+}
+
 class FakeDrive extends GoogleDriveService {
   String? written;
   bool fail = false;
@@ -112,7 +124,12 @@ class FakeDrive extends GoogleDriveService {
 }
 
 AppController controller(FakeDrive drive) {
-  final c = AppController(storage: MemoryStorage(), driveService: drive);
+  final storage = MemoryStorage();
+  final c = AppController(
+    storage: storage,
+    driveService: drive,
+    driveHistory: _MemoryHistory(storage),
+  );
   c.updateDriveConfig(config);
   c.upsertPreset(local.presets.first);
   addTearDown(c.dispose);

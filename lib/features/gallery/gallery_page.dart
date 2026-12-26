@@ -1295,10 +1295,10 @@ class _GalleryPageState extends State<GalleryPage> {
                                         context,
                                         n > 0
                                             ? (zh
-                                                  ? '已下载 $n 张云端历史图到本地画廊'
-                                                  : 'Downloaded $n cloud image(s) locally')
+                                                  ? '已下载 $n 张云端图片到本地画廊${n == 40 ? '，可再次点击下载下一批' : ''}'
+                                                  : 'Downloaded $n cloud image(s) locally${n == 40 ? '. Click again for the next batch.' : ''}')
                                             : (zh
-                                                  ? '近期云端图片均已同步到本地'
+                                                  ? '云端图片均已同步到本地'
                                                   : 'Cloud images are already synced locally'),
                                       );
                                     } catch (e) {

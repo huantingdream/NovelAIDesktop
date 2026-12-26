@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show ValueListenable, compute;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, compute, listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -18,6 +19,8 @@ import '../core/models/generation_models.dart';
 import '../core/models/prompt_models.dart';
 import '../core/models/story_models.dart';
 import '../core/services/ai_prompt_service.dart';
+import '../core/services/drive_history.dart';
+import '../core/services/drive_restore.dart';
 import '../core/services/drive_sync.dart';
 import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
@@ -56,6 +59,7 @@ class AppController extends ChangeNotifier {
     ImageArchiveService? archiveService,
     AiPromptService? aiService,
     GoogleDriveService? driveService,
+    DriveHistory? driveHistory,
     NovelAiAuthService? authService,
     NovelAiImageService? imageService,
     NovelAiTextService? textService,
@@ -65,7 +69,9 @@ class AppController extends ChangeNotifier {
        _driveService = driveService ?? GoogleDriveService(),
        _customAuthService = authService,
        _customImageService = imageService,
-       _customTextService = textService;
+       _customTextService = textService {
+    _driveHistory = driveHistory ?? DriveHistory(_storage);
+  }
 
   static const Uuid _uuid = Uuid();
 
@@ -73,10 +79,12 @@ class AppController extends ChangeNotifier {
   final ImageArchiveService _archiveService;
   final AiPromptService _aiService;
   final GoogleDriveService _driveService;
+  late final DriveHistory _driveHistory;
   final NovelAiAuthService? _customAuthService;
   final NovelAiImageService? _customImageService;
   final NovelAiTextService? _customTextService;
   Timer? _driveAutoSyncTimer;
+  bool _disposed = false;
 
   // Navigation & UI preferences
   AppDestination _destination = AppDestination.studio;
@@ -461,7 +469,8 @@ class AppController extends ChangeNotifier {
     _initialized = true;
     notifyListeners();
     if (startupCleaned > 0) {
-      unawaited(_persist());
+      await _persist();
+      if (_disposed) return;
     }
 
     if (effectiveSaveRootDir.isNotEmpty) {
@@ -483,6 +492,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _driveAutoSyncTimer?.cancel();
     for (final n in _cloudThumbNotifiers.values) {
       n.dispose();
@@ -511,7 +521,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist({bool reportFailure = false}) async {
     try {
       await _storage.save(
         AppPersistedState(
@@ -555,7 +565,11 @@ class AppController extends ChangeNotifier {
         ),
       );
     } catch (_) {
-      // Ignore persistence failures in headless tests without path_provider
+      if (reportFailure) {
+        throw GoogleDriveException(
+          strings.zh ? '无法保存本地数据，请检查磁盘空间和写入权限。' : 'Cannot save local changes. Check disk space and write permissions.',
+        );
+      }
     }
   }
 
@@ -954,10 +968,10 @@ class AppController extends ChangeNotifier {
     final idx = _stories.indexWhere((s) => s.id == id);
     if (idx < 0) return null;
     final removed = _stories[idx];
-    _deletedStoryIds[id] = DateTime.now().millisecondsSinceEpoch;
+    _deletedStoryIds[id] = _nextEdit(removed.updatedAtMs);
     _stories = _stories.where((s) => s.id != id).toList();
     if (_stories.isEmpty) {
-      _stories = StorageService.defaultStarterStories();
+      _stories = _fallbackStories();
     }
     if (_activeStoryId == id) {
       _activeStoryId = _stories.first.id;
@@ -2049,7 +2063,10 @@ class AppController extends ChangeNotifier {
   // ---- Snippets & Parent-Branch Management ----
 
   void upsertSnippet(Snippet snippet) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final idx = _snippets.indexWhere((s) => s.id == snippet.id);
+    final now = _nextEdit(
+      idx < 0 ? _deletedSnippetIds[snippet.id] : _snippets[idx].updatedAt,
+    );
     final clean = snippet.copyWith(
       id: snippet.id.isEmpty ? _uuid.v4() : snippet.id,
       name: snippet.name.trim(),
@@ -2061,10 +2078,13 @@ class AppController extends ChangeNotifier {
     if (clean.category.isNotEmpty) {
       _deletedCategoryNames.remove(clean.category);
       _deletedCategoryTimestamps.remove(clean.category);
-      _categoryUpdatedAt[clean.category] = now;
+      // Editing a snippet is not a category recreation. In particular an
+      // offline content edit must not supersede a rename from another device.
+      if (!_categories.any((c) => c.name == clean.category)) {
+        _categoryUpdatedAt[clean.category] = now;
+      }
     }
     _deletedSnippetIds.remove(clean.id);
-    final idx = _snippets.indexWhere((s) => s.id == clean.id);
     if (idx >= 0) {
       final next = List<Snippet>.from(_snippets);
       next[idx] = clean;
@@ -2131,7 +2151,11 @@ class AppController extends ChangeNotifier {
     _snippets = _snippets
         .map(
           (s) => s.id == id
-              ? s.copyWith(pinned: nextPinned, sortOrder: promotedOrder)
+              ? s.copyWith(
+                  pinned: nextPinned,
+                  sortOrder: promotedOrder,
+                  updatedAt: _nextEdit(s.updatedAt),
+                )
               : s,
         )
         .toList();
@@ -2194,7 +2218,10 @@ class AppController extends ChangeNotifier {
     final nextModes = Map<String, BranchMode>.from(parent.branchModes)
       ..[groupName] = nextMode;
     final nextSnippets = List<Snippet>.from(_snippets);
-    nextSnippets[idx] = parent.copyWith(branchModes: nextModes);
+    nextSnippets[idx] = parent.copyWith(
+      branchModes: nextModes,
+      updatedAt: _nextEdit(parent.updatedAt),
+    );
     _snippets = nextSnippets;
     notifyListeners();
     unawaited(_persist());
@@ -2241,7 +2268,7 @@ class AppController extends ChangeNotifier {
     if (idx < 0) return;
     final c = _categories[idx];
     if (c.subgroups.contains(sub)) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _nextEdit(_categoryUpdatedAt[catName]);
     final nextCats = List<SnippetCategory>.from(_categories);
     nextCats[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
     _categories = nextCats;
@@ -2250,26 +2277,47 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  static int _nextEdit(int? previous) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return previous != null && previous >= now ? previous + 1 : now;
+  }
+
   void deleteCategory(String categoryName) {
     final name = categoryName.trim();
     if (name.isEmpty || !categories.any((c) => c.name.trim() == name)) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    var tombstoneAt = now;
-    final prevCatTs = _categoryUpdatedAt[name] ?? 0;
-    if (prevCatTs >= tombstoneAt) tombstoneAt = prevCatTs + 1;
+    _deleteCategories({name});
+  }
+
+  /// Recheck after the selection dialog. A Drive refresh could have added
+  /// roots while it was open. Never clear those new assignments.
+  int deleteEmptyCategories(Set<String> names) {
+    final empty =
+        categories.map((c) => c.name.trim()).toSet().intersection(names)
+          ..removeAll(snippetTree.roots.map((s) => s.category.trim()));
+    if (empty.isNotEmpty) _deleteCategories(empty);
+    return empty.length;
+  }
+
+  void _deleteCategories(Set<String> names) {
+    final deleted = {
+      for (final name in names) name: _nextEdit(_categoryUpdatedAt[name]),
+    };
     for (final s in _snippets) {
-      if (s.category.trim() == name && (s.updatedAt ?? 0) >= tombstoneAt) {
-        tombstoneAt = s.updatedAt! + 1;
+      final name = s.category.trim();
+      final stamp = deleted[name];
+      if (stamp != null && (s.updatedAt ?? 0) >= stamp) {
+        deleted[name] = s.updatedAt! + 1;
       }
     }
-    _categories = _categories.where((c) => c.name.trim() != name).toList();
-    _deletedCategoryNames.add(name);
-    _deletedCategoryTimestamps[name] = tombstoneAt;
-    _categoryUpdatedAt.remove(name);
-    // allCategories also infers categories from branches and imported snippets.
-    // Leave the content and branch links intact and show them under All.
+    _categories = _categories
+        .where((c) => !names.contains(c.name.trim()))
+        .toList();
+    _deletedCategoryNames.addAll(names);
+    _deletedCategoryTimestamps.addAll(deleted);
+    _categoryUpdatedAt.removeWhere((name, _) => names.contains(name));
     _snippets = _snippets.map((s) {
-      if (s.category.trim() != name) return s;
+      final tombstoneAt = deleted[s.category.trim()];
+      if (tombstoneAt == null) return s;
       return s.copyWith(
         category: '',
         clearSubgroup: true,
@@ -2285,9 +2333,14 @@ class AppController extends ChangeNotifier {
     final clean = newName.trim();
     if (oldClean.isEmpty || clean.isEmpty || clean == oldClean) return;
     if (_categories.any((c) => c.name.trim() == clean)) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final prevDel = _deletedCategoryTimestamps[clean] ?? 0;
-    final stamp = now > prevDel ? now : prevDel + 1;
+    var stamp = _nextEdit(_deletedCategoryTimestamps[clean]);
+    final previous = _categoryUpdatedAt[oldClean] ?? 0;
+    if (previous >= stamp) stamp = previous + 1;
+    for (final s in _snippets) {
+      if (s.category.trim() == oldClean && (s.updatedAt ?? 0) >= stamp) {
+        stamp = s.updatedAt! + 1;
+      }
+    }
     _deletedCategoryNames.remove(clean);
     _deletedCategoryTimestamps.remove(clean);
     _deletedCategoryNames.add(oldClean);
@@ -2329,7 +2382,7 @@ class AppController extends ChangeNotifier {
     final catName = categoryName.trim();
     final sub = subgroupName.trim();
     if (catName.isEmpty || sub.isEmpty) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _nextEdit(_categoryUpdatedAt[catName]);
     _categories = _categories
         .map(
           (c) => c.name.trim() == catName
@@ -2365,17 +2418,19 @@ class AppController extends ChangeNotifier {
     if (ids.isEmpty || category.trim().isEmpty) return;
     final cleanCat = category.trim();
     final cleanSub = subgroup?.trim() ?? '';
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _nextEdit(_deletedCategoryTimestamps[cleanCat]);
     _deletedCategoryNames.remove(cleanCat);
     _deletedCategoryTimestamps.remove(cleanCat);
-    _categoryUpdatedAt[cleanCat] = now;
+    if (!_categories.any((c) => c.name == cleanCat)) {
+      _categoryUpdatedAt.putIfAbsent(cleanCat, () => now);
+    }
     _snippets = _snippets.map((s) {
       if (!ids.contains(s.id)) return s;
       return s.copyWith(
         category: cleanCat,
         subgroup: updateSubgroup ? (cleanSub.isEmpty ? null : cleanSub) : null,
         clearSubgroup: updateSubgroup && cleanSub.isEmpty,
-        updatedAt: now,
+        updatedAt: now > (s.updatedAt ?? 0) ? now : s.updatedAt! + 1,
       );
     }).toList();
     notifyListeners();
@@ -2578,7 +2633,10 @@ class AppController extends ChangeNotifier {
   // ---- Presets ----
 
   void upsertPreset(Preset preset) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final idx = _presets.indexWhere((p) => p.id == preset.id);
+    final now = _nextEdit(
+      idx < 0 ? _deletedPresetIds[preset.id] : _presets[idx].updatedAt,
+    );
     final clean = preset.copyWith(
       id: preset.id.isEmpty ? _uuid.v4() : preset.id,
       name: preset.name.trim().isEmpty ? '未命名预设' : preset.name.trim(),
@@ -2586,7 +2644,6 @@ class AppController extends ChangeNotifier {
       updatedAt: now,
     );
     _deletedPresetIds.remove(clean.id);
-    final idx = _presets.indexWhere((p) => p.id == clean.id);
     if (idx >= 0) {
       _presets[idx] = clean;
     } else {
@@ -2653,7 +2710,11 @@ class AppController extends ChangeNotifier {
 
   void togglePresetPin(String id) {
     _presets = _presets
-        .map((p) => p.id == id ? p.copyWith(pinned: !p.pinned) : p)
+        .map(
+          (p) => p.id == id
+              ? p.copyWith(pinned: !p.pinned, updatedAt: _nextEdit(p.updatedAt))
+              : p,
+        )
         .toList();
     notifyListeners();
     unawaited(_persist());
@@ -3020,6 +3081,13 @@ class AppController extends ChangeNotifier {
     if (!_drive.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
+    if (_isSyncingDrive) {
+      throw GoogleDriveException(
+        strings.zh
+            ? 'Drive 正在同步，请完成后再迁移目录'
+            : 'Wait for Drive sync to finish before migrating folders.',
+      );
+    }
     if (_isMigratingDrive) {
       throw const GoogleDriveException('正在执行云端目录迁移，请稍候');
     }
@@ -3054,7 +3122,17 @@ class AppController extends ChangeNotifier {
   }
 
   void updateDriveConfig(GoogleDriveConfig next) {
-    _drive = next;
+    final sameFolder =
+        _drive.rootFolderId == next.rootFolderId &&
+        _drive.accountEmail == next.accountEmail &&
+        _drive.deviceId == next.deviceId;
+    _drive = sameFolder
+        ? next
+        : next.copyWith(
+            syncBaseline: const {},
+            resolvedConflictHash: '',
+            lastSyncAtMs: 0,
+          );
     _restartDriveSyncTimer();
     notifyListeners();
     unawaited(_persist());
@@ -3078,9 +3156,10 @@ class AppController extends ChangeNotifier {
     _pendingDriveAuthUrl = null;
     _driveStatusMessage = null;
     notifyListeners();
+    final previous = _drive;
     try {
       final connected = await _driveService.connectInteractive(
-        _drive,
+        previous,
         onAuthUrl: (url, opened) {
           _pendingDriveAuthUrl = url;
           _driveStatusMessage = opened
@@ -3095,13 +3174,18 @@ class AppController extends ChangeNotifier {
         onAuthorized: (authorized) {
           // Persist the OAuth grant before binding the folder so transient
           // folder errors do not force the user through browser OAuth again.
+          if (previous.accountEmail != authorized.accountEmail) _clearDrive();
           _drive = authorized.copyWith(owner: '', rootFolderId: '');
+          _restartDriveSyncTimer();
           unawaited(_persist());
         },
       );
       _drive = connected;
-      _driveStatusMessage =
-          '已连接 Google Drive（${connected.accountName}），正在同步历史数据...';
+      _driveStatusMessage = connected.syncConfig || connected.syncStats
+          ? (strings.zh ? '已连接 Google Drive' : 'Google Drive connected')
+          : (strings.zh
+                ? '已连接 Google Drive。请确认账号后，按需开启配置同步、统计同步或原图直传。'
+                : 'Drive connected. Check the account before enabling sync or image uploads.');
       _restartDriveSyncTimer();
       await _persist();
       notifyListeners();
@@ -3410,26 +3494,44 @@ class AppController extends ChangeNotifier {
     return result;
   }
 
+  Future<CloudGalleryRefreshResult>? _cloudRefresh;
+
   Future<CloudGalleryRefreshResult> refreshCloudImages({
     bool silent = false,
   }) async {
-    if (!_drive.isConnected || _isLoadingCloudImages) {
+    if (_disposed || !_drive.isConnected) {
       return const CloudGalleryRefreshResult();
     }
+    // Startup, gallery navigation and a manual refresh can request the same
+    // scan. All callers wait for the listing and persistence to finish.
+    var pending = _cloudRefresh;
+    if (pending == null) {
+      final completer = Completer<CloudGalleryRefreshResult>();
+      _cloudRefresh = pending = completer.future;
+      completer.complete(_refreshCloudImages(silent: silent));
+    }
+    try {
+      return await pending;
+    } catch (_) {
+      if (!silent) rethrow;
+      return const CloudGalleryRefreshResult();
+    }
+  }
+
+  Future<CloudGalleryRefreshResult> _refreshCloudImages({
+    required bool silent,
+  }) async {
     final shouldShowSpinner = !silent || _cloudImages.isEmpty;
     _isLoadingCloudImages = true;
-    if (shouldShowSpinner) notifyListeners();
     var changedAnything = false;
     try {
+      if (shouldShowSpinner) notifyListeners();
       final res = await _driveService.listCloudImages(config: _drive);
-      if (!_acceptDriveToken(res.updatedConfig)) {
+      if (_disposed || !_acceptDriveToken(res.updatedConfig)) {
         return const CloudGalleryRefreshResult();
       }
       final diff = _mergeCloudImagesDiff(res.images);
-      final token = _driveService.lastChangesStartPageToken;
-      if (token != null && token.isNotEmpty) {
-        _cloudChangesPageToken = token;
-      }
+      _cloudChangesPageToken = _driveService.lastChangesStartPageToken;
       _lastCloudCheckAt = DateTime.now();
       final reconciled = _reconcileGalleryImageCollectionKeys();
       changedAnything = diff.hasChanges || reconciled;
@@ -3438,12 +3540,12 @@ class AppController extends ChangeNotifier {
       }
       return diff;
     } catch (e) {
-      _driveStatusMessage = e.toString();
-      if (!silent) rethrow;
-      return const CloudGalleryRefreshResult();
+      if (!_disposed) _driveStatusMessage = e.toString();
+      rethrow;
     } finally {
+      _cloudRefresh = null;
       _isLoadingCloudImages = false;
-      if (shouldShowSpinner || changedAnything) {
+      if (!_disposed && (shouldShowSpinner || changedAnything)) {
         notifyListeners();
       }
     }
@@ -3456,11 +3558,10 @@ class AppController extends ChangeNotifier {
     bool silent = true,
     bool force = false,
   }) async {
-    if (!_drive.isConnected ||
-        _isLoadingCloudImages ||
-        _isCheckingCloudUpdates) {
+    if (_disposed || !_drive.isConnected || _isCheckingCloudUpdates) {
       return const CloudGalleryRefreshResult();
     }
+    if (_isLoadingCloudImages) return refreshCloudImages(silent: silent);
     final now = DateTime.now();
     if (!force &&
         _lastCloudCheckAt != null &&
@@ -3480,13 +3581,12 @@ class AppController extends ChangeNotifier {
         config: _drive,
         pageToken: pageToken,
       );
-      if (!_acceptDriveToken(delta.updatedConfig)) {
+      if (_disposed || !_acceptDriveToken(delta.updatedConfig)) {
         return const CloudGalleryRefreshResult(usedIncremental: true);
       }
-      _cloudChangesPageToken = delta.newStartPageToken;
-      _lastCloudCheckAt = DateTime.now();
-
       if (delta.changes.isEmpty) {
+        _cloudChangesPageToken = delta.newStartPageToken;
+        _lastCloudCheckAt = DateTime.now();
         return const CloudGalleryRefreshResult(usedIncremental: true);
       }
 
@@ -3498,11 +3598,10 @@ class AppController extends ChangeNotifier {
       var removed = 0;
 
       for (final ch in delta.changes) {
-        if (ch.isFolder) {
+        // Deleted folders may be reported with just their ID.
+        if (ch.isFolder || folderPaths.containsKey(ch.fileId)) {
           // A folder inside our tree may have been created, renamed, or trashed.
-          if (ch.removed ||
-              ch.trashed ||
-              folderPaths.containsKey(ch.fileId) ||
+          if (folderPaths.containsKey(ch.fileId) ||
               ch.parents.any(folderPaths.containsKey)) {
             needsFullDiffScan = true;
             break;
@@ -3561,10 +3660,14 @@ class AppController extends ChangeNotifier {
       }
 
       if (needsFullDiffScan) {
+        // A failed scan must trigger another full scan, not skip these changes.
+        _cloudChangesPageToken = null;
         _isCheckingCloudUpdates = false;
         return await refreshCloudImages(silent: silent);
       }
 
+      _cloudChangesPageToken = delta.newStartPageToken;
+      _lastCloudCheckAt = DateTime.now();
       final result = CloudGalleryRefreshResult(
         added: added,
         updated: updated,
@@ -3577,7 +3680,7 @@ class AppController extends ChangeNotifier {
         _cloudImages = nextList;
         _reconcileGalleryImageCollectionKeys();
         await _persist();
-        notifyListeners();
+        if (!_disposed) notifyListeners();
       }
       return result;
     } catch (e) {
@@ -3587,7 +3690,7 @@ class AppController extends ChangeNotifier {
       return await refreshCloudImages(silent: silent);
     } finally {
       _isCheckingCloudUpdates = false;
-      if (!silent) notifyListeners();
+      if (!silent && !_disposed) notifyListeners();
     }
   }
 
@@ -3628,15 +3731,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<String> downloadCloudImageToLocal(DriveCloudImage img) async {
-    final root = effectiveSaveRootDir;
-    if (root.isEmpty) {
-      throw const GoogleDriveException('请先在设置中配置本地存图根目录');
-    }
-    final bytes = await loadCloudImageBytes(img);
-    if (bytes == null) {
-      throw const GoogleDriveException('下载云端图片失败');
-    }
+  File _cloudImageTarget(String root, DriveCloudImage img) {
     final cleanFolderSegments = img.folderPath
         .replaceAll(r'\', '/')
         .split('/')
@@ -3648,13 +3743,22 @@ class AppController extends ChangeNotifier {
       p.basenameWithoutExtension(img.name),
     );
     final ext = p.extension(img.name).isEmpty ? '.png' : p.extension(img.name);
-    final targetDir = Directory(
-      p.joinAll([root, 'Drive', ...cleanFolderSegments]),
+    return File(
+      p.joinAll([root, 'Drive', ...cleanFolderSegments, '$safeFile$ext']),
     );
-    if (!await targetDir.exists()) {
-      await targetDir.create(recursive: true);
+  }
+
+  Future<String> downloadCloudImageToLocal(DriveCloudImage img) async {
+    final root = effectiveSaveRootDir;
+    if (root.isEmpty) {
+      throw const GoogleDriveException('请先在设置中配置本地存图根目录');
     }
-    final targetFile = File(p.join(targetDir.path, '$safeFile$ext'));
+    final bytes = await loadCloudImageBytes(img);
+    if (bytes == null) {
+      throw const GoogleDriveException('下载云端图片失败');
+    }
+    final targetFile = _cloudImageTarget(root, img);
+    await targetFile.parent.create(recursive: true);
     await targetFile.writeAsBytes(bytes, flush: true);
     unawaited(refreshGallery());
     return targetFile.path;
@@ -3672,7 +3776,7 @@ class AppController extends ChangeNotifier {
       fileId: img.id,
       permanent: permanent,
     );
-    _acceptDriveToken(updated);
+    if (_disposed || !_acceptDriveToken(updated)) return;
     _cloudImages = _cloudImages.where((e) => e.id != img.id).toList();
     _evictThumbFor(img);
     _driveStatusMessage = permanent
@@ -3683,7 +3787,13 @@ class AppController extends ChangeNotifier {
   }
 
   Future<int> syncCloudImagesToLocal({int limit = 40}) async {
-    if (!_drive.isConnected || _isSyncingCloudImages) return 0;
+    if (_disposed ||
+        !_drive.isConnected ||
+        _isSyncingCloudImages ||
+        limit <= 0) {
+      return 0;
+    }
+    final start = _drive;
     final root = effectiveSaveRootDir;
     if (root.isEmpty) {
       throw const GoogleDriveException('请先在设置中配置本地存图根目录');
@@ -3692,47 +3802,48 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     var downloaded = 0;
     try {
-      if (_cloudImages.isEmpty) {
-        await refreshCloudImages(silent: true);
+      if (_cloudImages.isEmpty || _isLoadingCloudImages) {
+        await refreshCloudImages();
       }
-      for (final img in _cloudImages.take(limit)) {
-        final cleanFolderSegments = img.folderPath
-            .replaceAll(r'\', '/')
-            .split('/')
-            .map((s) => s.trim())
-            .where((s) => s.isNotEmpty && s != '根目录')
-            .map(ImageArchiveService.safeSegment)
-            .toList();
-        final safeFile = ImageArchiveService.safeSegment(
-          p.basenameWithoutExtension(img.name),
-        );
-        final ext = p.extension(img.name).isEmpty
-            ? '.png'
-            : p.extension(img.name);
-        final targetDir = Directory(
-          p.joinAll([root, 'Drive', ...cleanFolderSegments]),
-        );
-        final targetFile = File(p.join(targetDir.path, '$safeFile$ext'));
+      // Count new downloads, not positions in the listing. Later runs can
+      // continue past an already downloaded batch without touching its files.
+      for (final img in _cloudImages) {
+        if (downloaded >= limit || _disposed || !_acceptDriveToken(start)) {
+          break;
+        }
+        final targetFile = _cloudImageTarget(root, img);
         if (await targetFile.exists()) continue;
 
-        final bytes = await loadCloudImageBytes(img);
-        if (bytes == null) continue;
-        if (!await targetDir.exists()) {
-          await targetDir.create(recursive: true);
+        // Batch transfers do not need preview metadata or per-image rebuilds.
+        var bytes = _cloudImageCache[img.id];
+        if (bytes == null) {
+          if (_disposed || !_acceptDriveToken(start)) break;
+          final res = await _driveService.downloadFileBytes(
+            config: _drive,
+            fileId: img.id,
+          );
+          if (_disposed || !_acceptDriveToken(res.updatedConfig)) break;
+          bytes = res.bytes;
         }
+        await targetFile.parent.create(recursive: true);
+        if (await targetFile.exists()) continue;
         await targetFile.writeAsBytes(bytes, flush: true);
         downloaded++;
       }
-      if (downloaded > 0) {
-        await refreshGallery();
+      if (!_disposed && _acceptDriveToken(start)) {
+        _driveStatusMessage = downloaded > 0
+            ? (strings.zh
+                  ? '已从 Google Drive 下载 $downloaded 张图片到本地画廊'
+                  : 'Downloaded $downloaded images from Drive.')
+            : (strings.zh
+                  ? '云端图片均已保存在本地'
+                  : 'All Drive images are already saved locally.');
       }
-      _driveStatusMessage = downloaded > 0
-          ? '已从 Google Drive 同步下载 $downloaded 张历史图片到本地画廊'
-          : '云端近期图片已全部在本地存在，无需重复下载';
       return downloaded;
     } finally {
+      if (!_disposed && downloaded > 0) await refreshGallery();
       _isSyncingCloudImages = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -3827,9 +3938,148 @@ class AppController extends ChangeNotifier {
     storyEvents: _drive.syncStats ? List.of(_storyEvents) : const [],
   );
 
+  bool _sameSyncSession(GoogleDriveConfig start) =>
+      !_disposed &&
+      _drive.isConnected &&
+      start.rootFolderId == _drive.rootFolderId &&
+      start.deviceId == _drive.deviceId &&
+      start.accountEmail == _drive.accountEmail &&
+      start.clientId == _drive.clientId &&
+      start.syncConfig == _drive.syncConfig &&
+      start.syncStats == _drive.syncStats &&
+      start.conflictPolicy == _drive.conflictPolicy;
+
+  static String _syncContents(AppPersistedState state) => jsonEncode([
+    state.presets,
+    state.snippets,
+    state.categories,
+    state.deletedCategoryNames.toList()..sort(),
+    state.deletedCategoryTimestamps,
+    state.categoryUpdatedAt,
+    state.deletedSnippetIds,
+    state.deletedPresetIds,
+    state.deletedStoryIds,
+    state.deletedGalleryCollectionIds,
+    state.stories,
+    state.galleryCollections,
+    state.galleryImageCollections,
+    state.galleryImageCollectionsUpdatedAt,
+    state.usageEvents,
+    state.storyEvents,
+  ]);
+
+  void _applyDriveConfiguration(AppPersistedState next) {
+    _presets = List.of(next.presets);
+    _snippets = List.of(next.snippets);
+    _categories = List.of(next.categories);
+    _deletedCategoryNames
+      ..clear()
+      ..addAll(next.deletedCategoryNames);
+    _deletedCategoryTimestamps = Map.of(next.deletedCategoryTimestamps);
+    _categoryUpdatedAt = Map.of(next.categoryUpdatedAt);
+    _deletedSnippetIds = Map.of(next.deletedSnippetIds);
+    _deletedPresetIds = Map.of(next.deletedPresetIds);
+    _deletedStoryIds = Map.of(next.deletedStoryIds);
+    _deletedGalleryCollectionIds = Map.of(next.deletedGalleryCollectionIds);
+    final oldStory = _stories.where((s) => s.id == _activeStoryId).firstOrNull;
+    _stories = List.of(next.stories);
+    if (_stories.isEmpty) {
+      _stories = _fallbackStories();
+    }
+    if (!_stories.any((s) => s.id == _activeStoryId)) {
+      _activeStoryId = _stories.first.id;
+    }
+    if (oldStory?.id != _activeStoryId ||
+        oldStory?.content != activeStory.content) {
+      _clearStoryUndoHistory();
+      _storyContentVersion++;
+    }
+    _galleryCollections = List.of(next.galleryCollections);
+    _galleryImageCollections = {
+      for (final e in next.galleryImageCollections.entries)
+        e.key: List<String>.of(e.value),
+    };
+    _galleryImageCollectionsUpdatedAt = Map.of(
+      next.galleryImageCollectionsUpdatedAt,
+    );
+    _reconcileGalleryImageCollectionKeys();
+  }
+
+  List<StoryDocument> _fallbackStories() {
+    final defaults = StorageService.defaultStarterStories();
+    if (!_deletedStoryIds.containsKey(defaults.first.id)) return defaults;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [
+      StoryDocument(
+        id: _uuid.v4(),
+        title: strings.zh ? '新故事' : 'New story',
+        createdAtMs: now,
+        updatedAtMs: now,
+      ),
+    ];
+  }
+
+  Future<List<DriveHistoryEntry>> listDriveHistory() =>
+      _driveHistory.list(_drive);
+
+  Future<void> restoreDriveHistory(DriveHistoryEntry entry) async {
+    final start = _drive;
+    if (!_sameSyncSession(start) ||
+        !start.syncConfig ||
+        _isConnectingDrive ||
+        _isSyncingDrive ||
+        _isMigratingDrive ||
+        _isGeneratingStory) {
+      throw GoogleDriveException(
+        strings.zh ? '请开启配置同步，并在当前操作结束后重试。' : 'Enable configuration sync and wait for pending operations to finish.',
+      );
+    }
+    _isSyncingDrive = true;
+    notifyListeners();
+    try {
+      final local = _syncState();
+      final baseline = _syncContents(local);
+      final raw = await _driveHistory.read(start, entry);
+      final restored = restoreDriveConfiguration(local, raw, _storage);
+      await _driveHistory.record(
+        start,
+        _storage.buildPortableBackupJson(local),
+        beforeSync: true,
+      );
+      if (!_sameSyncSession(start) ||
+          _isGeneratingStory ||
+          _syncContents(_syncState()) != baseline) {
+        throw GoogleDriveException(
+          strings.zh
+              ? '本地数据或账号已变化，请重新选择版本。'
+              : 'The account or library changed. Select the version again.',
+        );
+      }
+      // Keep the published baseline. Restoring a version is a new local edit,
+      // never a silent rewind of the remote snapshot.
+      _drive = _drive.copyWith(
+        autoSync: false,
+        conflictPolicy: DriveConflictPolicy.ask,
+      );
+      _restartDriveSyncTimer();
+      _applyDriveConfiguration(restored);
+      await _persist(reportFailure: true);
+      _driveStatusMessage = strings.zh
+          ? '已恢复本机版本并暂停自动同步。检查后点击「立即同步 Drive」发布更改。'
+          : 'Restored locally. Auto-sync is paused. Review and use Sync Now to publish.';
+    } finally {
+      _isSyncingDrive = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   Future<DriveSyncResult> syncGoogleDriveNow({
     bool silent = false,
     Future<DriveConflictPolicy?> Function(int count)? resolveConflicts,
+    Future<Map<String, DriveConflictPolicy>?> Function(
+      List<DriveConflict> details,
+    )?
+    resolveDetails,
   }) async {
     const skipped = DriveSyncResult(
       pulledPresets: 0,
@@ -3841,7 +4091,10 @@ class AppController extends ChangeNotifier {
     if (!_drive.isConnected) {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
-    if (_isSyncingDrive || (!_drive.syncConfig && !_drive.syncStats)) {
+    if (_disposed ||
+        _isSyncingDrive ||
+        _isMigratingDrive ||
+        (!_drive.syncConfig && !_drive.syncStats)) {
       return skipped;
     }
     final start = _drive;
@@ -3849,17 +4102,9 @@ class AppController extends ChangeNotifier {
     if (!silent) _driveStatusMessage = null;
     notifyListeners();
 
-    bool sameSession() =>
-        _drive.isConnected &&
-        start.rootFolderId == _drive.rootFolderId &&
-        start.deviceId == _drive.deviceId &&
-        start.accountEmail == _drive.accountEmail &&
-        start.clientId == _drive.clientId &&
-        start.syncConfig == _drive.syncConfig &&
-        start.syncStats == _drive.syncStats &&
-        start.conflictPolicy == _drive.conflictPolicy;
+    bool sameSession() => _sameSyncSession(start);
     try {
-      final batch = await _driveService.readSyncSnapshots(config: start);
+      var batch = await _driveService.readSyncSnapshots(config: start);
       if (!sameSession() || !_acceptDriveToken(batch.updatedConfig)) {
         return skipped;
       }
@@ -3867,50 +4112,66 @@ class AppController extends ChangeNotifier {
         _reconcileGalleryImageCollectionKeys();
       }
       final local = _syncState();
-      final plan = DriveSyncPlan(_storage, batch.remotePayloads);
+      final plan = DriveSyncPlan(
+        _storage,
+        batch.remotePayloads,
+        baseline: start.syncBaseline,
+      );
       var policy = start.conflictPolicy;
       var result = plan.resolve(local, policy);
       if (policy == DriveConflictPolicy.ask && result.conflicts > 0) {
-        if (result.fingerprint == start.resolvedConflictHash) {
-          policy = DriveConflictPolicy.local;
-        } else {
-          final choice = silent
-              ? null
-              : await resolveConflicts?.call(result.conflicts);
-          if (!sameSession()) return skipped;
-          if (choice == null || choice == DriveConflictPolicy.ask) {
-            _driveStatusMessage = strings.zh
-                ? '同步已暂停，发现 ${result.conflicts} 项冲突。点击「立即同步 Drive」选择处理方式。'
-                : 'Sync paused for ${result.conflicts} conflicts. Choose Sync Now to resolve them.';
-            return skipped;
+        Map<String, DriveConflictPolicy>? choices;
+        if (!silent) {
+          if (resolveDetails != null) {
+            choices = await resolveDetails(result.details);
+          } else {
+            final choice = await resolveConflicts?.call(result.conflicts);
+            if (choice != null) {
+              choices = {for (final d in result.details) d.key: choice};
+            }
           }
-          policy = choice;
         }
-        result = plan.resolve(local, policy);
+        if (!sameSession()) return skipped;
+        final selections = choices ?? const <String, DriveConflictPolicy>{};
+        if (selections.isEmpty ||
+            result.details.any(
+              (d) =>
+                  selections[d.key] == null ||
+                  selections[d.key] == DriveConflictPolicy.ask,
+            )) {
+          _driveStatusMessage = strings.zh
+              ? '同步已暂停，发现 ${result.conflicts} 项冲突。点击「立即同步 Drive」选择处理方式。'
+              : 'Sync paused for ${result.conflicts} conflicts. Choose Sync Now to resolve them.';
+          return skipped;
+        }
+        final decisions = selections.values.toSet();
+        policy = decisions.length == 1
+            ? decisions.single
+            : DriveConflictPolicy.merge;
+        result = plan.resolve(
+          local,
+          policy,
+          conflictsOnly: true,
+          choices: selections,
+        );
+        // A review can stay open for minutes. Never apply a decision to a
+        // different revision that arrived while the user was reading it.
+        final latest = await _driveService.readSyncSnapshots(config: _drive);
+        if (!sameSession() || !_acceptDriveToken(latest.updatedConfig)) {
+          return skipped;
+        }
+        if (batch.fileId != latest.fileId ||
+            !listEquals(batch.remotePayloads, latest.remotePayloads)) {
+          _driveStatusMessage = strings.zh ? '核对期间云端数据发生了变化，尚未写入。请重新同步后再确认。' : 'Drive changed during review. Nothing was written. Sync again to review the new version.';
+          return skipped;
+        }
+        batch = latest;
       }
       // Do not overwrite edits made while the dialog or upload was in flight.
-      String contents(AppPersistedState state) => jsonEncode([
-        state.presets,
-        state.snippets,
-        state.categories,
-        state.deletedCategoryNames.toList()..sort(),
-        state.deletedCategoryTimestamps,
-        state.categoryUpdatedAt,
-        state.deletedSnippetIds,
-        state.deletedPresetIds,
-        state.deletedStoryIds,
-        state.deletedGalleryCollectionIds,
-        state.stories,
-        state.galleryCollections,
-        state.galleryImageCollections,
-        state.galleryImageCollectionsUpdatedAt,
-        state.usageEvents,
-        state.storyEvents,
-      ]);
-      final baseline = contents(local);
+      final baseline = _syncContents(local);
       bool unchanged() {
         if (!sameSession()) return false;
-        if (contents(_syncState()) == baseline) return true;
+        if (_syncContents(_syncState()) == baseline) return true;
         _driveStatusMessage = strings.zh
             ? '同步期间本地数据有变化，已保留本地修改，请重新同步。'
             : 'Local edits were preserved. Please sync again.';
@@ -3919,44 +4180,27 @@ class AppController extends ChangeNotifier {
 
       if (!unchanged()) return skipped;
       final next = result.state;
+      var historyAvailable = true;
+      if (start.syncConfig && _syncContents(next) != baseline) {
+        try {
+          await _driveHistory.record(
+            start,
+            _storage.buildPortableBackupJson(local),
+            beforeSync: true,
+          );
+        } catch (_) {
+          historyAvailable = false;
+        }
+        if (!unchanged()) return skipped;
+      }
+      final payload = _storage.buildPortableBackupJson(next);
       final saved = await _driveService.writeSyncSnapshot(
         config: batch.updatedConfig,
         fileId: batch.fileId,
-        localPayloadJson: _storage.buildPortableBackupJson(next),
+        localPayloadJson: payload,
       );
       if (!unchanged() || !_acceptDriveToken(saved)) return skipped;
-      if (start.syncConfig) {
-        _presets = next.presets;
-        _snippets = next.snippets;
-        _categories = next.categories;
-        _deletedCategoryNames.removeAll(_categories.map((c) => c.name));
-        _deletedCategoryTimestamps = Map<String, int>.from(
-          next.deletedCategoryTimestamps,
-        );
-        _categoryUpdatedAt = Map<String, int>.from(next.categoryUpdatedAt);
-        _deletedSnippetIds = Map<String, int>.from(next.deletedSnippetIds);
-        _deletedPresetIds = Map<String, int>.from(next.deletedPresetIds);
-        _deletedStoryIds = Map<String, int>.from(next.deletedStoryIds);
-        _deletedGalleryCollectionIds = Map<String, int>.from(
-          next.deletedGalleryCollectionIds,
-        );
-        if (next.stories.isNotEmpty) {
-          _stories = next.stories;
-          if (!_stories.any((s) => s.id == _activeStoryId)) {
-            _activeStoryId = _stories.first.id;
-          }
-          _storyContentVersion++;
-        }
-        _galleryCollections = next.galleryCollections;
-        _galleryImageCollections = {
-          for (final e in next.galleryImageCollections.entries)
-            e.key: List<String>.from(e.value),
-        };
-        _galleryImageCollectionsUpdatedAt = Map<String, int>.from(
-          next.galleryImageCollectionsUpdatedAt,
-        );
-        _reconcileGalleryImageCollectionKeys();
-      }
+      if (start.syncConfig) _applyDriveConfiguration(next);
       if (start.syncStats) {
         _usageEvents = next.usageEvents;
         _storyEvents = next.storyEvents;
@@ -3964,11 +4208,16 @@ class AppController extends ChangeNotifier {
       _drive = _drive.copyWith(
         deviceId: saved.deviceId,
         lastSyncAtMs: saved.lastSyncAtMs,
-        resolvedConflictHash:
-            start.conflictPolicy == DriveConflictPolicy.ask &&
-                result.conflicts > 0
-            ? plan.resolve(next, DriveConflictPolicy.ask).fingerprint
-            : '',
+        syncBaseline: {
+          if (!start.syncConfig || !start.syncStats)
+            for (final entry in start.syncBaseline.entries)
+              if (_isUsageRevision(entry.key)
+                  ? !start.syncStats
+                  : !start.syncConfig)
+                entry.key: entry.value,
+          ...plan.syncedRevisionDigests(next),
+        },
+        resolvedConflictHash: '',
       );
       final count = batch.remotePayloads.length;
       final dedupNote = result.deduplicatedCount > 0
@@ -3983,7 +4232,19 @@ class AppController extends ChangeNotifier {
           : (strings.zh
                 ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}$dedupNote）'
                 : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events$dedupNote)');
-      await _persist();
+      await _persist(reportFailure: true);
+      if (start.syncConfig) {
+        try {
+          await _driveHistory.record(start, payload, beforeSync: false);
+        } catch (_) {
+          historyAvailable = false;
+        }
+        if (!historyAvailable && sameSession()) {
+          _driveStatusMessage = strings.zh
+              ? 'Drive 同步成功，但未能完整保存本机同步历史。'
+              : 'Drive synced, but local history could not be fully saved.';
+        }
+      }
       return DriveSyncResult(
         pulledPresets: result.presets,
         pulledSnippets: result.snippets,
@@ -3999,7 +4260,7 @@ class AppController extends ChangeNotifier {
       return skipped;
     } finally {
       _isSyncingDrive = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -4051,6 +4312,11 @@ class AppController extends ChangeNotifier {
         .toList();
     notifyListeners();
     unawaited(_persist());
+  }
+
+  static bool _isUsageRevision(String key) {
+    final record = key.startsWith('peer/') ? key.substring(5) : key;
+    return record.startsWith('usage/') || record.startsWith('storyUsage/');
   }
 
   // ---- Gallery Collections & Unified Local/Drive Classification ----

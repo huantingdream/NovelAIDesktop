@@ -205,6 +205,14 @@ void main() {
       c.deleteGalleryCollection(album.id);
       expect(c.galleryCollections, isEmpty);
       expect(c.galleryItems.length, 3);
+      // Let the last swipe's asynchronous image reads close their handles.
+      await tester.pumpWidget(const SizedBox.shrink());
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
     },
     variant: const TargetPlatformVariant({TargetPlatform.android}),
   );
