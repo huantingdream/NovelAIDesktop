@@ -159,9 +159,18 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   @override
   void didUpdateWidget(covariant _InlineSnippetsView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_selectedCat.isNotEmpty &&
-        !widget.controller.categories.any((cat) => cat.name == _selectedCat)) {
+    if (_selectedCat.isEmpty) return;
+    final selected = widget.controller.categories
+        .where((cat) => cat.name == _selectedCat)
+        .firstOrNull;
+    if (selected == null) {
       _selectedCat = '';
+      _selectedSubgroup = '';
+    } else if (selected.subgroups.isEmpty ||
+        (_selectedSubgroup != _ungroupedSentinel &&
+            !selected.subgroups.any(
+              (sub) => sub.trim() == _selectedSubgroup,
+            ))) {
       _selectedSubgroup = '';
     }
   }
@@ -223,9 +232,11 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     String? presetBranchGroup,
     SnippetTarget? presetTarget,
   }) async {
-    final zh = widget.controller.strings.zh;
-    final cats = widget.controller.categories;
-    final tree = widget.controller.snippetTree;
+    // A resize can replace the library panel while its dialog remains open.
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final cats = c.categories;
+    final tree = c.snippetTree;
 
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final contentCtrl = TextEditingController(text: existing?.content ?? '');
@@ -256,7 +267,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     var branchDefault = existing?.branchDefault ?? false;
     final masters = tree.roots.where((r) => r.id != existing?.id).toList();
 
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
@@ -352,7 +363,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       final existingSubs =
                           SnippetTreeHelper.subgroupsForCategory(
                             category,
-                            widget.controller.snippets,
+                            c.snippets,
                             cats,
                           );
                       return Column(
@@ -470,12 +481,11 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
             if (existing != null)
               TextButton(
                 onPressed: () {
-                  final c = widget.controller;
                   final removed = c.deleteSnippet(existing.id);
                   Navigator.pop(ctx, false);
-                  if (removed != null && mounted) {
+                  if (removed != null && ctx.mounted) {
                     showDeleteUndo(
-                      context,
+                      ctx,
                       name: removed.name,
                       zh: zh,
                       onUndo: () => c.restoreSnippet(removed),
@@ -518,9 +528,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
           );
       final cleanSub = subgroupCtrl.text.trim();
       if (cleanSub.isNotEmpty) {
-        widget.controller.addSubgroupToCategory(category, cleanSub);
+        c.addSubgroupToCategory(category, cleanSub);
       }
-      widget.controller.upsertSnippet(
+      c.upsertSnippet(
         base.copyWith(
           name: nameCtrl.text.trim(),
           category: category,
@@ -552,7 +562,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     var newTarget = SnippetTarget.positive;
     var subParent = c.categories.isNotEmpty ? c.categories.first.name : '';
 
-    await showDialog<void>(
+    await showEditorDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) {
@@ -729,9 +739,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                                   .length,
                               zh: zh,
                             );
-                            if (!mounted || !ctx.mounted || !confirmed) return;
+                            if (!ctx.mounted || !confirmed) return;
                             c.deleteCategory(cat.name);
-                            if (_selectedCat == cat.name) {
+                            if (mounted && _selectedCat == cat.name) {
                               setState(() {
                                 _selectedCat = '';
                                 _selectedSubgroup = '';
@@ -1100,6 +1110,10 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     child: PopupMenuButton<String>(
                       tooltip: zh ? '按分类快速筛选' : 'Filter by category',
                       onSelected: (v) {
+                        if (v.isNotEmpty &&
+                            !c.categories.any((x) => x.name == v)) {
+                          return;
+                        }
                         setState(() {
                           _selectedCat = v;
                           _selectedSubgroup = '';
@@ -1466,6 +1480,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
               : ListView.separated(
                   padding: const EdgeInsets.all(9),
                   itemCount: visibleRoots.length,
+                  findItemIndexCallback: listIndexById(
+                    visibleRoots.map((root) => root.id),
+                  ),
                   separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (ctx, idx) {
                     final root = visibleRoots[idx];
@@ -1496,6 +1513,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         MediaQuery.sizeOf(context).width < 920;
 
                     return _CompactSnippetItem(
+                      key: ValueKey(root.id),
                       root: root,
                       childrenCount: children.length,
                       groups: groups,
@@ -1692,6 +1710,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
 
 class _CompactSnippetItem extends StatefulWidget {
   const _CompactSnippetItem({
+    super.key,
     required this.root,
     required this.childrenCount,
     required this.groups,
@@ -1747,18 +1766,27 @@ class _CompactSnippetItem extends StatefulWidget {
 class _CompactSnippetItemState extends State<_CompactSnippetItem> {
   bool _hovered = false;
 
-  void _openMobileActionsSheet(BuildContext context) {
+  void _onAction(String action) {
+    if (action == 'insert') widget.onApplyBundle();
+    if (action == 'pin') widget.onTogglePin();
+    if (action == 'edit') widget.onEdit();
+    if (action == 'branch') widget.onAddBranch();
+    if (action == 'dup') widget.onDuplicate();
+    if (action == 'delete') widget.onDelete();
+  }
+
+  Future<void> _openMobileActionsSheet(BuildContext context) async {
     final zh = widget.zh;
     final root = widget.root;
-    showModalBottomSheet<void>(
+    final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: StudioPalette.of(context).panelBg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(14)),
       ),
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+        child: ListView(
+          shrinkWrap: true,
           children: [
             ListTile(
               title: Text(
@@ -1778,10 +1806,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
             ListTile(
               leading: const Icon(Icons.add_circle_outline_rounded),
               title: Text(zh ? '插入到创作台' : 'Insert to Studio'),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onApplyBundle();
-              },
+              onTap: () => Navigator.pop(ctx, 'insert'),
             ),
             ListTile(
               leading: Icon(
@@ -1792,34 +1817,22 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                     ? (zh ? '取消星标置顶' : 'Unstar')
                     : (zh ? '星标置顶' : 'Star & Pin'),
               ),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onTogglePin();
-              },
+              onTap: () => Navigator.pop(ctx, 'pin'),
             ),
             ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: Text(zh ? '编辑词块' : 'Edit Snippet'),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onEdit();
-              },
+              onTap: () => Navigator.pop(ctx, 'edit'),
             ),
             ListTile(
               leading: const Icon(Icons.account_tree_outlined),
               title: Text(zh ? '添加换装 / 配饰分支' : 'Add Branch'),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onAddBranch();
-              },
+              onTap: () => Navigator.pop(ctx, 'branch'),
             ),
             ListTile(
               leading: const Icon(Icons.copy_rounded),
               title: Text(zh ? '复制一份词块' : 'Duplicate'),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onDuplicate();
-              },
+              onTap: () => Navigator.pop(ctx, 'dup'),
             ),
             ListTile(
               leading: Icon(
@@ -1830,15 +1843,13 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                 zh ? '删除词块' : 'Delete Snippet',
                 style: TextStyle(color: Theme.of(ctx).colorScheme.error),
               ),
-              onTap: () {
-                Navigator.pop(ctx);
-                widget.onDelete();
-              },
+              onTap: () => Navigator.pop(ctx, 'delete'),
             ),
           ],
         ),
       ),
     );
+    if (mounted && action != null) _onAction(action);
   }
 
   @override
@@ -1982,13 +1993,7 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                             size: 16,
                             color: palette.mutedText,
                           ),
-                          onSelected: (v) {
-                            if (v == 'pin') widget.onTogglePin();
-                            if (v == 'edit') widget.onEdit();
-                            if (v == 'branch') widget.onAddBranch();
-                            if (v == 'dup') widget.onDuplicate();
-                            if (v == 'delete') widget.onDelete();
-                          },
+                          onSelected: _onAction,
                           itemBuilder: (_) => [
                             PopupMenuItem(
                               value: 'edit',
@@ -2617,7 +2622,8 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
   }
 
   Future<void> _importPngPreset() async {
-    final zh = widget.controller.strings.zh;
+    final c = widget.controller;
+    final zh = c.strings.zh;
     try {
       final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
@@ -2629,7 +2635,7 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
         RegExp(r'\.png$', caseSensitive: false),
         '',
       );
-      widget.controller.upsertPreset(
+      c.upsertPreset(
         Preset(
           id: '',
           name: name.isEmpty ? (zh ? 'PNG 预设' : 'PNG Preset') : name,
@@ -2660,15 +2666,16 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
   }
 
   Future<void> _saveCurrentPreset() async {
-    final zh = widget.controller.strings.zh;
+    final c = widget.controller;
+    final zh = c.strings.zh;
     final nameCtrl = TextEditingController(
-      text: widget.controller.activePresetName.isNotEmpty
-          ? widget.controller.activePresetName
+      text: c.activePresetName.isNotEmpty
+          ? c.activePresetName
           : (zh
-                ? '预设 ${widget.controller.presets.length + 1}'
-                : 'Preset ${widget.controller.presets.length + 1}'),
+                ? '预设 ${c.presets.length + 1}'
+                : 'Preset ${c.presets.length + 1}'),
     );
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(zh ? '保存当前工坊为整套预设' : 'Save Current Studio as Preset'),
@@ -2693,9 +2700,7 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
       ),
     );
     if (ok == true) {
-      final created = widget.controller.createPresetFromStudio(
-        name: nameCtrl.text,
-      );
+      final created = c.createPresetFromStudio(name: nameCtrl.text);
       if (mounted) {
         showStudioFeedback(
           context,
@@ -2774,11 +2779,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
               : ListView.separated(
                   padding: const EdgeInsets.all(9),
                   itemCount: list.length,
+                  findItemIndexCallback: listIndexById(list.map((p) => p.id)),
                   separatorBuilder: (_, _) => const SizedBox(height: 6),
                   itemBuilder: (ctx, idx) {
                     final p = list[idx];
                     final isActive = c.activePresetName == p.name;
                     return _CompactPresetCard(
+                      key: ValueKey(p.id),
                       preset: p,
                       active: isActive,
                       zh: zh,
@@ -2854,6 +2861,7 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
 
 class _CompactPresetCard extends StatefulWidget {
   const _CompactPresetCard({
+    super.key,
     required this.preset,
     required this.active,
     required this.zh,

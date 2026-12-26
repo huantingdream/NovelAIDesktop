@@ -35,9 +35,20 @@ class DesktopShell extends StatefulWidget {
 
 class _DesktopShellState extends State<DesktopShell>
     with WidgetsBindingObserver {
+  bool? _macCloseToTray;
+
+  void _configureMacCloseButton() {
+    if (!DesktopPlatform.isMacOS) return;
+    final enabled = widget.controller.closeToTray;
+    if (enabled == _macCloseToTray) return;
+    _macCloseToTray = enabled;
+    unawaited(WindowChrome.setMacCloseToTray(enabled));
+  }
+
   @override
   void initState() {
     super.initState();
+    _configureMacCloseButton();
     WidgetsBinding.instance.addObserver(this);
     if (kReleaseMode) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -49,6 +60,12 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   @override
+  void didUpdateWidget(covariant DesktopShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _configureMacCloseButton();
+  }
+
+  @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -56,6 +73,9 @@ class _DesktopShellState extends State<DesktopShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden) {
+      widget.controller.flushPendingPersist();
+    }
     if (state == AppLifecycleState.resumed) {
       unawaited(widget.controller.refreshSystemProxy());
     }
@@ -90,6 +110,7 @@ class _DesktopShellState extends State<DesktopShell>
     try {
       final file = pngFiles.first;
       final bytes = await File(file.path).readAsBytes();
+      if (!mounted) return;
       final meta = PngMetadataParser.parse(bytes);
       widget.controller.importMetadataToStudio(meta);
       widget.controller.selectDestination(AppDestination.studio);
@@ -823,7 +844,7 @@ class _FramelessTopBar extends StatelessWidget {
             onTap: controller.toggleLanguage,
           ),
           const SizedBox(width: 8),
-          const WindowsCaptionControls(),
+          WindowsCaptionControls(closeToTray: controller.closeToTray, zh: zh),
         ],
       ),
     );

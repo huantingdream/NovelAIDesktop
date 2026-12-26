@@ -38,6 +38,25 @@ abstract final class WindowChrome {
     } catch (_) {}
   }
 
+  static Future<void> hideToTray({required bool zh}) async {
+    try {
+      await _channel.invokeMethod<void>('hideToTray', zh);
+    } on PlatformException {
+      await minimize();
+    } on MissingPluginException {
+      await minimize();
+    }
+  }
+
+  static Future<void> setMacCloseToTray(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>('setCloseToTray', enabled);
+    } on MissingPluginException {
+      // No native window in widget tests.
+    }
+  }
+
+  // Exit explicitly (including after launching the update installer).
   static Future<void> close() async {
     try {
       await _channel.invokeMethod<void>('close');

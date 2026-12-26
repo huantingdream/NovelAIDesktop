@@ -2,7 +2,16 @@ import CFNetwork
 import Cocoa
 import FlutterMacOS
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSWindowDelegate {
+  private var closeToTray = true
+
+  func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard closeToTray else { return true }
+    // Keep the Flutter view alive. Dock activation unhides the same window.
+    NSApp.hide(nil)
+    return false
+  }
+
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
     let defaultSize = NSSize(width: 1360, height: 840)
@@ -40,9 +49,12 @@ class MainFlutterWindow: NSWindow {
       case "minimize":
         self.miniaturize(nil)
         result(nil)
-      case "close":
-        self.close()
+      case "setCloseToTray":
+        self.closeToTray = call.arguments as? Bool ?? true
         result(nil)
+      case "close":
+        result(nil)
+        NSApp.terminate(nil)
       case "openUrl":
         if let raw = call.arguments as? String, let url = URL(string: raw) {
           result(NSWorkspace.shared.open(url))
@@ -72,6 +84,7 @@ class MainFlutterWindow: NSWindow {
     }
 
     super.awakeFromNib()
+    self.delegate = self
 
     DispatchQueue.main.async {
       NSApp.activate(ignoringOtherApps: true)

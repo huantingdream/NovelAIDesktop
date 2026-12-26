@@ -167,7 +167,7 @@ class _StudioPageState extends State<StudioPage> {
           : (zh ? '新预设' : 'New Preset'),
     );
     final groupCtrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(zh ? '保存当前配置为整套预设' : 'Save Current Studio as Preset'),
@@ -206,12 +206,11 @@ class _StudioPageState extends State<StudioPage> {
         ],
       ),
     );
-    if (confirmed == true) {
+    if (confirmed == true && mounted) {
       widget.controller.createPresetFromStudio(
         name: nameCtrl.text,
         group: groupCtrl.text,
       );
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

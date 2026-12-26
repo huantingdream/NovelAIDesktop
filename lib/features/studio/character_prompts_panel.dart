@@ -21,8 +21,9 @@ class CharacterPromptsPanel extends StatefulWidget {
 
 class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
   Future<void> _renameRole(int index, CharacterPrompt role, bool zh) async {
+    final controller = widget.controller;
     final ctrl = TextEditingController(text: role.name);
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -49,9 +50,10 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true &&
+        identical(controller.config.characters.elementAtOrNull(index), role)) {
       final clean = ctrl.text.trim();
-      widget.controller.updateCharacter(
+      controller.updateCharacter(
         index,
         role.copyWith(name: clean.isEmpty ? '角色 #${index + 1}' : clean),
       );

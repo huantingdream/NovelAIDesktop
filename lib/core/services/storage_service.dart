@@ -22,6 +22,7 @@ class AppPersistedState {
     this.themePreset = AppThemePreset.obsidian,
     this.language = AppLanguage.zh,
     this.sidebarExpanded = true,
+    this.closeToTray = true,
     this.novelAiToken = '',
     this.apiBaseUrl = 'https://image.novelai.net',
     this.imageBaseUrl = 'https://image.novelai.net',
@@ -57,6 +58,7 @@ class AppPersistedState {
   final AppThemePreset themePreset;
   final AppLanguage language;
   final bool sidebarExpanded;
+  final bool closeToTray;
   final String novelAiToken;
   final String apiBaseUrl;
   final String imageBaseUrl;
@@ -213,6 +215,7 @@ class StorageService {
         themePreset: AppThemePreset.fromString(json['themePreset']?.toString()),
         language: AppLanguage.fromString(json['language']?.toString()),
         sidebarExpanded: json['sidebarExpanded'] != false,
+        closeToTray: json['closeToTray'] != false,
         novelAiToken: (json['novelAiToken'] ?? '').toString(),
         apiBaseUrl: (() {
           final saved = (json['apiBaseUrl'] ?? '').toString().trim();
@@ -282,6 +285,7 @@ class StorageService {
       'themePreset': state.themePreset.name,
       'language': state.language.name,
       'sidebarExpanded': state.sidebarExpanded,
+      'closeToTray': state.closeToTray,
       'novelAiToken': state.novelAiToken,
       'apiBaseUrl': state.apiBaseUrl,
       'imageBaseUrl': state.imageBaseUrl,

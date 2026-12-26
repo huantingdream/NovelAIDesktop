@@ -8,6 +8,32 @@ import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 
+// Keep open menus attached to their original card when sync reorders a list.
+int? Function(Key) listIndexById(Iterable<String> ids) {
+  final indices = <Key, int>{
+    for (final (index, id) in ids.indexed) ValueKey(id): index,
+  };
+  return (key) => indices[key];
+}
+
+/// An editor may still be rebuilding its text fields during the exit animation.
+/// Wait for the route to unmount before the caller disposes its controllers.
+Future<T?> showEditorDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) async {
+  ModalRoute<dynamic>? route;
+  final result = await showDialog<T>(
+    context: context,
+    builder: (ctx) {
+      route = ModalRoute.of(ctx);
+      return builder(ctx);
+    },
+  );
+  await route?.completed;
+  return result;
+}
+
 Future<bool> confirmCategoryRemoval(
   BuildContext context, {
   required String name,
@@ -635,7 +661,14 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
 /// Custom minimalist window caption controls rendered on Windows only
 /// (macOS uses native traffic lights embedded seamlessly in our sidebar).
 class WindowsCaptionControls extends StatefulWidget {
-  const WindowsCaptionControls({super.key});
+  const WindowsCaptionControls({
+    super.key,
+    required this.closeToTray,
+    required this.zh,
+  });
+
+  final bool closeToTray;
+  final bool zh;
 
   @override
   State<WindowsCaptionControls> createState() => _WindowsCaptionControlsState();
@@ -678,7 +711,11 @@ class _WindowsCaptionControlsState extends State<WindowsCaptionControls>
     if (mounted) setState(() => _isMaximized = next);
   }
 
-  void _close() => unawaited(WindowChrome.close());
+  void _close() => unawaited(
+    widget.closeToTray
+        ? WindowChrome.hideToTray(zh: widget.zh)
+        : WindowChrome.close(),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -694,7 +731,16 @@ class _WindowsCaptionControlsState extends State<WindowsCaptionControls>
           size: 13,
           onTap: _toggleMaximize,
         ),
-        _WinBtn(icon: Icons.close_rounded, isClose: true, onTap: _close),
+        Tooltip(
+          message: widget.closeToTray
+              ? (widget.zh ? '隐藏到系统托盘' : 'Hide in system tray')
+              : (widget.zh ? '退出' : 'Quit'),
+          child: _WinBtn(
+            icon: Icons.close_rounded,
+            isClose: true,
+            onTap: _close,
+          ),
+        ),
       ],
     );
   }

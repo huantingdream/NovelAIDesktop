@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -83,6 +85,19 @@ Future<void> _tap(WidgetTester tester, String text) async {
 Finder _inDialog(String text) =>
     find.descendant(of: find.byType(AlertDialog), matching: find.text(text));
 
+Future<void> _clickWithMouse(
+  WidgetTester tester,
+  TestGesture mouse,
+  Finder target,
+) async {
+  final position = tester.getCenter(target);
+  await mouse.moveTo(position);
+  await tester.pumpAndSettle();
+  await mouse.down(position);
+  await mouse.up();
+  await tester.pumpAndSettle();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -92,6 +107,112 @@ void main() {
       )..addFont(rootBundle.load('assets/fonts/$font-Regular.ttf'))).load();
     }
   });
+
+  testWidgets(
+    'desktop mouse can delete unselected categories via the hover menu',
+    (tester) async {
+      final storage = _Storage();
+      final c = await _showLibrary(tester, storage);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      addTearDown(mouse.removePointer);
+      Future<void> chooseDelete(String name) async {
+        await mouse.moveTo(tester.getCenter(find.text(name).first));
+        await tester.pumpAndSettle();
+        await _clickWithMouse(
+          tester,
+          mouse,
+          find.byIcon(Icons.more_horiz_rounded).hitTestable(),
+        );
+        await _clickWithMouse(tester, mouse, find.text('删除分类'));
+      }
+
+      await chooseDelete('Unused');
+      expect(find.text('Unused'), findsNothing);
+      expect(storage.last!.deletedCategoryTimestamps, contains('Unused'));
+
+      await chooseDelete('Legacy');
+      expect(_inDialog('删除分类「Legacy」？'), findsOneWidget);
+      await _clickWithMouse(tester, mouse, _inDialog('取消'));
+      expect(find.text('Legacy'), findsOneWidget);
+      await chooseDelete('Legacy');
+      await _clickWithMouse(tester, mouse, _inDialog('删除分类'));
+      expect(c.categories.single.name, 'Used');
+      expect(c.snippets, hasLength(2));
+      final branch = c.snippetTree.childrenByParent['main']!.single;
+      expect(branch.category, isEmpty);
+      expect(branch.subgroup, isNull);
+      expect(storage.last!.deletedCategoryTimestamps, contains('Legacy'));
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+    }),
+  );
+
+  test('a category inferred from a snippet can be edited and stays deleted after undo', () {
+    final c = AppController(storage: _Storage());
+    addTearDown(c.dispose);
+    c.upsertSnippet(_main.copyWith(subgroup: 'Original'));
+    c.addSubgroupToCategory('Used', 'New');
+    expect(
+      c.categories.singleWhere((cat) => cat.name == 'Used').subgroups,
+      containsAll(['Original', 'New']),
+    );
+    final snippet = c.deleteSnippet('main')!;
+    c.deleteCategory('Used');
+    c.restoreSnippet(snippet);
+    expect(c.categories.map((cat) => cat.name), isNot(contains('Used')));
+    expect(c.snippets.single.category, isEmpty);
+    expect(c.snippets.single.subgroup, isNull);
+  });
+
+  for (final presets in [false, true]) {
+    testWidgets(
+      'library ${presets ? 'preset' : 'snippet'} menu keeps its target when the list reorders',
+      (tester) async {
+        final c = await _showLibrary(tester, _Storage());
+        if (presets) {
+          c.upsertPreset(const Preset(id: 'main', name: 'First', prompt: 'a'));
+          c.setManagerTabIndex(1);
+          await tester.pumpAndSettle();
+        } else {
+          await _tap(tester, '自定义排序');
+        }
+        await tester.tap(find.byTooltip(presets ? '预设操作' : '词块操作').first);
+        await tester.pumpAndSettle();
+        if (presets) {
+          c.upsertPreset(
+            const Preset(
+              id: 'second',
+              name: 'Second',
+              prompt: 'b',
+              pinned: true,
+            ),
+          );
+        } else {
+          c.upsertSnippet(
+            _main.copyWith(id: 'second', name: 'Second', pinned: true),
+          );
+        }
+        await tester.pumpAndSettle();
+        final label = presets ? '删除预设' : '删除词块';
+        await tester.tap(find.widgetWithText(PopupMenuItem<String>, label));
+        await tester.pumpAndSettle();
+        final ids = presets
+            ? c.presets.map((p) => p.id)
+            : c.snippets.map((s) => s.id);
+        expect(ids, contains('second'));
+        expect(ids, isNot(contains('main')));
+        expect(tester.takeException(), isNull);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+      }),
+    );
+  }
 
   testWidgets(
     'cleanup is opt-in and preserves snippets and branch links',

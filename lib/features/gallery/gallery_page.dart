@@ -152,17 +152,10 @@ class _GalleryPageState extends State<GalleryPage> {
     });
   }
 
-  void _exitBatchMode() {
-    setState(() {
-      _batchMode = false;
-      _batchSelectedIds.clear();
-    });
-  }
-
   Future<void> _openCollectionEditor({GalleryCollection? existing}) async {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final nameCtrl = TextEditingController(text: existing?.name ?? '');
+    var name = existing?.name ?? '';
     var colorIndex =
         existing?.colorIndex ??
         (c.galleryCollections.length % _kCollectionColors.length);
@@ -186,8 +179,9 @@ class _GalleryPageState extends State<GalleryPage> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    TextField(
-                      controller: nameCtrl,
+                    TextFormField(
+                      initialValue: existing?.name ?? '',
+                      onChanged: (value) => setS(() => name = value),
                       autofocus: true,
                       decoration: InputDecoration(
                         labelText: zh ? '分类名称' : 'Album Name',
@@ -195,8 +189,8 @@ class _GalleryPageState extends State<GalleryPage> {
                             ? '例如：精选角色 / 赛博场景 / 故事插图 / 待修图'
                             : 'e.g. Portraits / Wallpapers / Story Art',
                       ),
-                      onSubmitted: (_) {
-                        if (nameCtrl.text.trim().isNotEmpty) {
+                      onFieldSubmitted: (_) {
+                        if (name.trim().isNotEmpty) {
                           Navigator.pop(ctx, true);
                         }
                       },
@@ -287,10 +281,9 @@ class _GalleryPageState extends State<GalleryPage> {
                 child: Text(zh ? '取消' : 'Cancel'),
               ),
               FilledButton(
-                onPressed: () {
-                  if (nameCtrl.text.trim().isEmpty) return;
-                  Navigator.pop(ctx, true);
-                },
+                onPressed: name.trim().isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
                 child: Text(zh ? '保存' : 'Save'),
               ),
             ],
@@ -299,10 +292,20 @@ class _GalleryPageState extends State<GalleryPage> {
       ),
     );
 
-    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+    if (ok == true && mounted && name.trim().isNotEmpty) {
+      if (existing != null &&
+          !c.galleryCollections.any((col) => col.id == existing.id)) {
+        showStudioFeedback(
+          context,
+          zh
+              ? '该分类已删除，未保存修改'
+              : 'This album was deleted. Changes were not saved.',
+        );
+        return;
+      }
       final saved = c.upsertGalleryCollection(
         (existing ?? const GalleryCollection(id: '', name: '')).copyWith(
-          name: nameCtrl.text.trim(),
+          name: name.trim(),
           colorIndex: colorIndex,
           iconKey: iconKey,
         ),
@@ -319,7 +322,6 @@ class _GalleryPageState extends State<GalleryPage> {
         );
       }
     }
-    nameCtrl.dispose();
   }
 
   Future<void> _confirmDeleteCollection(GalleryCollection col) async {
@@ -349,7 +351,7 @@ class _GalleryPageState extends State<GalleryPage> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok == true && mounted) {
       c.deleteGalleryCollection(col.id);
       if (_selectedCollectionId == col.id && mounted) {
         setState(() => _selectedCollectionId = '');
@@ -554,7 +556,8 @@ class _GalleryPageState extends State<GalleryPage> {
   }) async {
     final c = widget.controller;
     final zh = c.strings.zh;
-    if (c.stories.isEmpty) return;
+    final stories = c.stories;
+    if (stories.isEmpty) return;
     var selectedStoryId = c.activeStory.id;
     var setAsCover = false;
 
@@ -575,7 +578,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   decoration: InputDecoration(
                     labelText: zh ? '选择目标故事' : 'Target Story',
                   ),
-                  items: c.stories
+                  items: stories
                       .map(
                         (s) => DropdownMenuItem(
                           value: s.id,
@@ -612,8 +615,8 @@ class _GalleryPageState extends State<GalleryPage> {
       ),
     );
 
-    if (ok == true) {
-      c.attachImageToStory(
+    if (ok == true && mounted) {
+      final attached = c.attachImageToStory(
         storyId: selectedStoryId,
         imagePath: imagePath,
         cloudFileId: cloudFileId,
@@ -621,6 +624,13 @@ class _GalleryPageState extends State<GalleryPage> {
         setAsCover: setAsCover,
       );
       if (mounted) {
+        if (attached == null) {
+          showStudioFeedback(
+            context,
+            zh ? '目标故事已删除，未关联图片' : 'The story was deleted. Image not attached.',
+          );
+          return;
+        }
         final target = c.stories
             .where((s) => s.id == selectedStoryId)
             .firstOrNull;
@@ -659,7 +669,7 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
-  Future<void> _confirmDelete(GalleryItem item) async {
+  Future<bool> _confirmDelete(GalleryItem item) async {
     final zh = widget.controller.strings.zh;
     final ok = await showDialog<bool>(
       context: context,
@@ -685,17 +695,21 @@ class _GalleryPageState extends State<GalleryPage> {
         ],
       ),
     );
-    if (ok == true) {
+    if (ok != true || !mounted) return false;
+    try {
       await widget.controller.deleteGalleryImage(item.path);
-      if (_selectedPath == item.path && mounted) {
+      if (!mounted) return true;
+      if (_selectedPath == item.path) {
         setState(() => _selectedPath = null);
       }
-      if (mounted) {
-        showStudioFeedback(
-          context,
-          zh ? '已删除本地图片：${item.fileName}' : 'Deleted ${item.fileName}',
-        );
-      }
+      showStudioFeedback(
+        context,
+        zh ? '已删除本地图片：${item.fileName}' : 'Deleted ${item.fileName}',
+      );
+      return true;
+    } catch (e) {
+      if (mounted) showStudioFeedback(context, e.toString());
+      return false;
     }
   }
 
@@ -703,7 +717,8 @@ class _GalleryPageState extends State<GalleryPage> {
     if (_batchSelectedIds.isEmpty) return;
     final c = widget.controller;
     final zh = c.strings.zh;
-    final count = _batchSelectedIds.length;
+    final targets = _batchSelectedIds.toSet();
+    final count = targets.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -728,15 +743,22 @@ class _GalleryPageState extends State<GalleryPage> {
         ],
       ),
     );
-    if (ok == true) {
-      final n = await c.deleteGalleryImagesBatch(_batchSelectedIds);
-      _exitBatchMode();
-      if (mounted) {
-        showStudioFeedback(
-          context,
-          zh ? '已批量删除 $n 张本地图片' : 'Deleted $n local images',
-        );
+    if (ok != true || !mounted) return;
+    try {
+      final n = await c.deleteGalleryImagesBatch(targets);
+      if (!mounted) return;
+      if (_sourceTab == 0 && _batchMode) {
+        setState(() {
+          _batchSelectedIds.removeAll(targets);
+          if (_batchSelectedIds.isEmpty) _batchMode = false;
+        });
       }
+      showStudioFeedback(
+        context,
+        zh ? '已批量删除 $n 张本地图片' : 'Deleted $n local images',
+      );
+    } catch (e) {
+      if (mounted) showStudioFeedback(context, e.toString());
     }
   }
 
@@ -791,7 +813,7 @@ class _GalleryPageState extends State<GalleryPage> {
         ),
       ),
     );
-    if (ok != true) return false;
+    if (ok != true || !mounted) return false;
     try {
       await widget.controller.deleteCloudImage(item, permanent: permanent);
       if (_selectedCloudId == item.id && mounted) {
@@ -833,12 +855,7 @@ class _GalleryPageState extends State<GalleryPage> {
           imagePath: item.path,
           caption: item.fileName,
         ),
-        onDelete: (item) async {
-          await _confirmDelete(item);
-          return !widget.controller.galleryItems.any(
-            (e) => e.path == item.path,
-          );
-        },
+        onDelete: _confirmDelete,
       ),
     );
   }
@@ -1697,6 +1714,7 @@ class _GalleryPageState extends State<GalleryPage> {
                 else
                   for (final col in cols)
                     _SidebarNavRow(
+                      key: ValueKey(col.id),
                       icon: _collectionIcon(col.iconKey),
                       iconColor: _collectionColor(col.colorIndex),
                       label: col.name,
@@ -3057,6 +3075,7 @@ class _GalleryMetadataSection extends StatelessWidget {
 
 class _SidebarNavRow extends StatefulWidget {
   const _SidebarNavRow({
+    super.key,
     required this.icon,
     this.iconColor,
     required this.label,
@@ -3137,12 +3156,17 @@ class _SidebarNavRowState extends State<_SidebarNavRow> {
                   color: widget.selected ? primary : palette.mutedText,
                 ),
               ),
-              if (widget.trailing != null &&
-                  (_hovered ||
-                      widget.selected ||
-                      DesktopPlatform.isMobile)) ...[
+              if (widget.trailing != null) ...[
                 const SizedBox(width: 2),
-                widget.trailing!,
+                // PopupMenuButton must stay mounted when the pointer enters its menu.
+                Visibility(
+                  visible:
+                      _hovered || widget.selected || DesktopPlatform.isMobile,
+                  maintainState: true,
+                  maintainAnimation: true,
+                  maintainSize: true,
+                  child: widget.trailing!,
+                ),
               ],
             ],
           ),
@@ -3865,10 +3889,12 @@ class _SwipeableLightboxShellState extends State<_SwipeableLightboxShell> {
   @override
   void didUpdateWidget(covariant _SwipeableLightboxShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_index >= widget.itemCount && widget.itemCount > 0) {
-      _index = widget.itemCount - 1;
+    if (widget.itemCount < oldWidget.itemCount) {
+      _slideKeys.clear();
+      _currentScale = 1.0;
+      _index = widget.initialIndex.clamp(0, widget.itemCount - 1);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_pageCtrl.hasClients) {
+        if (mounted && _pageCtrl.hasClients) {
           _pageCtrl.jumpToPage(_index);
         }
       });
@@ -4225,6 +4251,36 @@ class _LightboxNavArrow extends StatelessWidget {
   }
 }
 
+abstract class _ImageLightboxState<W extends StatefulWidget, T>
+    extends State<W> {
+  late List<T> _items;
+  late int _index;
+
+  bool _removeDeleted(T item) {
+    if (!mounted) return false;
+    // Other deletions and page changes can finish while this request is pending.
+    final removed = _items.indexOf(item);
+    if (removed < 0) return false;
+    if (_items.length == 1) {
+      // Keep the last slide valid during dismissal and leave any newer dialog open.
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive) {
+        if (route.isCurrent) {
+          Navigator.of(context).pop();
+        } else {
+          Navigator.of(context).removeRoute(route);
+        }
+      }
+      return false;
+    }
+    setState(() {
+      _items.removeAt(removed);
+      if (removed < _index || _index >= _items.length) _index--;
+    });
+    return true;
+  }
+}
+
 class _LocalImageLightbox extends StatefulWidget {
   const _LocalImageLightbox({
     required this.controller,
@@ -4246,10 +4302,8 @@ class _LocalImageLightbox extends StatefulWidget {
   State<_LocalImageLightbox> createState() => _LocalImageLightboxState();
 }
 
-class _LocalImageLightboxState extends State<_LocalImageLightbox> {
-  late List<GalleryItem> _items;
-  late int _index;
-
+class _LocalImageLightboxState
+    extends _ImageLightboxState<_LocalImageLightbox, GalleryItem> {
   @override
   void initState() {
     super.initState();
@@ -4410,15 +4464,7 @@ class _LocalImageLightboxState extends State<_LocalImageLightbox> {
               label: zh ? '删除' : 'Delete',
               onTap: () async {
                 final deleted = await widget.onDelete(item);
-                if (!deleted || !mounted) return;
-                setState(() {
-                  _items.removeAt(i);
-                  if (_items.isEmpty) {
-                    Navigator.of(context).pop();
-                  } else if (_index >= _items.length) {
-                    _index = _items.length - 1;
-                  }
-                });
+                if (deleted && _removeDeleted(item)) _prefetchMeta(_index);
               },
             ),
           ];
@@ -4449,10 +4495,8 @@ class _CloudImageLightbox extends StatefulWidget {
   State<_CloudImageLightbox> createState() => _CloudImageLightboxState();
 }
 
-class _CloudImageLightboxState extends State<_CloudImageLightbox> {
-  late List<DriveCloudImage> _items;
-  late int _index;
-
+class _CloudImageLightboxState
+    extends _ImageLightboxState<_CloudImageLightbox, DriveCloudImage> {
   @override
   void initState() {
     super.initState();
@@ -4703,18 +4747,7 @@ class _CloudImageLightboxState extends State<_CloudImageLightbox> {
               label: zh ? '删除' : 'Delete',
               onTap: () async {
                 final deleted = await widget.onDelete(item);
-                if (!deleted || !mounted) return;
-                setState(() {
-                  _items.removeAt(i);
-                  if (_items.isEmpty) {
-                    Navigator.of(context).pop();
-                  } else if (_index >= _items.length) {
-                    _index = _items.length - 1;
-                    _ensureLoaded(_index);
-                  } else {
-                    _ensureLoaded(_index);
-                  }
-                });
+                if (deleted && _removeDeleted(item)) _ensureLoaded(_index);
               },
             ),
           ];

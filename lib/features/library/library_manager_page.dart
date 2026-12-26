@@ -160,9 +160,17 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   @override
   void didUpdateWidget(covariant _SnippetsManagerWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final cats = widget.controller.categories;
     if (_selectedCat.isNotEmpty &&
-        !widget.controller.categories.any((cat) => cat.name == _selectedCat)) {
+        !cats.any((cat) => cat.name == _selectedCat)) {
       _selectedCat = '';
+      _selectedSub = '';
+    } else if (_selectedSub.isNotEmpty &&
+        _selectedSub != '__ungrouped__' &&
+        !cats.any(
+          (cat) =>
+              cat.name == _selectedCat && cat.subgroups.contains(_selectedSub),
+        )) {
       _selectedSub = '';
     }
   }
@@ -178,7 +186,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
     final zh = c.strings.zh;
     final nameCtrl = TextEditingController();
     var target = SnippetTarget.positive;
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
@@ -232,7 +240,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         ),
       ),
     );
-    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+    if (mounted && ok == true && nameCtrl.text.trim().isNotEmpty) {
       final name = nameCtrl.text.trim();
       c.addCategory(SnippetCategory(name: name, target: target));
       setState(() {
@@ -378,7 +386,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   Future<void> _showAddSubgroupDialog(String categoryName) async {
     final zh = widget.controller.strings.zh;
     final ctrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -406,7 +414,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         ],
       ),
     );
-    if (ok == true && ctrl.text.trim().isNotEmpty) {
+    if (mounted && ok == true && ctrl.text.trim().isNotEmpty) {
       widget.controller.addSubgroupToCategory(categoryName, ctrl.text.trim());
       setState(() => _expandedCats.add(categoryName));
     }
@@ -416,7 +424,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   Future<void> _showRenameCategoryDialog(String oldName) async {
     final zh = widget.controller.strings.zh;
     final ctrl = TextEditingController(text: oldName);
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(zh ? '重命名分类' : 'Rename Category'),
@@ -440,11 +448,17 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         ],
       ),
     );
-    if (ok == true && ctrl.text.trim().isNotEmpty) {
+    if (mounted && ok == true && ctrl.text.trim().isNotEmpty) {
       final next = ctrl.text.trim();
-      widget.controller.renameCategory(oldName, next);
-      if (_selectedCat == oldName) {
-        setState(() => _selectedCat = next);
+      final c = widget.controller;
+      if (next != oldName &&
+          c.categories.any((cat) => cat.name.trim() == next)) {
+        showStudioFeedback(context, zh ? '分类名称已存在' : 'Category already exists');
+      } else if (c.categories.any((cat) => cat.name == oldName)) {
+        c.renameCategory(oldName, next);
+        if (_selectedCat == oldName) {
+          setState(() => _selectedCat = next);
+        }
       }
     }
     ctrl.dispose();
@@ -457,7 +471,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
     if (cats.isEmpty || _batchSelectedIds.isEmpty) return;
     var destCat = cats.first.name;
     final subCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
@@ -511,7 +525,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         ),
       ),
     );
-    if (ok == true) {
+    if (mounted && ok == true) {
       if (subCtrl.text.trim().isNotEmpty) {
         c.addSubgroupToCategory(destCat, subCtrl.text.trim());
       }
@@ -796,6 +810,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                     children: [
                       for (final cat in cats) ...[
                         Builder(
+                          key: ValueKey(cat.name),
                           builder: (_) {
                             final subs = SnippetTreeHelper.subgroupsForCategory(
                               cat.name,
@@ -1478,6 +1493,9 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                 : ListView.separated(
                     padding: const EdgeInsets.all(12),
                     itemCount: visibleRoots.length,
+                    findItemIndexCallback: listIndexById(
+                      visibleRoots.map((root) => root.id),
+                    ),
                     separatorBuilder: (_, _) => const SizedBox(height: 7),
                     itemBuilder: (ctx, idx) {
                       final root = visibleRoots[idx];
@@ -1491,6 +1509,7 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                       final checked = _batchSelectedIds.contains(root.id);
 
                       return GestureDetector(
+                        key: ValueKey(root.id),
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
                           if (_batchMode) {
@@ -2493,6 +2512,17 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   int _mobilePane = 0; // 0: List, 1: Editor
 
   @override
+  void didUpdateWidget(covariant _PresetsManagerWorkspace oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_selectedGroup.isNotEmpty &&
+        !widget.controller.presets.any(
+          (p) => p.group?.trim() == _selectedGroup,
+        )) {
+      _selectedGroup = '';
+    }
+  }
+
+  @override
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
@@ -2504,7 +2534,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
       final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
       );
-      if (file == null) return;
+      if (!mounted || file == null) return;
       final meta = PngMetadataParser.parse(file.bytes);
       final parts = PromptTools.splitPromptParts(meta.prompt);
       final name = file.name.replaceAll(
@@ -2692,11 +2722,15 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                 : ListView.separated(
                     padding: const EdgeInsets.all(14),
                     itemCount: visible.length,
+                    findItemIndexCallback: listIndexById(
+                      visible.map((p) => p.id),
+                    ),
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (ctx, idx) {
                       final p = visible[idx];
                       final active = !_creatingDraft && selected?.id == p.id;
                       return GestureDetector(
+                        key: ValueKey(p.id),
                         behavior: HitTestBehavior.opaque,
                         onTap: () => setState(() {
                           _creatingDraft = false;
@@ -3557,13 +3591,21 @@ class _TreeNavTileState extends State<_TreeNavTile> {
                   color: widget.selected ? primary : palette.mutedText,
                 ),
               ),
-              if (widget.trailing != null &&
-                  (_hovered ||
+              if (widget.trailing != null) ...[
+                const SizedBox(width: 2),
+                // PopupMenuButton delivers the selection only while mounted.
+                // Moving the pointer into its menu ends the row's hover.
+                Visibility(
+                  visible:
+                      _hovered ||
                       widget.selected ||
                       DesktopPlatform.isMobile ||
-                      MediaQuery.sizeOf(context).width < 920)) ...[
-                const SizedBox(width: 2),
-                widget.trailing!,
+                      MediaQuery.sizeOf(context).width < 920,
+                  maintainState: true,
+                  maintainAnimation: true,
+                  maintainSize: true,
+                  child: widget.trailing!,
+                ),
               ],
             ],
           ),

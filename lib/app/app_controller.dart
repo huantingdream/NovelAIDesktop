@@ -91,6 +91,7 @@ class AppController extends ChangeNotifier {
   AppThemePreset _themePreset = AppThemePreset.obsidian;
   AppLanguage _language = AppLanguage.zh;
   bool _sidebarExpanded = true;
+  bool _closeToTray = true;
   bool _initialized = false;
 
   // Studio chrome layout toggles
@@ -111,6 +112,7 @@ class AppController extends ChangeNotifier {
   String _textBaseUrl = NovelAiTextService.defaultTextBaseUrl;
   AccountSubscription? _subscription;
   bool _isAuthenticating = false;
+  int _authRequest = 0;
   String? _authError;
 
   // Generation studio state
@@ -224,6 +226,7 @@ class AppController extends ChangeNotifier {
   AppLanguage get language => _language;
   S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
+  bool get closeToTray => _closeToTray;
   StudioWorkspaceMode get studioMode => _studioMode;
   bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
@@ -410,6 +413,7 @@ class AppController extends ChangeNotifier {
     _themePreset = state.themePreset;
     _language = state.language;
     _sidebarExpanded = state.sidebarExpanded;
+    _closeToTray = state.closeToTray;
     _novelAiToken = state.novelAiToken;
     _apiBaseUrl = state.apiBaseUrl;
     _imageBaseUrl = state.imageBaseUrl;
@@ -528,6 +532,7 @@ class AppController extends ChangeNotifier {
           themePreset: _themePreset,
           language: _language,
           sidebarExpanded: _sidebarExpanded,
+          closeToTray: _closeToTray,
           novelAiToken: _novelAiToken,
           apiBaseUrl: _apiBaseUrl,
           imageBaseUrl: _imageBaseUrl,
@@ -607,6 +612,13 @@ class AppController extends ChangeNotifier {
   void setLanguage(AppLanguage lang) {
     if (_language == lang) return;
     _language = lang;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setCloseToTray(bool enabled) {
+    if (_closeToTray == enabled) return;
+    _closeToTray = enabled;
     notifyListeners();
     unawaited(_persist());
   }
@@ -701,20 +713,25 @@ class AppController extends ChangeNotifier {
   // ---- Account & Authentication ----
 
   Future<void> loginWithToken(String token) async {
+    final request = ++_authRequest;
     _isAuthenticating = true;
     _authError = null;
     notifyListeners();
     try {
       final sub = await _authService.fetchSubscription(token.trim());
+      if (_disposed || request != _authRequest) return;
       _prepareLogin(token.trim());
       _subscription = sub;
       await _persist();
     } catch (e) {
+      if (_disposed || request != _authRequest) return;
       _authError = e.toString();
       rethrow;
     } finally {
-      _isAuthenticating = false;
-      notifyListeners();
+      if (!_disposed && request == _authRequest) {
+        _isAuthenticating = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -722,6 +739,7 @@ class AppController extends ChangeNotifier {
     required String email,
     required String password,
   }) async {
+    final request = ++_authRequest;
     _isAuthenticating = true;
     _authError = null;
     notifyListeners();
@@ -730,40 +748,52 @@ class AppController extends ChangeNotifier {
         email: email,
         password: password,
       );
+      if (_disposed || request != _authRequest) return;
       final sub = await _authService.fetchSubscription(
         accessToken,
         accountHint: email.trim(),
       );
+      if (_disposed || request != _authRequest) return;
       _prepareLogin(accessToken);
       _subscription = sub;
       await _persist();
     } catch (e) {
+      if (_disposed || request != _authRequest) return;
       _authError = e.toString();
       rethrow;
     } finally {
-      _isAuthenticating = false;
-      notifyListeners();
+      if (!_disposed && request == _authRequest) {
+        _isAuthenticating = false;
+        notifyListeners();
+      }
     }
   }
 
   Future<void> refreshSubscription({bool silent = false}) async {
-    if (!isLoggedIn) return;
+    if (_disposed || !isLoggedIn || _isAuthenticating) return;
+    final request = ++_authRequest;
     if (!silent) {
       _isAuthenticating = true;
       _authError = null;
       notifyListeners();
     }
     try {
-      _subscription = await _authService.fetchSubscription(
+      final subscription = await _authService.fetchSubscription(
         _novelAiToken,
         accountHint: _subscription?.accountHint,
       );
+      if (_disposed || request != _authRequest) return;
+      _subscription = subscription;
       await _persist();
     } catch (e) {
-      if (!silent) _authError = e.toString();
+      if (!_disposed && request == _authRequest && !silent) {
+        _authError = e.toString();
+      }
     } finally {
-      if (!silent) _isAuthenticating = false;
-      notifyListeners();
+      if (!_disposed && request == _authRequest) {
+        if (!silent) _isAuthenticating = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -772,6 +802,8 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    _authRequest++;
+    _isAuthenticating = false;
     _novelAiToken = '';
     _subscription = null;
     _authError = null;
@@ -1250,6 +1282,7 @@ class AppController extends ChangeNotifier {
       }
 
       var buffer = workingDoc.content;
+      var appliedContent = buffer;
       final baseLen = workingDoc.content.length;
       var receivedAny = false;
       var lastEmitMs = 0;
@@ -1265,7 +1298,14 @@ class AppController extends ChangeNotifier {
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         if (nowMs - lastEmitMs >= 45) {
           lastEmitMs = nowMs;
-          _applyStreamingStoryBuffer(workingDoc, buffer);
+          if (!_applyStreamingStoryBuffer(
+            workingDoc.id,
+            appliedContent,
+            buffer,
+          )) {
+            return;
+          }
+          appliedContent = buffer;
         }
       }
       if (!_cancelStoryRequested) {
@@ -1276,7 +1316,13 @@ class AppController extends ChangeNotifier {
         }
       }
       if (receivedAny) {
-        _applyStreamingStoryBuffer(workingDoc, buffer);
+        if (!_applyStreamingStoryBuffer(
+          workingDoc.id,
+          appliedContent,
+          buffer,
+        )) {
+          return;
+        }
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
           final modelLabel = _storyConfig.backend == StoryEngineBackend.customAi
@@ -1306,26 +1352,35 @@ class AppController extends ChangeNotifier {
     } finally {
       _isGeneratingStory = false;
       _cancelStoryRequested = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
       _persistDebounceTimer?.cancel();
       _persistDebounceTimer = null;
       unawaited(_persist());
     }
   }
 
-  void _applyStreamingStoryBuffer(StoryDocument baseDoc, String content) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final stamped = baseDoc.copyWith(content: content, updatedAtMs: now);
-    final idx = _stories.indexWhere((s) => s.id == stamped.id);
-    if (idx >= 0) {
-      final list = List<StoryDocument>.from(_stories);
-      list[idx] = stamped;
-      _stories = list;
-    } else {
-      _stories = [stamped, ..._stories];
+  bool _applyStreamingStoryBuffer(String id, String previous, String content) {
+    final idx = _stories.indexWhere((s) => s.id == id);
+    // A late chunk must not recreate a deleted story or overwrite a newer edit.
+    if (_disposed || idx < 0) return false;
+    final current = _stories[idx];
+    if (current.content != previous) {
+      if (activeStory.id == id) {
+        _storyError = strings.zh
+            ? '正文已修改，已停止本次续写。'
+            : 'The text changed. Generation stopped to preserve your edits.';
+      }
+      return false;
     }
-    _storyContentVersion++;
+    if (content == previous) return true;
+    _stories = List<StoryDocument>.of(_stories)
+      ..[idx] = current.copyWith(
+        content: content,
+        updatedAtMs: _nextEdit(current.updatedAtMs),
+      );
+    if (activeStory.id == id) _storyContentVersion++;
     notifyListeners();
+    return true;
   }
 
   static String _appendStoryChunk(String existing, String addition) {
@@ -2125,9 +2180,17 @@ class AppController extends ChangeNotifier {
 
   void restoreSnippet(Snippet snippet) {
     if (_snippets.any((s) => s.id == snippet.id)) return;
-    _deletedSnippetIds.remove(snippet.id);
+    final removedAt = _deletedSnippetIds.remove(snippet.id);
+    final name = snippet.category.trim();
+    final detached =
+        _deletedCategoryNames.contains(name) ||
+        _deletedCategoryTimestamps.containsKey(name);
     _snippets = [
-      snippet.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch),
+      snippet.copyWith(
+        category: detached ? '' : snippet.category,
+        clearSubgroup: detached,
+        updatedAt: _nextEdit(removedAt),
+      ),
       ..._snippets,
     ];
     notifyListeners();
@@ -2265,12 +2328,19 @@ class AppController extends ChangeNotifier {
     final sub = subgroupName.trim();
     if (catName.isEmpty || sub.isEmpty) return;
     final idx = _categories.indexWhere((c) => c.name.trim() == catName);
-    if (idx < 0) return;
-    final c = _categories[idx];
-    if (c.subgroups.contains(sub)) return;
+    // Imported snippets can expose a category before it has its own record.
+    final c = idx >= 0
+        ? _categories[idx]
+        : categories.where((c) => c.name.trim() == catName).firstOrNull;
+    if (c == null || c.subgroups.contains(sub)) return;
     final now = _nextEdit(_categoryUpdatedAt[catName]);
     final nextCats = List<SnippetCategory>.from(_categories);
-    nextCats[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
+    final updated = c.copyWith(subgroups: [...c.subgroups, sub]);
+    if (idx >= 0) {
+      nextCats[idx] = updated;
+    } else {
+      nextCats.add(updated);
+    }
     _categories = nextCats;
     _categoryUpdatedAt[catName] = now;
     notifyListeners();

@@ -63,19 +63,22 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
   }
 
   Future<void> _submitLogin() async {
-    final zh = widget.controller.strings.zh;
+    final controller = widget.controller;
+    // Keyboard submission can run even while the sign-in button is disabled.
+    if (controller.isAuthenticating) return;
+    final zh = controller.strings.zh;
+    final secret = _useEmailLogin ? _passwordCtrl : _tokenCtrl;
     try {
       if (_useEmailLogin) {
-        await widget.controller.loginWithEmailPassword(
+        await controller.loginWithEmailPassword(
           email: _emailCtrl.text,
-          password: _passwordCtrl.text,
+          password: secret.text,
         );
-        _passwordCtrl.clear();
       } else {
-        await widget.controller.loginWithToken(_tokenCtrl.text);
-        _tokenCtrl.clear();
+        await controller.loginWithToken(secret.text);
       }
-      if (!mounted) return;
+      if (!mounted || !identical(controller, widget.controller)) return;
+      secret.clear();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -84,7 +87,7 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
         ),
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !identical(controller, widget.controller)) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(e.toString())));
     }
@@ -291,7 +294,17 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                   OutlinedButton.icon(
                     onPressed: c.isAuthenticating
                         ? null
-                        : () => c.refreshSubscription(),
+                        : () async {
+                            await c.refreshSubscription();
+                            if (!context.mounted ||
+                                !identical(c, widget.controller)) {
+                              return;
+                            }
+                            final error = c.authError;
+                            if (error != null && c.isLoggedIn) {
+                              showStudioFeedback(context, error);
+                            }
+                          },
                     icon: const Icon(Icons.refresh_rounded, size: 15),
                     label: Text(zh ? '刷新余额' : 'Refresh'),
                   ),

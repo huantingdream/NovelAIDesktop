@@ -12,9 +12,15 @@
 #include <string>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 #include "utils.h"
 
 namespace {
+
+constexpr UINT kTrayCallback = WM_APP + 81;
+constexpr UINT kRestoreFromTray = WM_APP + 82;
+constexpr UINT kTrayIconId = 1;
+constexpr wchar_t kTrayProperty[] = L"NovelAIDesktop.InTray";
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
@@ -103,6 +109,79 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
+bool FlutterWindow::RestoreBackgroundWindow() {
+  HWND hwnd = ::FindWindowW(nullptr, L"NovelAI Desktop");
+  if (!hwnd || !::GetPropW(hwnd, kTrayProperty)) return false;
+  DWORD pid = 0;
+  ::GetWindowThreadProcessId(hwnd, &pid);
+  ::AllowSetForegroundWindow(pid);
+  return ::PostMessageW(hwnd, kRestoreFromTray, 0, 0) != FALSE;
+}
+
+bool FlutterWindow::AddTrayIcon(HWND hwnd) {
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = hwnd;
+  icon.uID = kTrayIconId;
+  icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+  icon.uCallbackMessage = kTrayCallback;
+  icon.hIcon = ::LoadIconW(::GetModuleHandleW(nullptr),
+                           MAKEINTRESOURCEW(IDI_APP_ICON));
+  wcscpy_s(icon.szTip, L"NovelAI Desktop");
+  if (!icon.hIcon || !::Shell_NotifyIconW(NIM_ADD, &icon)) return false;
+  icon.uVersion = NOTIFYICON_VERSION_4;
+  ::Shell_NotifyIconW(NIM_SETVERSION, &icon);
+  in_tray_ = true;
+  ::SetPropW(hwnd, kTrayProperty, hwnd);
+  return true;
+}
+
+void FlutterWindow::RemoveTrayIcon(HWND hwnd) {
+  if (!in_tray_) return;
+  in_tray_ = false;
+  ::RemovePropW(hwnd, kTrayProperty);
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = hwnd;
+  icon.uID = kTrayIconId;
+  ::Shell_NotifyIconW(NIM_DELETE, &icon);
+}
+
+void FlutterWindow::RestoreFromTray(HWND hwnd) {
+  RemoveTrayIcon(hwnd);
+  ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  ::SetForegroundWindow(hwnd);
+}
+
+void FlutterWindow::ShowTrayMenu(HWND hwnd) {
+  HMENU menu = ::CreatePopupMenu();
+  if (!menu) {
+    RestoreFromTray(hwnd);
+    return;
+  }
+  constexpr UINT kRestore = 1;
+  constexpr UINT kQuit = 2;
+  ::AppendMenuW(menu, MF_STRING, kRestore,
+                tray_zh_ ? L"\u663e\u793a\u4e3b\u7a97\u53e3" : L"Show window");
+  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  ::AppendMenuW(menu, MF_STRING, kQuit,
+                tray_zh_ ? L"\u9000\u51fa" : L"Quit");
+  ::SetMenuDefaultItem(menu, kRestore, FALSE);
+  POINT point{};
+  ::GetCursorPos(&point);
+  ::SetForegroundWindow(hwnd);
+  const int command = ::TrackPopupMenu(
+      menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, point.x, point.y,
+      0, hwnd, nullptr);
+  ::DestroyMenu(menu);
+  ::PostMessageW(hwnd, WM_NULL, 0, 0);
+  if (command == kRestore) {
+    RestoreFromTray(hwnd);
+  } else if (command == kQuit) {
+    ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  }
+}
+
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
@@ -162,6 +241,15 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(!maximized));
         } else if (method == "isMaximized") {
           result->Success(flutter::EncodableValue(::IsZoomed(hwnd_handle) != 0));
+        } else if (method == "hideToTray") {
+          const auto* zh = std::get_if<bool>(call.arguments());
+          tray_zh_ = zh == nullptr || *zh;
+          // Always leave an accessible window if Explorer rejects the icon.
+          if (!in_tray_) {
+            ::ShowWindow(hwnd_handle,
+                         AddTrayIcon(hwnd_handle) ? SW_HIDE : SW_MINIMIZE);
+          }
+          result->Success();
         } else if (method == "close") {
           ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
           result->Success();
@@ -209,6 +297,34 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_DESTROY) {
+    RemoveTrayIcon(hwnd);
+  } else if (in_tray_) {
+    if (message == kRestoreFromTray) {
+      RestoreFromTray(hwnd);
+      return 0;
+    }
+    if (taskbar_created_ != 0 && message == taskbar_created_) {
+      // Explorer restarted. Without a replacement icon the app would be lost.
+      if (!AddTrayIcon(hwnd)) RestoreFromTray(hwnd);
+      return 0;
+    }
+    if (message == kTrayCallback) {
+      switch (LOWORD(lparam)) {
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
+        case WM_LBUTTONUP:
+          RestoreFromTray(hwnd);
+          break;
+        case WM_CONTEXTMENU:
+        case WM_RBUTTONUP:
+          ShowTrayMenu(hwnd);
+          break;
+      }
+      return 0;
+    }
+  }
+
   if (message == WM_NCCALCSIZE && wparam == TRUE) {
     auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
     const UINT dpi = GetWindowDpiSafe(hwnd);

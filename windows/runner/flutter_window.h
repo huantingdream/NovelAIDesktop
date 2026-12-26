@@ -16,6 +16,7 @@ class FlutterWindow : public Win32Window {
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
+  static bool RestoreBackgroundWindow();
 
  protected:
   // Win32Window:
@@ -25,6 +26,15 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  bool AddTrayIcon(HWND hwnd);
+  void RemoveTrayIcon(HWND hwnd);
+  void RestoreFromTray(HWND hwnd);
+  void ShowTrayMenu(HWND hwnd);
+
+  bool in_tray_ = false;
+  bool tray_zh_ = true;
+  const UINT taskbar_created_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+
   // The project to run.
   flutter::DartProject project_;
 

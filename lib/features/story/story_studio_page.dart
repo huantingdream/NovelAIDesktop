@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -81,6 +82,31 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   void _onControllerChanged() {
     _syncFromController();
+    if (_shelfCategoryFilter.isNotEmpty &&
+        !widget.controller.stories.any(
+          (story) => _shelfCategoryFilter == '__pinned__'
+              ? story.pinned
+              : story.category.trim() == _shelfCategoryFilter,
+        )) {
+      _shelfCategoryFilter = '';
+    }
+  }
+
+  bool _isCurrentStory(AppController c, String id, {String? originalText}) {
+    if (!mounted || !identical(c, widget.controller)) return false;
+    if (c.activeStory.id == id &&
+        (originalText == null ||
+            (c.activeStory.content == originalText &&
+                _contentCtrl.text == originalText))) {
+      return true;
+    }
+    showStudioFeedback(
+      context,
+      c.strings.zh
+          ? '故事或正文已变更，未应用本次操作，请重新尝试。'
+          : 'The story or text changed. Nothing was applied. Please try again.',
+    );
+    return false;
   }
 
   void _syncFromController({bool forceAll = false}) {
@@ -303,7 +329,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
       final file = await FileTransferService.pickTextFile(
         acceptedTypeGroups: const [FileTransferService.storyTextTypeGroup],
       );
-      if (file == null) return;
+      if (file == null || !mounted) return;
       final baseName = p.basenameWithoutExtension(file.name);
       _importStoryRawText(file.content, fallbackTitle: baseName);
     } catch (e) {
@@ -441,6 +467,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   Future<void> _openRewriteDialog() async {
     _flushPendingEdits();
     final c = widget.controller;
+    final storyId = c.activeStory.id;
     final zh = c.strings.zh;
     final full = _contentCtrl.text;
     if (full.trim().isEmpty) {
@@ -474,27 +501,37 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     String? errorMsg;
     var loading = false;
 
-    final applied = await showDialog<bool>(
+    final applied = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) {
           final palette = StudioPalette.of(ctx);
           Future<void> runRewrite() async {
+            if (loading) return;
+            if (!_isCurrentStory(c, storyId, originalText: full)) {
+              Navigator.pop(ctx, false);
+              return;
+            }
             setS(() {
               loading = true;
               errorMsg = null;
             });
+            String? result;
+            String? error;
             try {
-              final res = await c.rewriteStoryExcerpt(
+              result = await c.rewriteStoryExcerpt(
                 excerpt: original,
                 instruction: instrCtrl.text,
               );
-              setS(() => rewritten = res);
             } catch (e) {
-              setS(() => errorMsg = e.toString());
-            } finally {
-              setS(() => loading = false);
+              error = e.toString();
             }
+            if (!ctx.mounted || ModalRoute.of(ctx)?.isActive != true) return;
+            setS(() {
+              rewritten = result;
+              errorMsg = error;
+              loading = false;
+            });
           }
 
           return AlertDialog(
@@ -539,14 +576,27 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         for (final preset in kStoryRewritePresets)
                           ActionChip(
                             label: Text(zh ? preset.zh : preset.en),
-                            onPressed: () =>
-                                setS(() => instrCtrl.text = preset.instruction),
+                            onPressed: loading
+                                ? null
+                                : () => setS(() {
+                                    instrCtrl.text = preset.instruction;
+                                    rewritten = null;
+                                    errorMsg = null;
+                                  }),
                           ),
                       ],
                     ),
                     const SizedBox(height: 8),
                     TextField(
                       controller: instrCtrl,
+                      readOnly: loading,
+                      onChanged: (_) {
+                        if (rewritten == null && errorMsg == null) return;
+                        setS(() {
+                          rewritten = null;
+                          errorMsg = null;
+                        });
+                      },
                       maxLines: 2,
                       decoration: InputDecoration(
                         labelText: zh ? '改写要求' : 'Rewrite Instruction',
@@ -615,9 +665,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                       : (zh ? '重新生成' : 'Regenerate'),
                 ),
               ),
-              if (rewritten != null && rewritten!.isNotEmpty)
+              if (rewritten?.trim().isNotEmpty == true)
                 FilledButton(
-                  onPressed: () => Navigator.pop(ctx, true),
+                  onPressed: loading ? null : () => Navigator.pop(ctx, true),
                   child: Text(zh ? '替换原文' : 'Apply'),
                 ),
             ],
@@ -626,7 +676,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
       ),
     );
 
-    if (applied == true && rewritten != null && rewritten!.isNotEmpty) {
+    if (applied == true &&
+        rewritten?.trim().isNotEmpty == true &&
+        _isCurrentStory(c, storyId, originalText: full)) {
       final nextContent =
           '${full.substring(0, start)}${rewritten!.trim()}${full.substring(end)}';
       c.applyRewrittenStoryContent(nextContent);
@@ -763,6 +815,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   Future<void> _openImportSnippetToLorebookDialog() async {
     final c = widget.controller;
+    final storyId = c.activeStory.id;
     final zh = c.strings.zh;
     final roots = c.snippetTree.roots;
     if (roots.isEmpty) {
@@ -836,6 +889,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           ),
                           trailing: FilledButton.tonal(
                             onPressed: () {
+                              if (!_isCurrentStory(c, storyId)) {
+                                Navigator.pop(ctx);
+                                return;
+                              }
                               final entry = c.importSnippetToStoryLorebook(s);
                               showStudioFeedback(
                                 context,
@@ -869,11 +926,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     if (_extractingLore) return;
     _flushPendingEdits();
     final c = widget.controller;
+    final storyId = c.activeStory.id;
     final zh = c.strings.zh;
     setState(() => _extractingLore = true);
     try {
       final proposed = await c.extractStoryLorebook();
-      if (!mounted) return;
+      if (!mounted || !_isCurrentStory(c, storyId)) return;
       if (proposed.isEmpty) {
         showStudioFeedback(
           context,
@@ -927,7 +985,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           ),
         ),
       );
-      if (ok == true) {
+      if (ok == true && _isCurrentStory(c, storyId)) {
         var added = 0;
         for (var i = 0; i < proposed.length; i++) {
           if (selected[i]) {
@@ -953,11 +1011,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   Future<void> _openAttachGalleryImageDialog() async {
     final c = widget.controller;
+    final storyId = c.activeStory.id;
     final zh = c.strings.zh;
     if (c.galleryItems.isEmpty) {
       await c.refreshGallery();
     }
-    if (!mounted) return;
+    if (!mounted || !_isCurrentStory(c, storyId)) return;
     final items = c.galleryItems;
     if (items.isEmpty) {
       showStudioFeedback(
@@ -985,8 +1044,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               final item = items[i];
               return GestureDetector(
                 onTap: () {
+                  if (!_isCurrentStory(c, storyId)) {
+                    Navigator.pop(ctx);
+                    return;
+                  }
                   c.attachImageToStory(
-                    storyId: c.activeStory.id,
+                    storyId: storyId,
                     imagePath: item.path,
                     caption: item.fileName,
                     setAsCover: c.activeStory.coverImagePath.isEmpty,
@@ -1217,7 +1280,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   Future<void> _openLorebookEditor({LorebookEntry? existing}) async {
     _flushPendingEdits();
-    final zh = widget.controller.strings.zh;
+    final c = widget.controller;
+    final storyId = c.activeStory.id;
+    final zh = c.strings.zh;
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final keysCtrl = TextEditingController(
       text: existing?.keys.join(', ') ?? '',
@@ -1225,7 +1290,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     final contentCtrl = TextEditingController(text: existing?.content ?? '');
     var alwaysActive = existing?.alwaysActive ?? false;
 
-    final saved = await showDialog<bool>(
+    final saved = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
@@ -1248,6 +1313,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   const SizedBox(height: 12),
                   TextField(
                     controller: nameCtrl,
+                    onChanged: (_) => setS(() {}),
                     decoration: InputDecoration(
                       labelText: zh ? '词条名称（人物 / 地点 / 道具）' : 'Entry Name',
                       hintText: zh ? '例如：艾莉丝（银发少女）' : 'e.g. Iris',
@@ -1266,6 +1332,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   const SizedBox(height: 10),
                   TextField(
                     controller: contentCtrl,
+                    onChanged: (_) => setS(() {}),
                     maxLines: 5,
                     decoration: InputDecoration(
                       labelText: zh ? '设定内容' : 'Lore Content',
@@ -1293,13 +1360,11 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               child: Text(zh ? '取消' : 'Cancel'),
             ),
             FilledButton(
-              onPressed: () {
-                if (nameCtrl.text.trim().isEmpty ||
-                    contentCtrl.text.trim().isEmpty) {
-                  return;
-                }
-                Navigator.pop(ctx, true);
-              },
+              onPressed:
+                  nameCtrl.text.trim().isEmpty ||
+                      contentCtrl.text.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(ctx, true),
               child: Text(zh ? '保存词条' : 'Save'),
             ),
           ],
@@ -1307,22 +1372,36 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
       ),
     );
 
-    if (saved == true) {
-      final keys = keysCtrl.text
-          .split(RegExp(r'[,，\n]'))
-          .map((e) => e.trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
-      widget.controller.upsertLorebookEntry(
-        LorebookEntry(
-          id: existing?.id ?? '',
-          name: nameCtrl.text.trim(),
-          keys: keys,
-          content: contentCtrl.text.trim(),
-          enabled: existing?.enabled ?? true,
-          alwaysActive: alwaysActive,
-        ),
-      );
+    if (saved == true && mounted && _isCurrentStory(c, storyId)) {
+      final current = c.activeStory.lorebook
+          .where((e) => e.id == existing?.id)
+          .firstOrNull;
+      if (existing != null &&
+          !identical(current, existing) &&
+          jsonEncode(current?.toJson()) != jsonEncode(existing.toJson())) {
+        showStudioFeedback(
+          context,
+          zh
+              ? '该词条已变更或删除，未覆盖原内容。'
+              : 'This entry changed or was deleted. No changes were saved.',
+        );
+      } else {
+        final keys = keysCtrl.text
+            .split(RegExp(r'[,，\n]'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .toList();
+        c.upsertLorebookEntry(
+          LorebookEntry(
+            id: existing?.id ?? '',
+            name: nameCtrl.text.trim(),
+            keys: keys,
+            content: contentCtrl.text.trim(),
+            enabled: existing?.enabled ?? true,
+            alwaysActive: alwaysActive,
+          ),
+        );
+      }
     }
 
     nameCtrl.dispose();
@@ -1417,14 +1496,16 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
       ),
       builder: (ctx) => SizedBox(
         height: MediaQuery.sizeOf(ctx).height * 0.82,
-        child: ListenableBuilder(
-          listenable: c,
-          builder: (ctx, _) => _buildShelfColumn(
-            ctx,
-            c,
-            c.strings.zh,
-            StudioPalette.of(ctx),
-            closeSheetOnPick: true,
+        child: StatefulBuilder(
+          builder: (ctx, setSheetState) => ListenableBuilder(
+            listenable: c,
+            builder: (ctx, _) => _buildShelfColumn(
+              ctx,
+              c,
+              c.strings.zh,
+              StudioPalette.of(ctx),
+              setSheetState: setSheetState,
+            ),
           ),
         ),
       ),
@@ -1475,8 +1556,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     AppController c,
     bool zh,
     StudioPalette palette, {
-    bool closeSheetOnPick = false,
+    StateSetter? setSheetState,
   }) {
+    final closeSheetOnPick = setSheetState != null;
+    final updateShelf = setSheetState ?? setState;
     final query = _searchCtrl.text.trim().toLowerCase();
     final storyCategories =
         c.stories
@@ -1586,7 +1669,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: TextField(
               controller: _searchCtrl,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => updateShelf(() {}),
               style: Theme.of(context).textTheme.bodyMedium,
               decoration: InputDecoration(
                 isDense: true,
@@ -1609,13 +1692,13 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   _ShelfFilterChip(
                     label: zh ? '全部' : 'All',
                     selected: _shelfCategoryFilter.isEmpty,
-                    onTap: () => setState(() => _shelfCategoryFilter = ''),
+                    onTap: () => updateShelf(() => _shelfCategoryFilter = ''),
                   ),
                   if (c.stories.any((s) => s.pinned))
                     _ShelfFilterChip(
                       label: zh ? '★ 星标' : '★ Starred',
                       selected: _shelfCategoryFilter == '__pinned__',
-                      onTap: () => setState(
+                      onTap: () => updateShelf(
                         () => _shelfCategoryFilter =
                             _shelfCategoryFilter == '__pinned__'
                             ? ''
@@ -1626,7 +1709,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     _ShelfFilterChip(
                       label: cat,
                       selected: _shelfCategoryFilter == cat,
-                      onTap: () => setState(
+                      onTap: () => updateShelf(
                         () => _shelfCategoryFilter = _shelfCategoryFilter == cat
                             ? ''
                             : cat,
@@ -1642,6 +1725,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               children: [
                 for (final story in filtered)
                   _StoryShelfTile(
+                    key: ValueKey(story.id),
                     story: story,
                     selected: story.id == c.activeStory.id,
                     zh: zh,
@@ -1865,6 +1949,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                       ),
                       PopupMenuItem(
                         value: 'rewrite',
+                        enabled: !c.isGeneratingStory,
                         child: Text(zh ? 'AI 润色 / 改写段落' : 'AI Rewrite Excerpt'),
                       ),
                       PopupMenuItem(
@@ -3657,6 +3742,7 @@ class _ShelfFilterChip extends StatelessWidget {
 
 class _StoryShelfTile extends StatefulWidget {
   const _StoryShelfTile({
+    super.key,
     required this.story,
     required this.selected,
     required this.zh,

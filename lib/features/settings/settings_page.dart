@@ -90,8 +90,9 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _pickSaveFolder() async {
     final zh = widget.controller.strings.zh;
     final path = await FileTransferService.pickWritableDirectory();
+    if (!mounted) return;
     if (path == null) {
-      if (DesktopPlatform.isMobile && mounted) {
+      if (DesktopPlatform.isMobile) {
         showStudioFeedback(
           context,
           zh
@@ -163,7 +164,7 @@ class _SettingsPageState extends State<SettingsPage> {
       final file = await FileTransferService.pickTextFile(
         acceptedTypeGroups: const [FileTransferService.jsonTypeGroup],
       );
-      if (file == null) return;
+      if (file == null || !mounted) return;
       _applyImportedBackupJson(file.content);
     } catch (e) {
       if (!mounted) return;
@@ -190,7 +191,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _openAiProfileEditor({AiProfile? existing}) async {
-    final zh = widget.controller.strings.zh;
+    final controller = widget.controller;
+    final zh = controller.strings.zh;
     final nameCtrl = TextEditingController(text: existing?.name ?? 'DeepSeek');
     final baseUrlCtrl = TextEditingController(
       text: existing?.baseUrl ?? 'https://api.deepseek.com/v1',
@@ -204,8 +206,69 @@ class _SettingsPageState extends State<SettingsPage> {
     var testing = false;
     var fetching = false;
     String? statusMsg;
+    var request = 0;
 
-    final saved = await showDialog<bool>(
+    // Ignore responses for a provider that has since been changed or closed.
+    void resetProvider() {
+      request++;
+      testing = false;
+      fetching = false;
+      fetchedModels = [];
+      statusMsg = null;
+    }
+
+    void changeModel() {
+      if (testing) {
+        request++;
+        testing = false;
+      }
+      statusMsg = null;
+    }
+
+    Future<void> probe(
+      BuildContext dialog,
+      StateSetter update, {
+      required bool fetch,
+    }) async {
+      if (testing || fetching) return;
+      final run = ++request;
+      final profile = AiProfile(
+        id: '',
+        name: nameCtrl.text,
+        protocol: protocol,
+        baseUrl: baseUrlCtrl.text,
+        model: modelCtrl.text,
+        apiKey: keyCtrl.text,
+      );
+      update(() {
+        fetching = fetch;
+        testing = !fetch;
+        statusMsg = null;
+      });
+      List<String>? models;
+      String message;
+      try {
+        if (fetch) {
+          models = (await controller.fetchAiModels(profile)).toSet().toList();
+          message = zh
+              ? '拉取成功：共 ${models.length} 个模型'
+              : 'Fetched ${models.length} models';
+        } else {
+          message = await controller.testAiProfile(profile);
+        }
+      } catch (e) {
+        message = e.toString();
+      }
+      if (!dialog.mounted || request != run) return;
+      update(() {
+        fetchedModels = models ?? fetchedModels;
+        statusMsg = message;
+        fetching = false;
+        testing = false;
+      });
+    }
+
+    final saved = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
@@ -246,7 +309,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 protocol = tpl.protocol;
                                 baseUrlCtrl.text = tpl.baseUrl;
                                 modelCtrl.text = tpl.model;
-                                statusMsg = null;
+                                resetProvider();
                               });
                             },
                           ),
@@ -282,13 +345,18 @@ class _SettingsPageState extends State<SettingsPage> {
                           )
                           .toList(),
                       onChanged: (v) {
-                        if (v != null) setS(() => protocol = v);
+                        if (v == null || v == protocol) return;
+                        setS(() {
+                          protocol = v;
+                          resetProvider();
+                        });
                       },
                     ),
                   ),
                   const SizedBox(height: 10),
                   TextField(
                     controller: baseUrlCtrl,
+                    onChanged: (_) => setS(resetProvider),
                     decoration: const InputDecoration(
                       labelText: 'Base URL',
                       hintText: 'https://api.openai.com/v1',
@@ -300,41 +368,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     spacing: 8,
                     first: TextField(
                       controller: modelCtrl,
+                      onChanged: (_) => setS(changeModel),
                       decoration: InputDecoration(
                         labelText: zh ? '模型名称' : 'Model',
                       ),
                     ),
                     second: OutlinedButton(
-                      onPressed: fetching
+                      onPressed: fetching || testing
                           ? null
-                          : () async {
-                              setS(() {
-                                fetching = true;
-                                statusMsg = null;
-                              });
-                              try {
-                                final tmp = AiProfile(
-                                  id: '',
-                                  name: nameCtrl.text,
-                                  protocol: protocol,
-                                  baseUrl: baseUrlCtrl.text,
-                                  model: modelCtrl.text,
-                                  apiKey: keyCtrl.text,
-                                );
-                                final list = await widget.controller
-                                    .fetchAiModels(tmp);
-                                setS(() {
-                                  fetchedModels = list;
-                                  statusMsg = zh
-                                      ? '拉取成功：共 ${list.length} 个模型'
-                                      : 'Fetched ${list.length} models';
-                                });
-                              } catch (e) {
-                                setS(() => statusMsg = e.toString());
-                              } finally {
-                                setS(() => fetching = false);
-                              }
-                            },
+                          : () => probe(ctx, setS, fetch: true),
                       child: Text(
                         fetching
                             ? (zh ? '拉取中...' : 'Loading...')
@@ -353,19 +395,26 @@ class _SettingsPageState extends State<SettingsPage> {
                         labelText: zh ? '从拉取结果中选择模型' : 'Pick Fetched Model',
                       ),
                       items: fetchedModels
-                          .take(80)
                           .map(
-                            (m) => DropdownMenuItem(value: m, child: Text(m)),
+                            (m) => DropdownMenuItem(
+                              value: m,
+                              child: Text(m, overflow: TextOverflow.ellipsis),
+                            ),
                           )
                           .toList(),
                       onChanged: (v) {
-                        if (v != null) setS(() => modelCtrl.text = v);
+                        if (v == null) return;
+                        setS(() {
+                          modelCtrl.text = v;
+                          changeModel();
+                        });
                       },
                     ),
                   ],
                   const SizedBox(height: 10),
                   TextField(
                     controller: keyCtrl,
+                    onChanged: (_) => setS(resetProvider),
                     obscureText: true,
                     decoration: InputDecoration(
                       labelText: 'API Key',
@@ -381,31 +430,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: testing
+                        onPressed: testing || fetching
                             ? null
-                            : () async {
-                                setS(() {
-                                  testing = true;
-                                  statusMsg = null;
-                                });
-                                try {
-                                  final tmp = AiProfile(
-                                    id: '',
-                                    name: nameCtrl.text,
-                                    protocol: protocol,
-                                    baseUrl: baseUrlCtrl.text,
-                                    model: modelCtrl.text,
-                                    apiKey: keyCtrl.text,
-                                  );
-                                  final msg = await widget.controller
-                                      .testAiProfile(tmp);
-                                  setS(() => statusMsg = msg);
-                                } catch (e) {
-                                  setS(() => statusMsg = e.toString());
-                                } finally {
-                                  setS(() => testing = false);
-                                }
-                              },
+                            : () => probe(ctx, setS, fetch: false),
                         icon: const Icon(Icons.network_check_rounded, size: 16),
                         label: Text(
                           testing
@@ -438,8 +465,9 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
 
-    if (saved == true) {
-      widget.controller.upsertAiProfile(
+    request++;
+    if (saved == true && mounted && identical(controller, widget.controller)) {
+      controller.upsertAiProfile(
         AiProfile(
           id: existing?.id ?? '',
           name: nameCtrl.text.trim(),
@@ -447,6 +475,7 @@ class _SettingsPageState extends State<SettingsPage> {
           baseUrl: baseUrlCtrl.text.trim(),
           model: modelCtrl.text.trim(),
           apiKey: keyCtrl.text.trim(),
+          customSystemPrompt: existing?.customSystemPrompt ?? '',
         ),
       );
     }
@@ -645,6 +674,26 @@ class _SettingsPageState extends State<SettingsPage> {
             selected: c.language,
             onChanged: c.setLanguage,
           ),
+          if (DesktopPlatform.isWindows || DesktopPlatform.isMacOS) ...[
+            const SizedBox(height: 14),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                zh ? '关闭窗口后继续运行' : 'Keep running when the window closes',
+              ),
+              subtitle: Text(
+                DesktopPlatform.isWindows
+                    ? (zh
+                          ? '点 × 隐藏到系统托盘。单击托盘图标恢复，右键可退出。'
+                          : 'Click × to hide in the system tray. Click the tray icon to restore or right-click to quit.')
+                    : (zh
+                          ? '点红色关闭按钮隐藏应用。点 Dock 图标恢复，按 ⌘Q 退出。'
+                          : 'Click the red close button to hide. Click the Dock icon to restore or press ⌘Q to quit.'),
+              ),
+              value: c.closeToTray,
+              onChanged: c.setCloseToTray,
+            ),
+          ],
         ],
       ),
     );
@@ -1633,10 +1682,12 @@ class _SettingsPageState extends State<SettingsPage> {
       _testingProxy = true;
       _proxyTestResult = null;
     });
+    final testedConfig = c.proxy;
     final res = await NetworkProxyManager.testConnectivity();
     if (!mounted) return;
     setState(() {
       _testingProxy = false;
+      if (!identical(c.proxy, testedConfig)) return;
       _proxyTestResult = res.ok
           ? (zh
                 ? '连通成功（${res.elapsedMs}ms · ${res.detail} · 路由：${res.route}）'
@@ -1811,6 +1862,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 : _proxyBypassCtrl.text.trim(),
                           ),
                         );
+                        setState(() => _proxyTestResult = null);
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(
