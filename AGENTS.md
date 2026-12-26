@@ -65,10 +65,10 @@
 
 ---
 
-## 4. CI 双端自动构建与 GitHub Release 发版
+## 4. CI 检查与 GitHub Release 发版
 
-每次推送 `main` 分支或推送 `v*` 标签后，通过 `gh run list` / `gh run watch` 确认 `.github/workflows/ci.yml` 全部 4 个 Job 均为绿色：
-1. `Format, Analyze & Test`（Ubuntu）
-2. `Build (macos-latest)` → 产物 `NovelAI-Desktop-macOS.dmg` & `NovelAI-Desktop-macOS.zip`
-3. `Build (windows-latest)` → 产物 `NovelAI-Desktop-Windows-Setup.exe`（Inno Setup 6，`windows/packaging/installer.iss`）& `NovelAI-Desktop-Windows-Portable.zip`
-4. `Publish GitHub Release` → 推送 `main` 自动刷新 `latest` 预发布版本，推送 `v*` 标签自动发布正式版本 Release，供 macOS / Windows 其他设备直接下载安装。
+推送后通过 `gh run list` / `gh run watch` 核对 `.github/workflows/ci.yml` 中对应提交的运行结果。
+
+- 推送 `main` 或向 `main` 提交 PR 时只运行 `Format, Analyze & Test`。构建、签名和发布任务应跳过，不再创建或移动 `latest` 预发布标签。
+- 推送 `v主版本.次版本.修订号` 标签（如 `v1.2.8`）时，确认格式、分析与测试，macOS 与 iOS 构建，Windows 构建，Android 构建、签名校验及正式发布共 6 个任务均成功。核对正式版包含 macOS DMG、ZIP、PKG，Windows 安装程序和便携 ZIP，Android APK 及 iOS 未签名 IPA。
+- 手动运行默认只检查。在 `main` 上勾选 `android_only` 可额外构建并签名 Android APK，仅上传 Actions 产物，不发布 Release。

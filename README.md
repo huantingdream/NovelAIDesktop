@@ -49,11 +49,17 @@ flutter run -d macos
 flutter run -d windows
 ```
 
+## 自动检查与正式发布
+
+- 推送到 `main` 或向 `main` 提交拉取请求时，仅运行格式检查、静态分析和测试。工作流不会自动构建安装包或更新 `latest` 预发布版。
+- 发布时同步更新应用版本和构建号，再推送三段数字版本标签（如 `v1.2.8`）。检查通过后，GitHub Actions 构建 Windows、macOS、Android 和 iOS 安装包，验证 Android 签名并发布 GitHub 正式版。
+- 手动运行 `CI & Release` 默认只执行检查，不会发布版本。
+
 ## Android 发布签名
 
-从重新签名的 v1.2.1 APK 起，正式版与 `latest` 共用发布证书。旧版或早期的 v1.2.1 若提示签名冲突，请先备份并确认数据可恢复，再卸载旧包、安装新版。后续覆盖安装需要保持包名、签名一致，且不能降低 Android 版本号。发新版本时同步递增 `pubspec.yaml` 中的构建号。
+从重新签名的 v1.2.1 APK 起，Android 安装包使用固定发布证书。旧版或早期的 v1.2.1 若提示签名冲突，请先备份并确认数据可恢复，再卸载旧包、安装新版。后续覆盖安装需要保持包名、签名一致，且不能降低 Android 版本号。发新版本时同步递增 `pubspec.yaml` 中的构建号。
 
 - 本地使用 `flutter run` 调试。直接运行 `flutter build apk --release` 生成未签名包，供发布流程使用。
-- GitHub Actions 仅为 `main` 分支和 `v*` 标签签名。独立的签名任务使用 `android-release` 环境中的 `ANDROID_KEYSTORE_BASE64`（PKCS12，别名 `novelai-android`）与 `ANDROID_KEYSTORE_PASSWORD`。拉取请求不使用签名密钥。
-- 只需 Android 包时，在 Actions 中手动运行 `CI & Release` 并勾选 `android_only`，或在推送到 `main` 的最后一条提交消息中加入 `[android-only]`。流程保留测试和签名，产物在 `novelai-desktop-android` 中，不会自动改动任何发布附件。
+- GitHub Actions 仅为正式版本标签和手动指定的 `main` Android 构建签名。独立的签名任务使用 `android-release` 环境中的 `ANDROID_KEYSTORE_BASE64`（PKCS12，别名 `novelai-android`）与 `ANDROID_KEYSTORE_PASSWORD`。拉取请求不使用签名密钥。
+- 只需 Android 包时，在 Actions 中手动运行 `CI & Release`，选择 `main` 并勾选 `android_only`。检查和签名通过后，从 `novelai-desktop-android` 产物下载安装包。
 - 签名后核对证书 SHA-256 指纹 `2a53f2b984aba5e803638b24fad38d30934ce6d52982c8967b417b8fe6295552`。可以用 Android SDK 的 `apksigner verify --print-certs NovelAI-Studio-Android.apk` 复核。恢复配置时需使用原始签名库，重新生成证书会导致已安装的应用无法覆盖更新。
