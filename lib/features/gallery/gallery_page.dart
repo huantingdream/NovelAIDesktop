@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -75,6 +76,8 @@ class _GalleryPageState extends State<GalleryPage> {
 
   String? _selectedPath;
   String? _selectedCloudId;
+  String? _attemptedLocalMetaPath;
+  String? _attemptedInspectorCloudId;
   int _visibleCount = 60;
   Timer? _cloudAutoCheckTimer;
 
@@ -937,51 +940,48 @@ class _GalleryPageState extends State<GalleryPage> {
     return list;
   }
 
-  int _countForCollection(
-    AppController c,
-    String collectionId, {
+  Map<String, int> _computeCollectionCounts(
+    AppController c, {
     required bool isCloud,
   }) {
+    final counts = <String, int>{};
     if (isCloud) {
-      if (collectionId.isEmpty) return c.cloudImages.length;
-      if (collectionId == _kUncategorizedFilter) {
-        return c.cloudImages
-            .where(
-              (i) => c
-                  .collectionIdsForImageKey(c.galleryKeyForCloudImage(i))
-                  .isEmpty,
-            )
-            .length;
+      counts[''] = c.cloudImages.length;
+      var uncat = 0;
+      for (final img in c.cloudImages) {
+        final colIds = c.collectionIdsForImageKey(
+          c.galleryKeyForCloudImage(img),
+        );
+        if (colIds.isEmpty) {
+          uncat++;
+        } else {
+          for (final id in colIds) {
+            counts[id] = (counts[id] ?? 0) + 1;
+          }
+        }
       }
-      return c.cloudImages
-          .where(
-            (i) => c
-                .collectionIdsForImageKey(c.galleryKeyForCloudImage(i))
-                .contains(collectionId),
-          )
-          .length;
+      counts[_kUncategorizedFilter] = uncat;
     } else {
-      if (collectionId.isEmpty) return c.galleryItems.length;
-      if (collectionId == _kFavoritesFilter) {
-        return c.galleryItems.where((i) => i.isFavorite).length;
+      counts[''] = c.galleryItems.length;
+      var fav = 0;
+      var uncat = 0;
+      for (final item in c.galleryItems) {
+        if (item.isFavorite) fav++;
+        final colIds = c.collectionIdsForImageKey(
+          c.galleryKeyForLocalPath(item.path),
+        );
+        if (colIds.isEmpty) {
+          uncat++;
+        } else {
+          for (final id in colIds) {
+            counts[id] = (counts[id] ?? 0) + 1;
+          }
+        }
       }
-      if (collectionId == _kUncategorizedFilter) {
-        return c.galleryItems
-            .where(
-              (i) => c
-                  .collectionIdsForImageKey(c.galleryKeyForLocalPath(i.path))
-                  .isEmpty,
-            )
-            .length;
-      }
-      return c.galleryItems
-          .where(
-            (i) => c
-                .collectionIdsForImageKey(c.galleryKeyForLocalPath(i.path))
-                .contains(collectionId),
-          )
-          .length;
+      counts[_kFavoritesFilter] = fav;
+      counts[_kUncategorizedFilter] = uncat;
     }
+    return counts;
   }
 
   String _dateKey(DateTime dt) {
@@ -1003,6 +1003,11 @@ class _GalleryPageState extends State<GalleryPage> {
     final cloudFolders = c.cloudImages.map((i) => i.folderPath).toSet().toList()
       ..sort();
     final activeFolders = isCloud ? cloudFolders : localFolders;
+    final collectionCounts = _computeCollectionCounts(c, isCloud: isCloud);
+    final colColorById = <String, Color>{
+      for (final col in c.galleryCollections)
+        col.id: _collectionColor(col.colorIndex),
+    };
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1338,6 +1343,7 @@ class _GalleryPageState extends State<GalleryPage> {
                       zh,
                       isCloud: isCloud,
                       activeFolders: activeFolders,
+                      counts: collectionCounts,
                     ),
                   ],
                 ],
@@ -1357,6 +1363,7 @@ class _GalleryPageState extends State<GalleryPage> {
                         zh,
                         isCloud: isCloud,
                         activeFolders: activeFolders,
+                        counts: collectionCounts,
                       ),
                     ),
                     Container(width: 1, color: palette.hairline),
@@ -1368,6 +1375,7 @@ class _GalleryPageState extends State<GalleryPage> {
                             c,
                             zh,
                             query,
+                            colColorById: colColorById,
                             showSideInspector: constraints.maxWidth >= 1080,
                           )
                         : _buildLocalGalleryBody(
@@ -1375,6 +1383,7 @@ class _GalleryPageState extends State<GalleryPage> {
                             c,
                             zh,
                             query,
+                            colColorById: colColorById,
                             showSideInspector: constraints.maxWidth >= 1080,
                           ),
                   ),
@@ -1393,6 +1402,7 @@ class _GalleryPageState extends State<GalleryPage> {
     bool zh, {
     required bool isCloud,
     required List<String> activeFolders,
+    required Map<String, int> counts,
   }) {
     final palette = StudioPalette.of(context);
     return Column(
@@ -1403,8 +1413,7 @@ class _GalleryPageState extends State<GalleryPage> {
           child: Row(
             children: [
               _FolderPill(
-                label:
-                    '${zh ? "全部" : "All"} (${_countForCollection(c, "", isCloud: isCloud)})',
+                label: '${zh ? "全部" : "All"} (${counts[""] ?? 0})',
                 selected:
                     _selectedCollectionId.isEmpty && _selectedFolder.isEmpty,
                 onTap: () => setState(() {
@@ -1418,7 +1427,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   icon: Icons.favorite_rounded,
                   dotColor: Colors.pinkAccent,
                   label:
-                      '${zh ? "收藏" : "Fav"} (${_countForCollection(c, _kFavoritesFilter, isCloud: false)})',
+                      '${zh ? "收藏" : "Fav"} (${counts[_kFavoritesFilter] ?? 0})',
                   selected: _selectedCollectionId == _kFavoritesFilter,
                   onTap: () => setState(() {
                     _selectedCollectionId =
@@ -1431,7 +1440,7 @@ class _GalleryPageState extends State<GalleryPage> {
               const SizedBox(width: 5),
               _FolderPill(
                 label:
-                    '${zh ? "未分类" : "Uncategorized"} (${_countForCollection(c, _kUncategorizedFilter, isCloud: isCloud)})',
+                    '${zh ? "未分类" : "Uncategorized"} (${counts[_kUncategorizedFilter] ?? 0})',
                 selected: _selectedCollectionId == _kUncategorizedFilter,
                 onTap: () => setState(() {
                   _selectedCollectionId =
@@ -1446,8 +1455,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   onLongPress: () => _showCollectionActionsSheet(col),
                   child: _FolderPill(
                     dotColor: _collectionColor(col.colorIndex),
-                    label:
-                        '${col.name} (${_countForCollection(c, col.id, isCloud: isCloud)})',
+                    label: '${col.name} (${counts[col.id] ?? 0})',
                     selected: _selectedCollectionId == col.id,
                     onTap: () => setState(() {
                       _selectedCollectionId = _selectedCollectionId == col.id
@@ -1591,6 +1599,7 @@ class _GalleryPageState extends State<GalleryPage> {
     bool zh, {
     required bool isCloud,
     required List<String> activeFolders,
+    required Map<String, int> counts,
   }) {
     final palette = StudioPalette.of(context);
     final cols = c.galleryCollections;
@@ -1626,7 +1635,7 @@ class _GalleryPageState extends State<GalleryPage> {
                 _SidebarNavRow(
                   icon: Icons.photo_library_outlined,
                   label: zh ? '全部图片' : 'All Images',
-                  count: _countForCollection(c, '', isCloud: isCloud),
+                  count: counts[''] ?? 0,
                   selected:
                       _selectedCollectionId.isEmpty && _selectedFolder.isEmpty,
                   onTap: () => setState(() {
@@ -1639,11 +1648,7 @@ class _GalleryPageState extends State<GalleryPage> {
                     icon: Icons.favorite_rounded,
                     iconColor: Colors.pinkAccent,
                     label: zh ? '我的收藏' : 'Favorites',
-                    count: _countForCollection(
-                      c,
-                      _kFavoritesFilter,
-                      isCloud: false,
-                    ),
+                    count: counts[_kFavoritesFilter] ?? 0,
                     selected: _selectedCollectionId == _kFavoritesFilter,
                     onTap: () => setState(() {
                       _selectedCollectionId = _kFavoritesFilter;
@@ -1653,11 +1658,7 @@ class _GalleryPageState extends State<GalleryPage> {
                 _SidebarNavRow(
                   icon: Icons.inbox_outlined,
                   label: zh ? '未分类' : 'Uncategorized',
-                  count: _countForCollection(
-                    c,
-                    _kUncategorizedFilter,
-                    isCloud: isCloud,
-                  ),
+                  count: counts[_kUncategorizedFilter] ?? 0,
                   selected: _selectedCollectionId == _kUncategorizedFilter,
                   onTap: () => setState(() {
                     _selectedCollectionId = _kUncategorizedFilter;
@@ -1699,7 +1700,7 @@ class _GalleryPageState extends State<GalleryPage> {
                       icon: _collectionIcon(col.iconKey),
                       iconColor: _collectionColor(col.colorIndex),
                       label: col.name,
-                      count: _countForCollection(c, col.id, isCloud: isCloud),
+                      count: counts[col.id] ?? 0,
                       selected: _selectedCollectionId == col.id,
                       trailing: PopupMenuButton<String>(
                         padding: EdgeInsets.zero,
@@ -1802,6 +1803,7 @@ class _GalleryPageState extends State<GalleryPage> {
     AppController c,
     bool zh,
     String query, {
+    required Map<String, Color> colColorById,
     required bool showSideInspector,
   }) {
     final palette = StudioPalette.of(context);
@@ -1813,8 +1815,10 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (showSideInspector &&
         selectedItem != null &&
-        selectedItem.meta == null) {
+        selectedItem.meta == null &&
+        _attemptedLocalMetaPath != selectedItem.path) {
       final path = selectedItem.path;
+      _attemptedLocalMetaPath = path;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(c.ensureGalleryMetaLoaded(path));
       });
@@ -1879,57 +1883,56 @@ class _GalleryPageState extends State<GalleryPage> {
         Widget buildTile(GalleryItem item, int indexInFiltered) {
           final key = c.galleryKeyForLocalPath(item.path);
           final colIds = c.collectionIdsForImageKey(key);
-          final colColors = colIds
-              .map(
-                (id) =>
-                    c.galleryCollections.where((e) => e.id == id).firstOrNull,
-              )
-              .whereType<GalleryCollection>()
-              .map((col) => _collectionColor(col.colorIndex))
-              .toList();
+          final colColors = [
+            for (final id in colIds)
+              if (colColorById.containsKey(id)) colColorById[id]!,
+          ];
           final isChecked = _batchSelectedIds.contains(item.path);
           final active = showSideInspector && selectedItem?.path == item.path;
 
-          return _GalleryThumbCard(
-            item: item,
-            active: active,
-            batchMode: _batchMode,
-            batchChecked: isChecked,
-            collectionDots: colColors,
-            onTap: () {
-              if (_batchMode) {
-                _toggleBatchSelection(item.path);
-              } else if (!showSideInspector) {
-                // On phones & narrow windows, single tap opens the swipeable
-                // fullscreen viewer immediately!
-                _selectLocalItem(item);
-                _openLocalLightbox(filtered, indexInFiltered);
-              } else {
-                _selectLocalItem(item);
-              }
-            },
-            onDoubleTap: (!showSideInspector || _batchMode)
-                ? null
-                : () {
-                    _selectLocalItem(item);
-                    _openLocalLightbox(filtered, indexInFiltered);
-                  },
-            onLongPress: () {
-              if (!_batchMode) {
-                _enterBatchModeWith(item.path);
-              } else {
-                _toggleBatchSelection(item.path);
-              }
-            },
-            onToggleFavorite: () {
-              c.toggleFavoriteImage(item.path);
-              showStudioFeedback(
-                context,
-                item.isFavorite
-                    ? (zh ? '已取消收藏' : 'Removed from favorites')
-                    : (zh ? '已加入收藏' : 'Added to favorites'),
-              );
-            },
+          return RepaintBoundary(
+            child: _GalleryThumbCard(
+              key: ValueKey('local-tile-${item.path}'),
+              item: item,
+              active: active,
+              batchMode: _batchMode,
+              batchChecked: isChecked,
+              collectionDots: colColors,
+              onTap: () {
+                if (_batchMode) {
+                  _toggleBatchSelection(item.path);
+                } else if (!showSideInspector) {
+                  // On phones & narrow windows, single tap opens the swipeable
+                  // fullscreen viewer immediately!
+                  _selectLocalItem(item);
+                  _openLocalLightbox(filtered, indexInFiltered);
+                } else {
+                  _selectLocalItem(item);
+                }
+              },
+              onDoubleTap: (!showSideInspector || _batchMode)
+                  ? null
+                  : () {
+                      _selectLocalItem(item);
+                      _openLocalLightbox(filtered, indexInFiltered);
+                    },
+              onLongPress: () {
+                if (!_batchMode) {
+                  _enterBatchModeWith(item.path);
+                } else {
+                  _toggleBatchSelection(item.path);
+                }
+              },
+              onToggleFavorite: () {
+                c.toggleFavoriteImage(item.path);
+                showStudioFeedback(
+                  context,
+                  item.isFavorite
+                      ? (zh ? '已取消收藏' : 'Removed from favorites')
+                      : (zh ? '已加入收藏' : 'Added to favorites'),
+                );
+              },
+            ),
           );
         }
 
@@ -1996,7 +1999,7 @@ class _GalleryPageState extends State<GalleryPage> {
         } else {
           gridArea = GridView.builder(
             controller: _scrollCtrl,
-            scrollCacheExtent: const ScrollCacheExtent.pixels(640),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(300),
             addAutomaticKeepAlives: false,
             padding: const EdgeInsets.all(12),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2066,6 +2069,7 @@ class _GalleryPageState extends State<GalleryPage> {
     AppController c,
     bool zh,
     String query, {
+    required Map<String, Color> colColorById,
     required bool showSideInspector,
   }) {
     final palette = StudioPalette.of(context);
@@ -2203,8 +2207,10 @@ class _GalleryPageState extends State<GalleryPage> {
     if (showSideInspector &&
         selectedCloud != null &&
         c.cachedCloudImageBytes(selectedCloud.id) == null &&
-        !c.isLoadingCloudImage(selectedCloud.id)) {
+        !c.isLoadingCloudImage(selectedCloud.id) &&
+        _attemptedInspectorCloudId != selectedCloud.id) {
       final target = selectedCloud;
+      _attemptedInspectorCloudId = target.id;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(c.loadCloudImageBytes(target));
       });
@@ -2223,72 +2229,129 @@ class _GalleryPageState extends State<GalleryPage> {
 
         Widget buildTile(DriveCloudImage img, int idxInFiltered) {
           final key = c.galleryKeyForCloudImage(img);
-          final colColors = c
-              .collectionIdsForImageKey(key)
-              .map(
-                (id) =>
-                    c.galleryCollections.where((e) => e.id == id).firstOrNull,
-              )
-              .whereType<GalleryCollection>()
-              .map((col) => _collectionColor(col.colorIndex))
-              .toList();
+          final colColors = [
+            for (final id in c.collectionIdsForImageKey(key))
+              if (colColorById.containsKey(id)) colColorById[id]!,
+          ];
           final active = showSideInspector && selectedCloud?.id == img.id;
-          return _CloudThumbCard(
-            key: ValueKey('cloud-tile-${img.id}'),
-            image: img,
-            cachedBytes: c.cachedCloudThumbnailBytes(img),
-            isLoadingThumb: c.isLoadingCloudThumbnail(img),
-            accessToken: c.drive.accessToken,
-            active: active,
-            batchMode: _batchMode,
-            batchChecked: _batchSelectedIds.contains(img.id),
-            collectionDots: colColors,
-            onRequestThumbnail: () =>
-                unawaited(c.ensureCloudThumbnailLoaded(img)),
-            onTap: () {
-              if (_batchMode) {
-                _toggleBatchSelection(img.id);
-              } else if (!showSideInspector) {
-                _selectCloudItem(img);
-                _openCloudLightbox(filtered, idxInFiltered);
-              } else {
-                _selectCloudItem(img);
-              }
-            },
-            onDoubleTap: (!showSideInspector || _batchMode)
-                ? null
-                : () {
-                    _selectCloudItem(img);
-                    _openCloudLightbox(filtered, idxInFiltered);
-                  },
-            onLongPress: () {
-              if (!_batchMode) {
-                _enterBatchModeWith(img.id);
-              } else {
-                _toggleBatchSelection(img.id);
-              }
-            },
+          return RepaintBoundary(
+            child: _CloudThumbCard(
+              key: ValueKey('cloud-tile-${img.id}'),
+              image: img,
+              thumbListenable: c.cloudThumbListenable(img),
+              active: active,
+              batchMode: _batchMode,
+              batchChecked: _batchSelectedIds.contains(img.id),
+              collectionDots: colColors,
+              onRequestThumbnail: () =>
+                  unawaited(c.ensureCloudThumbnailLoaded(img)),
+              onTap: () {
+                if (_batchMode) {
+                  _toggleBatchSelection(img.id);
+                } else if (!showSideInspector) {
+                  _selectCloudItem(img);
+                  _openCloudLightbox(filtered, idxInFiltered);
+                } else {
+                  _selectCloudItem(img);
+                }
+              },
+              onDoubleTap: (!showSideInspector || _batchMode)
+                  ? null
+                  : () {
+                      _selectCloudItem(img);
+                      _openCloudLightbox(filtered, idxInFiltered);
+                    },
+              onLongPress: () {
+                if (!_batchMode) {
+                  _enterBatchModeWith(img.id);
+                } else {
+                  _toggleBatchSelection(img.id);
+                }
+              },
+            ),
           );
         }
 
-        final grid = GridView.builder(
-          controller: _scrollCtrl,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(640),
-          addAutomaticKeepAlives: false,
-          padding: const EdgeInsets.all(12),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: gridCols,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 0.78,
-          ),
-          itemCount: paged.length,
-          itemBuilder: (context, idx) => buildTile(paged[idx], idx),
-        );
+        final Widget gridArea;
+        if (_groupMode == GalleryGroupMode.byDate) {
+          final grouped = <String, List<({DriveCloudImage item, int idx})>>{};
+          for (var i = 0; i < paged.length; i++) {
+            final d = _dateKey(paged[i].modifiedAt);
+            grouped.putIfAbsent(d, () => []).add((item: paged[i], idx: i));
+          }
+          gridArea = CustomScrollView(
+            controller: _scrollCtrl,
+            slivers: [
+              for (final entry in grouped.entries) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+                    child: Row(
+                      children: [
+                        Text(
+                          entry.key,
+                          style: StudioFonts.monoStyle(
+                            size: 12,
+                            weight: FontWeight.w700,
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          zh
+                              ? '${entry.value.length} 张'
+                              : '${entry.value.length} imgs',
+                          style: Theme.of(context).textTheme.labelSmall
+                              ?.copyWith(color: palette.mutedText),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Container(height: 1, color: palette.hairline),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  sliver: SliverGrid(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: gridCols,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 0.78,
+                    ),
+                    delegate: SliverChildBuilderDelegate(
+                      (ctx, i) =>
+                          buildTile(entry.value[i].item, entry.value[i].idx),
+                      childCount: entry.value.length,
+                    ),
+                  ),
+                ),
+              ],
+              const SliverToBoxAdapter(child: SizedBox(height: 20)),
+            ],
+          );
+        } else {
+          gridArea = GridView.builder(
+            controller: _scrollCtrl,
+            scrollCacheExtent: const ScrollCacheExtent.pixels(300),
+            addAutomaticKeepAlives: false,
+            padding: const EdgeInsets.all(12),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: gridCols,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.78,
+            ),
+            itemCount: paged.length,
+            itemBuilder: (context, idx) => buildTile(paged[idx], idx),
+          );
+        }
 
         final mainCol = Column(
           children: [
-            Expanded(child: grid),
+            Expanded(child: gridArea),
             if (_batchMode)
               _buildBatchActionBar(
                 context,
@@ -2661,13 +2724,8 @@ class _GalleryPageState extends State<GalleryPage> {
     final palette = StudioPalette.of(context);
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
-    final bytes =
-        c.cachedCloudImageBytes(item.id) ?? c.cachedCloudThumbnailBytes(item);
+    final fullBytes = c.cachedCloudImageBytes(item.id);
     final loading = c.isLoadingCloudImage(item.id);
-    final hiResThumb = item.thumbnailLink?.replaceFirst(
-      RegExp(r'=s\d+$'),
-      '=s1200',
-    );
     final imgKey = c.galleryKeyForCloudImage(item);
 
     return SingleChildScrollView(
@@ -2686,47 +2744,48 @@ class _GalleryPageState extends State<GalleryPage> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (bytes != null)
+                if (fullBytes != null)
                   GestureDetector(
                     onDoubleTap: onZoom,
                     child: InteractiveViewer(
                       maxScale: 4,
                       child: Image.memory(
-                        bytes,
+                        fullBytes,
                         fit: BoxFit.contain,
                         gaplessPlayback: true,
                         filterQuality: FilterQuality.medium,
                       ),
                     ),
                   )
-                else if (hiResThumb != null && hiResThumb.isNotEmpty)
-                  GestureDetector(
-                    onDoubleTap: onZoom,
-                    child: Image.network(
-                      hiResThumb,
-                      fit: BoxFit.contain,
-                      filterQuality: FilterQuality.medium,
-                      headers: c.drive.accessToken.isNotEmpty
-                          ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
-                          : null,
-                      errorBuilder: (_, _, _) => Center(
-                        child: Icon(
-                          Icons.cloud_download_outlined,
-                          size: 32,
-                          color: palette.mutedText,
-                        ),
-                      ),
-                    ),
-                  )
                 else
-                  Center(
-                    child: loading
-                        ? const CircularProgressIndicator(strokeWidth: 2)
-                        : Icon(
-                            Icons.cloud_download_outlined,
-                            size: 32,
-                            color: palette.mutedText,
+                  ValueListenableBuilder<CloudThumbState>(
+                    valueListenable: c.cloudThumbListenable(item),
+                    builder: (ctx, thumbState, _) {
+                      final preview = thumbState.bytes;
+                      if (preview != null) {
+                        return GestureDetector(
+                          onDoubleTap: onZoom,
+                          child: InteractiveViewer(
+                            maxScale: 4,
+                            child: Image.memory(
+                              preview,
+                              fit: BoxFit.contain,
+                              gaplessPlayback: true,
+                              filterQuality: FilterQuality.medium,
+                            ),
                           ),
+                        );
+                      }
+                      return Center(
+                        child: (loading || thumbState.loading)
+                            ? const CircularProgressIndicator(strokeWidth: 2)
+                            : Icon(
+                                Icons.cloud_download_outlined,
+                                size: 32,
+                                color: palette.mutedText,
+                              ),
+                      );
+                    },
                   ),
                 Positioned(
                   right: 8,
@@ -3162,6 +3221,7 @@ class _FolderPill extends StatelessWidget {
 
 class _GalleryThumbCard extends StatefulWidget {
   const _GalleryThumbCard({
+    super.key,
     required this.item,
     required this.active,
     required this.batchMode,
@@ -3371,9 +3431,7 @@ class _CloudThumbCard extends StatefulWidget {
   const _CloudThumbCard({
     super.key,
     required this.image,
-    required this.cachedBytes,
-    required this.isLoadingThumb,
-    required this.accessToken,
+    required this.thumbListenable,
     required this.active,
     required this.batchMode,
     required this.batchChecked,
@@ -3385,9 +3443,7 @@ class _CloudThumbCard extends StatefulWidget {
   });
 
   final DriveCloudImage image;
-  final Uint8List? cachedBytes;
-  final bool isLoadingThumb;
-  final String accessToken;
+  final ValueListenable<CloudThumbState> thumbListenable;
   final bool active;
   final bool batchMode;
   final bool batchChecked;
@@ -3415,14 +3471,15 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.image.thumbCacheKey != widget.image.thumbCacheKey ||
         (oldWidget.image.thumbnailLink != widget.image.thumbnailLink &&
-            widget.cachedBytes == null)) {
+            widget.thumbListenable.value.bytes == null)) {
       _maybeLoadThumb();
     }
   }
 
   void _maybeLoadThumb() {
-    if (widget.cachedBytes == null &&
-        !widget.isLoadingThumb &&
+    final cur = widget.thumbListenable.value;
+    if (cur.bytes == null &&
+        !cur.loading &&
         (widget.image.thumbnailLink?.isNotEmpty ?? false)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.onRequestThumbnail();
@@ -3462,33 +3519,40 @@ class _CloudThumbCardState extends State<_CloudThumbCard> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              if (widget.cachedBytes != null)
-                Image.memory(
-                  widget.cachedBytes!,
-                  fit: BoxFit.cover,
-                  cacheWidth: 640,
-                  gaplessPlayback: true,
-                  filterQuality: FilterQuality.medium,
-                )
-              else if (widget.isLoadingThumb)
-                Center(
-                  child: SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: palette.mutedText.withValues(alpha: 0.65),
+              ValueListenableBuilder<CloudThumbState>(
+                valueListenable: widget.thumbListenable,
+                builder: (ctx, state, _) {
+                  final bytes = state.bytes;
+                  if (bytes != null) {
+                    return Image.memory(
+                      bytes,
+                      fit: BoxFit.cover,
+                      cacheWidth: 640,
+                      gaplessPlayback: true,
+                      filterQuality: FilterQuality.medium,
+                    );
+                  }
+                  if (state.loading) {
+                    return Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: palette.mutedText.withValues(alpha: 0.65),
+                        ),
+                      ),
+                    );
+                  }
+                  return Center(
+                    child: Icon(
+                      Icons.cloud_outlined,
+                      size: 26,
+                      color: palette.mutedText,
                     ),
-                  ),
-                )
-              else
-                Center(
-                  child: Icon(
-                    Icons.cloud_outlined,
-                    size: 26,
-                    color: palette.mutedText,
-                  ),
-                ),
+                  );
+                },
+              ),
               Positioned(
                 top: 6,
                 left: 6,
@@ -4512,6 +4576,7 @@ class _CloudImageLightboxState extends State<_CloudImageLightbox> {
         slideBuilder: (ctx, i) {
           final item = _items[i];
           final bytes = c.cachedCloudImageBytes(item.id);
+          final cachedThumb = c.cachedCloudThumbnailBytes(item);
           final loading = c.isLoadingCloudImage(item.id);
           final hiResThumb = item.thumbnailLink?.replaceFirst(
             RegExp(r'=s\d+$'),
@@ -4521,21 +4586,31 @@ class _CloudImageLightboxState extends State<_CloudImageLightbox> {
             return Image.memory(
               bytes,
               fit: BoxFit.contain,
+              gaplessPlayback: true,
               filterQuality: FilterQuality.high,
             );
           }
-          if (hiResThumb != null && hiResThumb.isNotEmpty) {
+          if (cachedThumb != null ||
+              (hiResThumb != null && hiResThumb.isNotEmpty)) {
             return Stack(
               alignment: Alignment.center,
               children: [
-                Image.network(
-                  hiResThumb,
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.high,
-                  headers: c.drive.accessToken.isNotEmpty
-                      ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
-                      : null,
-                ),
+                if (cachedThumb != null)
+                  Image.memory(
+                    cachedThumb,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.medium,
+                  )
+                else
+                  Image.network(
+                    hiResThumb!,
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.high,
+                    headers: c.drive.accessToken.isNotEmpty
+                        ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
+                        : null,
+                  ),
                 if (loading)
                   Positioned(
                     bottom: 86,

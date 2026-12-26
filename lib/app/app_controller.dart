@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable, compute;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -32,6 +33,8 @@ import '../core/services/storage_service.dart';
 import '../core/theme/app_theme.dart';
 import '../shared/widgets/character_stage_2d.dart';
 import 'app_destinations.dart';
+
+typedef CloudThumbState = ({Uint8List? bytes, bool loading});
 
 class StudioSnapshot {
   const StudioSnapshot({
@@ -171,11 +174,31 @@ class AppController extends ChangeNotifier {
   final Map<String, Uint8List> _cloudImageCache = {};
   final Set<String> _loadingCloudImageIds = {};
   final Map<String, Uint8List> _cloudThumbCache = {};
+  final Map<String, ValueNotifier<CloudThumbState>> _cloudThumbNotifiers = {};
   final Set<String> _loadingCloudThumbKeys = {};
+  final List<DriveCloudImage> _pendingDiskThumbQueue = [];
+  int _activeDiskThumbReads = 0;
   final List<DriveCloudImage> _pendingThumbQueue = [];
   int _activeThumbFetches = 0;
   Directory? _thumbCacheDir;
   bool _thumbCacheDirResolved = false;
+
+  // O(1) precomputed gallery lookup indexes (rebuilt lazily only when
+  // gallery items, cloud images, root dir, or collection maps change).
+  String _indexedRootDir = '';
+  List<GalleryItem>? _indexedLocalItems;
+  List<DriveCloudImage>? _indexedCloudImages;
+  List<GalleryCollection>? _indexedCollections;
+  Map<String, List<String>>? _indexedImageMap;
+  Map<String, int>? _indexedImageTsMap;
+  Map<String, String> _localKeyByPath = const {};
+  Map<String, String> _cloudKeyById = const {};
+  Map<String, DriveCloudImage> _cloudById = const {};
+  Map<String, DriveCloudImage> _cloudByKey = const {};
+  Map<String, GalleryItem> _localByKey = const {};
+  Map<String, DriveCloudImage> _cloudByNameSize = const {};
+  Map<String, GalleryItem> _localByNameSize = const {};
+  Map<String, List<String>> _effectiveCollectionsByKey = const {};
   String _resolvedSaveRootDir = '';
   List<GalleryItem> _galleryItems = [];
   bool _isScanningGallery = false;
@@ -256,9 +279,36 @@ class AppController extends ChangeNotifier {
       : null;
 
   List<Snippet> get snippets => List.unmodifiable(_snippets);
-  List<SnippetCategory> get categories =>
-      SnippetTreeHelper.allCategories(_snippets, _categories);
-  SnippetBranchTree get snippetTree => SnippetTreeHelper.buildTree(_snippets);
+
+  List<Snippet>? _cachedCatsSnippets;
+  List<SnippetCategory>? _cachedCatsRaw;
+  List<SnippetCategory> _cachedAllCategories = const [];
+  List<SnippetCategory> get categories {
+    if (identical(_cachedCatsSnippets, _snippets) &&
+        identical(_cachedCatsRaw, _categories)) {
+      return _cachedAllCategories;
+    }
+    _cachedCatsSnippets = _snippets;
+    _cachedCatsRaw = _categories;
+    _cachedAllCategories = SnippetTreeHelper.allCategories(
+      _snippets,
+      _categories,
+    );
+    return _cachedAllCategories;
+  }
+
+  List<Snippet>? _cachedTreeSnippets;
+  SnippetBranchTree? _cachedSnippetTree;
+  SnippetBranchTree get snippetTree {
+    if (_cachedSnippetTree != null &&
+        identical(_cachedTreeSnippets, _snippets)) {
+      return _cachedSnippetTree!;
+    }
+    _cachedTreeSnippets = _snippets;
+    _cachedSnippetTree = SnippetTreeHelper.buildTree(_snippets);
+    return _cachedSnippetTree!;
+  }
+
   List<Preset> get presets => List.unmodifiable(_presets);
   List<AiProfile> get aiProfiles => List.unmodifiable(_aiProfiles);
   String? get activeAiProfileId => _activeAiProfileId;
@@ -434,6 +484,10 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _driveAutoSyncTimer?.cancel();
+    for (final n in _cloudThumbNotifiers.values) {
+      n.dispose();
+    }
+    _cloudThumbNotifiers.clear();
     if (_persistDebounceTimer?.isActive == true) {
       _persistDebounceTimer!.cancel();
       unawaited(_persist());
@@ -2012,7 +2066,9 @@ class AppController extends ChangeNotifier {
     _deletedSnippetIds.remove(clean.id);
     final idx = _snippets.indexWhere((s) => s.id == clean.id);
     if (idx >= 0) {
-      _snippets[idx] = clean;
+      final next = List<Snippet>.from(_snippets);
+      next[idx] = clean;
+      _snippets = next;
     } else {
       _snippets = [clean, ..._snippets];
     }
@@ -2023,13 +2079,14 @@ class AppController extends ChangeNotifier {
   Snippet? deleteSnippet(String id) {
     final idx = _snippets.indexWhere((s) => s.id == id);
     if (idx < 0) return null;
-    final removed = _snippets.removeAt(idx);
+    final nextSnippets = List<Snippet>.from(_snippets);
+    final removed = nextSnippets.removeAt(idx);
     final now = DateTime.now().millisecondsSinceEpoch;
     _deletedSnippetIds[id] = now > (removed.updatedAt ?? 0)
         ? now
         : (removed.updatedAt! + 1);
     // Orphan protection: detach any children safely into standalone snippets
-    _snippets = _snippets
+    _snippets = nextSnippets
         .map(
           (s) => s.parentId == id
               ? s.copyWith(
@@ -2136,7 +2193,9 @@ class AppController extends ChangeNotifier {
         : BranchMode.single;
     final nextModes = Map<String, BranchMode>.from(parent.branchModes)
       ..[groupName] = nextMode;
-    _snippets[idx] = parent.copyWith(branchModes: nextModes);
+    final nextSnippets = List<Snippet>.from(_snippets);
+    nextSnippets[idx] = parent.copyWith(branchModes: nextModes);
+    _snippets = nextSnippets;
     notifyListeners();
     unawaited(_persist());
   }
@@ -2183,7 +2242,9 @@ class AppController extends ChangeNotifier {
     final c = _categories[idx];
     if (c.subgroups.contains(sub)) return;
     final now = DateTime.now().millisecondsSinceEpoch;
-    _categories[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
+    final nextCats = List<SnippetCategory>.from(_categories);
+    nextCats[idx] = c.copyWith(subgroups: [...c.subgroups, sub]);
+    _categories = nextCats;
     _categoryUpdatedAt[catName] = now;
     notifyListeners();
     unawaited(_persist());
@@ -3066,7 +3127,12 @@ class AppController extends ChangeNotifier {
     _cloudImages = [];
     _cloudImageCache.clear();
     _cloudThumbCache.clear();
+    for (final n in _cloudThumbNotifiers.values) {
+      n.dispose();
+    }
+    _cloudThumbNotifiers.clear();
     _loadingCloudThumbKeys.clear();
+    _pendingDiskThumbQueue.clear();
     _pendingThumbQueue.clear();
     _cloudChangesPageToken = null;
     _lastCloudCheckAt = null;
@@ -3083,11 +3149,38 @@ class AppController extends ChangeNotifier {
 
   bool get isCheckingCloudUpdates => _isCheckingCloudUpdates;
 
+  /// Prefers the lightweight 640px cached thumbnail over multi-MB full PNG
+  /// bytes so grid tiles decode fast without stalling raster frames.
   Uint8List? cachedCloudThumbnailBytes(DriveCloudImage img) =>
-      _cloudImageCache[img.id] ?? _cloudThumbCache[img.thumbCacheKey];
+      _cloudThumbCache[img.thumbCacheKey] ?? _cloudImageCache[img.id];
 
   bool isLoadingCloudThumbnail(DriveCloudImage img) =>
       _loadingCloudThumbKeys.contains(img.thumbCacheKey);
+
+  /// Per-tile isolated [ValueListenable] so thumbnail arrivals repaint ONLY
+  /// that single tile without rebuilding `MaterialApp`, `DesktopShell`, or
+  /// `GalleryPage`.
+  ValueListenable<CloudThumbState> cloudThumbListenable(DriveCloudImage img) {
+    final key = img.thumbCacheKey;
+    return _cloudThumbNotifiers.putIfAbsent(
+      key,
+      () => ValueNotifier<CloudThumbState>((
+        bytes: cachedCloudThumbnailBytes(img),
+        loading: _loadingCloudThumbKeys.contains(key),
+      )),
+    );
+  }
+
+  void _emitThumbState(
+    String key, {
+    required Uint8List? bytes,
+    required bool loading,
+  }) {
+    final notifier = _cloudThumbNotifiers[key];
+    if (notifier != null) {
+      notifier.value = (bytes: bytes, loading: loading);
+    }
+  }
 
   Future<Directory?> _resolveThumbCacheDir() async {
     if (_thumbCacheDirResolved) return _thumbCacheDir;
@@ -3110,7 +3203,13 @@ class AppController extends ChangeNotifier {
 
   void _storeThumbInMemory(String key, Uint8List bytes) {
     if (_cloudThumbCache.length >= 320) {
-      _cloudThumbCache.remove(_cloudThumbCache.keys.first);
+      final evicted = _cloudThumbCache.keys.first;
+      _cloudThumbCache.remove(evicted);
+      final n = _cloudThumbNotifiers[evicted];
+      if (n != null && !n.hasListeners) {
+        n.dispose();
+        _cloudThumbNotifiers.remove(evicted);
+      }
     }
     _cloudThumbCache[key] = bytes;
   }
@@ -3119,6 +3218,15 @@ class AppController extends ChangeNotifier {
     final key = img.thumbCacheKey;
     _cloudThumbCache.remove(key);
     _cloudImageCache.remove(img.id);
+    final n = _cloudThumbNotifiers[key];
+    if (n != null) {
+      if (n.hasListeners) {
+        n.value = (bytes: null, loading: false);
+      } else {
+        n.dispose();
+        _cloudThumbNotifiers.remove(key);
+      }
+    }
     if (_thumbCacheDir != null) {
       final file = File(p.join(_thumbCacheDir!.path, _safeThumbFileName(key)));
       unawaited(
@@ -3133,21 +3241,37 @@ class AppController extends ChangeNotifier {
   }
 
   /// Lazily loads & caches a Drive thumbnail (memory + disk) keyed by
-  /// `(fileId, modifiedAtMs)` so unchanged cloud images NEVER re-download on
-  /// refresh, tab switch, or app restart.
+  /// `(fileId, modifiedAtMs)` using isolated per-tile notifications and LIFO
+  /// visible-first scheduling so scrolling stays buttery smooth.
   Future<void> ensureCloudThumbnailLoaded(DriveCloudImage img) async {
     final key = img.thumbCacheKey;
-    if (_cloudImageCache.containsKey(img.id) ||
-        _cloudThumbCache.containsKey(key) ||
-        _loadingCloudThumbKeys.contains(key)) {
+    final existing = cachedCloudThumbnailBytes(img);
+    if (existing != null) {
+      _emitThumbState(key, bytes: existing, loading: false);
+      return;
+    }
+    if (_loadingCloudThumbKeys.contains(key)) {
       return;
     }
     final link = img.thumbnailLink?.trim() ?? '';
     if (link.isEmpty || !_drive.isConnected) return;
 
     _loadingCloudThumbKeys.add(key);
+    _emitThumbState(key, bytes: null, loading: true);
+    _pendingDiskThumbQueue.add(img);
+    _pumpDiskThumbQueue();
+  }
 
-    // 1. Fast path: read from local disk cache without touching the network.
+  void _pumpDiskThumbQueue() {
+    while (_activeDiskThumbReads < 6 && _pendingDiskThumbQueue.isNotEmpty) {
+      final next = _pendingDiskThumbQueue.removeLast();
+      _activeDiskThumbReads++;
+      unawaited(_loadThumbFromDiskOrQueueNetwork(next));
+    }
+  }
+
+  Future<void> _loadThumbFromDiskOrQueueNetwork(DriveCloudImage img) async {
+    final key = img.thumbCacheKey;
     try {
       final dir = await _resolveThumbCacheDir();
       if (dir != null) {
@@ -3157,23 +3281,26 @@ class AppController extends ChangeNotifier {
           if (bytes.isNotEmpty) {
             _storeThumbInMemory(key, bytes);
             _loadingCloudThumbKeys.remove(key);
-            notifyListeners();
+            _emitThumbState(key, bytes: bytes, loading: false);
             return;
           }
         }
       }
     } catch (_) {
       // Fall through to network fetch.
+    } finally {
+      _activeDiskThumbReads = (_activeDiskThumbReads - 1).clamp(0, 64);
+      _pumpDiskThumbQueue();
     }
 
-    // 2. Network path with concurrency cap (max 6 concurrent fetches).
+    // Queue network download (LIFO so tiles currently visible load first!).
     _pendingThumbQueue.add(img);
     _pumpThumbQueue();
   }
 
   void _pumpThumbQueue() {
-    while (_activeThumbFetches < 6 && _pendingThumbQueue.isNotEmpty) {
-      final next = _pendingThumbQueue.removeAt(0);
+    while (_activeThumbFetches < 4 && _pendingThumbQueue.isNotEmpty) {
+      final next = _pendingThumbQueue.removeLast();
       _activeThumbFetches++;
       unawaited(_downloadSingleThumbnail(next));
     }
@@ -3181,6 +3308,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _downloadSingleThumbnail(DriveCloudImage img) async {
     final key = img.thumbCacheKey;
+    Uint8List? loadedBytes;
     try {
       final link = img.thumbnailLink?.trim() ?? '';
       if (link.isEmpty || !_drive.isConnected) return;
@@ -3194,13 +3322,16 @@ class AppController extends ChangeNotifier {
           res.refreshedThumbnailLink!.isNotEmpty) {
         final idx = _cloudImages.indexWhere((e) => e.id == img.id);
         if (idx >= 0) {
-          _cloudImages[idx] = _cloudImages[idx].copyWith(
+          final updated = List<DriveCloudImage>.from(_cloudImages);
+          updated[idx] = updated[idx].copyWith(
             thumbnailLink: res.refreshedThumbnailLink,
           );
+          _cloudImages = updated;
         }
       }
       final bytes = res.bytes;
       if (bytes != null && bytes.isNotEmpty) {
+        loadedBytes = bytes;
         _storeThumbInMemory(key, bytes);
         final dir = await _resolveThumbCacheDir();
         if (dir != null) {
@@ -3215,7 +3346,11 @@ class AppController extends ChangeNotifier {
     } finally {
       _loadingCloudThumbKeys.remove(key);
       _activeThumbFetches = (_activeThumbFetches - 1).clamp(0, 64);
-      notifyListeners();
+      _emitThumbState(
+        key,
+        bytes: loadedBytes ?? cachedCloudThumbnailBytes(img),
+        loading: false,
+      );
       _pumpThumbQueue();
     }
   }
@@ -3281,8 +3416,10 @@ class AppController extends ChangeNotifier {
     if (!_drive.isConnected || _isLoadingCloudImages) {
       return const CloudGalleryRefreshResult();
     }
+    final shouldShowSpinner = !silent || _cloudImages.isEmpty;
     _isLoadingCloudImages = true;
-    notifyListeners();
+    if (shouldShowSpinner) notifyListeners();
+    var changedAnything = false;
     try {
       final res = await _driveService.listCloudImages(config: _drive);
       if (!_acceptDriveToken(res.updatedConfig)) {
@@ -3295,7 +3432,8 @@ class AppController extends ChangeNotifier {
       }
       _lastCloudCheckAt = DateTime.now();
       final reconciled = _reconcileGalleryImageCollectionKeys();
-      if (diff.hasChanges || reconciled) {
+      changedAnything = diff.hasChanges || reconciled;
+      if (changedAnything) {
         await _persist();
       }
       return diff;
@@ -3305,7 +3443,9 @@ class AppController extends ChangeNotifier {
       return const CloudGalleryRefreshResult();
     } finally {
       _isLoadingCloudImages = false;
-      notifyListeners();
+      if (shouldShowSpinner || changedAnything) {
+        notifyListeners();
+      }
     }
   }
 
@@ -3469,11 +3609,14 @@ class AppController extends ChangeNotifier {
         _cloudImageCache.remove(_cloudImageCache.keys.first);
       }
       _cloudImageCache[img.id] = res.bytes;
-      final parsed = PngMetadataParser.tryParse(res.bytes);
+      // Parse PNG metadata off the UI isolate so large PNGs never drop frames.
+      final parsed = await compute(PngMetadataParser.tryParse, res.bytes);
       if (parsed != null) {
         final idx = _cloudImages.indexWhere((e) => e.id == img.id);
         if (idx >= 0) {
-          _cloudImages[idx] = _cloudImages[idx].copyWith(meta: parsed);
+          final updated = List<DriveCloudImage>.from(_cloudImages);
+          updated[idx] = updated[idx].copyWith(meta: parsed);
+          _cloudImages = updated;
         }
       }
       return res.bytes;
@@ -3958,13 +4101,7 @@ class AppController extends ChangeNotifier {
   /// records tombstones so duplicates are also removed on Drive peers.
   int deduplicateLocalLibrary() => _deduplicateLocalState();
 
-  /// Unified gallery key for a local file path:
-  /// - `<root>/2026-12-26/默认/091234_seed123_01.png` -> `path:2026-12-26/默认/091234_seed123_01.png`
-  /// - `<root>/Drive/2026-12-26/默认/091234_seed123_01.png` -> `path:2026-12-26/默认/091234_seed123_01.png`
-  /// Matches the exact same key returned by [galleryKeyForCloudImage] and
-  /// [galleryKeyForCloudId] so local & Google Drive views share albums seamlessly.
-  String galleryKeyForLocalPath(String fullPath) {
-    final root = effectiveSaveRootDir;
+  String _computeLocalKey(String fullPath, String root) {
     if (root.isNotEmpty) {
       final rel = p.relative(fullPath, from: root).replaceAll(r'\', '/');
       if (!rel.startsWith('..') && !p.isAbsolute(rel)) {
@@ -3975,7 +4112,7 @@ class AppController extends ChangeNotifier {
     return 'local:${fullPath.replaceAll(r'\', '/')}';
   }
 
-  String galleryKeyForCloudImage(DriveCloudImage img) {
+  String _computeCloudKey(DriveCloudImage img) {
     final unified = SyncDedupHelper.galleryPathKeyForCloud(
       folderPath: img.folderPath,
       fileName: img.name,
@@ -3983,19 +4120,121 @@ class AppController extends ChangeNotifier {
     return unified.isNotEmpty ? unified : 'cloud:${img.id}';
   }
 
-  String galleryKeyForCloudId(String fileId) {
-    for (final img in _cloudImages) {
-      if (img.id == fileId) {
-        return galleryKeyForCloudImage(img);
+  /// Lazily rebuilds O(1) lookup maps ONLY when gallery items, cloud images,
+  /// root save dir, or album assignment maps actually changed. Eliminates
+  /// O(N²) per-frame scans during gallery rendering and scrolling.
+  void _ensureGalleryIndex() {
+    final root = effectiveSaveRootDir;
+    if (_indexedRootDir == root &&
+        identical(_indexedLocalItems, _galleryItems) &&
+        identical(_indexedCloudImages, _cloudImages) &&
+        identical(_indexedCollections, _galleryCollections) &&
+        identical(_indexedImageMap, _galleryImageCollections) &&
+        identical(_indexedImageTsMap, _galleryImageCollectionsUpdatedAt)) {
+      return;
+    }
+    _indexedRootDir = root;
+    _indexedLocalItems = _galleryItems;
+    _indexedCloudImages = _cloudImages;
+    _indexedCollections = _galleryCollections;
+    _indexedImageMap = _galleryImageCollections;
+    _indexedImageTsMap = _galleryImageCollectionsUpdatedAt;
+
+    final localKeyByPath = <String, String>{};
+    final localByKey = <String, GalleryItem>{};
+    final localByNameSize = <String, GalleryItem>{};
+    for (final item in _galleryItems) {
+      final k = _computeLocalKey(item.path, root);
+      localKeyByPath[item.path] = k;
+      localByKey.putIfAbsent(k, () => item);
+      if (item.fileSize > 0) {
+        localByNameSize.putIfAbsent(
+          '${item.fileName}|${item.fileSize}',
+          () => item,
+        );
       }
     }
-    return 'cloud:$fileId';
+
+    final cloudKeyById = <String, String>{};
+    final cloudById = <String, DriveCloudImage>{};
+    final cloudByKey = <String, DriveCloudImage>{};
+    final cloudByNameSize = <String, DriveCloudImage>{};
+    for (final img in _cloudImages) {
+      final k = _computeCloudKey(img);
+      cloudKeyById[img.id] = k;
+      cloudById[img.id] = img;
+      cloudByKey.putIfAbsent(k, () => img);
+      if (img.size > 0) {
+        cloudByNameSize.putIfAbsent('${img.name}|${img.size}', () => img);
+      }
+    }
+
+    _localKeyByPath = localKeyByPath;
+    _cloudKeyById = cloudKeyById;
+    _cloudById = cloudById;
+    _cloudByKey = cloudByKey;
+    _localByKey = localByKey;
+    _cloudByNameSize = cloudByNameSize;
+    _localByNameSize = localByNameSize;
+
+    final validIds = _galleryCollections.map((c) => c.id).toSet();
+    if (validIds.isEmpty || _galleryImageCollections.isEmpty) {
+      _effectiveCollectionsByKey = const {};
+      return;
+    }
+
+    final effective = <String, List<String>>{};
+    final candidateKeys = <String>{
+      ..._galleryImageCollections.keys,
+      ...localKeyByPath.values,
+      ...cloudKeyById.values,
+    };
+    for (final key in candidateKeys) {
+      final cluster = _resolveGalleryKeyClusterIndexed(key);
+      var bestTs = -1;
+      List<String>? bestCols;
+      final unionCols = <String>{};
+      for (final k in cluster.linkedKeys) {
+        final cols = _galleryImageCollections[k];
+        final ts = _galleryImageCollectionsUpdatedAt[k] ?? 0;
+        if (ts > bestTs && (cols != null || ts > 0)) {
+          bestTs = ts;
+          bestCols = cols ?? const [];
+        }
+        if (cols != null) unionCols.addAll(cols);
+      }
+      final raw = bestTs > 0 ? (bestCols ?? const <String>[]) : unionCols;
+      if (raw.isEmpty) continue;
+      final filtered = raw
+          .where(validIds.contains)
+          .toSet()
+          .toList(growable: false);
+      if (filtered.isNotEmpty) {
+        effective[key] = filtered;
+      }
+    }
+    _effectiveCollectionsByKey = effective;
   }
 
-  /// Resolves any canonical or legacy key (`path:...`, `local:...`, `cloud:<id>`)
-  /// into its canonical key plus any cross-folder local/cloud counterpart keys
-  /// matched by identical `(fileName, fileSize)`.
-  ({String canonical, Set<String> linkedKeys}) _resolveGalleryKeyCluster(
+  /// Unified gallery key for a local file path (O(1) cached lookup).
+  String galleryKeyForLocalPath(String fullPath) {
+    _ensureGalleryIndex();
+    return _localKeyByPath[fullPath] ??
+        _computeLocalKey(fullPath, effectiveSaveRootDir);
+  }
+
+  String galleryKeyForCloudImage(DriveCloudImage img) {
+    _ensureGalleryIndex();
+    return _cloudKeyById[img.id] ?? _computeCloudKey(img);
+  }
+
+  String galleryKeyForCloudId(String fileId) {
+    _ensureGalleryIndex();
+    return _cloudKeyById[fileId] ?? 'cloud:$fileId';
+  }
+
+  /// O(1) indexed cluster resolution using precomputed maps.
+  ({String canonical, Set<String> linkedKeys}) _resolveGalleryKeyClusterIndexed(
     String rawKey,
   ) {
     var canonical = SyncDedupHelper.normalizeGalleryImageKey(rawKey);
@@ -4007,49 +4246,48 @@ class AppController extends ChangeNotifier {
 
     if (rawKey.startsWith('cloud:')) {
       final cid = rawKey.substring(6);
-      matchedCloud = _cloudImages.where((e) => e.id == cid).firstOrNull;
+      matchedCloud = _cloudById[cid];
       if (matchedCloud != null) {
-        canonical = galleryKeyForCloudImage(matchedCloud);
+        canonical = _cloudKeyById[cid] ?? _computeCloudKey(matchedCloud);
         linked.add(canonical);
       }
     } else if (canonical.startsWith('path:')) {
-      matchedCloud = _cloudImages
-          .where((e) => galleryKeyForCloudImage(e) == canonical)
-          .firstOrNull;
-      matchedLocal = _galleryItems
-          .where((e) => galleryKeyForLocalPath(e.path) == canonical)
-          .firstOrNull;
+      matchedCloud = _cloudByKey[canonical];
+      matchedLocal = _localByKey[canonical];
     }
 
     if (matchedCloud != null) {
       linked.add('cloud:${matchedCloud.id}');
-      matchedLocal ??= _galleryItems
-          .where(
-            (e) =>
-                e.fileName == matchedCloud!.name &&
-                matchedCloud.size > 0 &&
-                e.fileSize == matchedCloud.size,
-          )
-          .firstOrNull;
+      if (matchedLocal == null && matchedCloud.size > 0) {
+        matchedLocal =
+            _localByNameSize['${matchedCloud.name}|${matchedCloud.size}'];
+      }
     }
     if (matchedLocal != null) {
-      final localKey = galleryKeyForLocalPath(matchedLocal.path);
+      final localKey =
+          _localKeyByPath[matchedLocal.path] ??
+          _computeLocalKey(matchedLocal.path, _indexedRootDir);
       linked.add(localKey);
-      matchedCloud ??= _cloudImages
-          .where(
-            (e) =>
-                e.name == matchedLocal!.fileName &&
-                matchedLocal.fileSize > 0 &&
-                e.size == matchedLocal.fileSize,
-          )
-          .firstOrNull;
+      if (matchedCloud == null && matchedLocal.fileSize > 0) {
+        matchedCloud =
+            _cloudByNameSize['${matchedLocal.fileName}|${matchedLocal.fileSize}'];
+      }
       if (matchedCloud != null) {
         linked.add('cloud:${matchedCloud.id}');
-        linked.add(galleryKeyForCloudImage(matchedCloud));
+        linked.add(
+          _cloudKeyById[matchedCloud.id] ?? _computeCloudKey(matchedCloud),
+        );
       }
     }
 
     return (canonical: canonical, linkedKeys: linked);
+  }
+
+  ({String canonical, Set<String> linkedKeys}) _resolveGalleryKeyCluster(
+    String rawKey,
+  ) {
+    _ensureGalleryIndex();
+    return _resolveGalleryKeyClusterIndexed(rawKey);
   }
 
   /// Migrates legacy `local:<rel>` and `cloud:<fileId>` map entries into
@@ -4155,28 +4393,21 @@ class AppController extends ChangeNotifier {
   }
 
   List<String> collectionIdsForImageKey(String key) {
-    final validIds = _galleryCollections.map((c) => c.id).toSet();
-    if (validIds.isEmpty) return const [];
-    final cluster = _resolveGalleryKeyCluster(key);
-
-    // Pick the entry with the highest explicit timestamp if present; otherwise
-    // union across canonical & legacy alias keys.
-    var bestTs = -1;
-    List<String>? bestCols;
-    final unionCols = <String>{};
-    for (final k in cluster.linkedKeys) {
-      final cols = _galleryImageCollections[k];
-      final ts = _galleryImageCollectionsUpdatedAt[k] ?? 0;
-      if (ts > bestTs && (cols != null || ts > 0)) {
-        bestTs = ts;
-        bestCols = cols ?? const [];
-      }
-      if (cols != null) unionCols.addAll(cols);
+    _ensureGalleryIndex();
+    final direct = _effectiveCollectionsByKey[key];
+    if (direct != null) return direct;
+    final norm = SyncDedupHelper.normalizeGalleryImageKey(key);
+    if (norm != key) {
+      final normHit = _effectiveCollectionsByKey[norm];
+      if (normHit != null) return normHit;
     }
-
-    final raw = bestTs > 0 ? (bestCols ?? const <String>[]) : unionCols;
-    if (raw.isEmpty) return const [];
-    return raw.where(validIds.contains).toSet().toList(growable: false);
+    if (key.startsWith('cloud:')) {
+      final mapped = _cloudKeyById[key.substring(6)];
+      if (mapped != null) {
+        return _effectiveCollectionsByKey[mapped] ?? const [];
+      }
+    }
+    return const [];
   }
 
   GalleryCollection upsertGalleryCollection(GalleryCollection collection) {

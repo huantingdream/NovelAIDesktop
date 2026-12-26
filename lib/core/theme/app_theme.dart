@@ -264,7 +264,13 @@ class StudioPalette extends ThemeExtension<StudioPalette> {
 }
 
 abstract final class AppTheme {
+  static final Map<AppThemePreset, ThemeData> _cache = {};
+
   static ThemeData build(AppThemePreset preset) {
+    return _cache.putIfAbsent(preset, () => _buildPreset(preset));
+  }
+
+  static ThemeData _buildPreset(AppThemePreset preset) {
     return switch (preset) {
       AppThemePreset.obsidian => _build(
         brightness: Brightness.dark,

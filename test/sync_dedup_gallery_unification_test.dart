@@ -987,11 +987,89 @@ void main() {
     ]);
 
     // Existing img-1 & img-3 stay cached; ONLY new img-4 triggers 1 thumbnail fetch!
+    // Also verify thumbnail loading NEVER fires global AppController.notifyListeners()!
+    var globalNotifyCount = 0;
+    void onGlobalNotify() => globalNotifyCount++;
+    c.addListener(onGlobalNotify);
+    addTearDown(() => c.removeListener(onGlobalNotify));
+
+    final img4 = c.cloudImages.firstWhere((e) => e.id == 'img-4');
+    final thumbListenable = c.cloudThumbListenable(img4);
+    var tileNotifyCount = 0;
+    thumbListenable.addListener(() => tileNotifyCount++);
+
     for (final img in c.cloudImages) {
       await c.ensureCloudThumbnailLoaded(img);
     }
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
     expect(drive.fetchThumbnailCalls, 4);
+    expect(thumbListenable.value.bytes, isNotNull);
+    expect(tileNotifyCount, greaterThanOrEqualTo(1));
+    expect(globalNotifyCount, 0);
     expect(initialListCalls, greaterThanOrEqualTo(1));
+  });
+
+  test('O(1) gallery index handles 240 cloud images + 8 albums in a few milliseconds without O(N^2) slowdown', () async {
+    final dir = await _tempDir();
+    final drive = FakeSharedDriveService()
+      ..cloudImages = [
+        for (var i = 0; i < 240; i++)
+          DriveCloudImage(
+            id: 'c-$i',
+            name: 'img_$i.png',
+            folderPath: '2026-12-26/默认',
+            size: 1000 + i,
+            modifiedAt: DateTime(
+              2026,
+              12,
+              26,
+              10,
+              0,
+              0,
+            ).add(Duration(seconds: i)),
+            thumbnailLink: 'https://lh3.googleusercontent.com/c$i=s220',
+          ),
+      ];
+    final cols = [
+      for (var j = 0; j < 8; j++)
+        GalleryCollection(
+          id: 'col-$j',
+          name: '相册 $j',
+          createdAtMs: 100 + j,
+          updatedAtMs: 100 + j,
+        ),
+    ];
+    final assignments = <String, List<String>>{
+      for (var i = 0; i < 240; i++)
+        'path:2026-12-26/默认/img_$i.png': ['col-${i % 8}'],
+    };
+    final storage = StorageService(
+      customFilePath: p.join(dir.path, 'perf.json'),
+    );
+    await storage.save(
+      AppPersistedState(
+        drive: _connectedDrive('pc'),
+        galleryCollections: cols,
+        galleryImageCollections: assignments,
+      ),
+    );
+    final c = AppController(storage: storage, driveService: drive);
+    addTearDown(c.dispose);
+    await c.initialize();
+    await c.refreshCloudImages(silent: true);
+
+    final sw = Stopwatch()..start();
+    // Simulate 10 full gallery frames checking every image across all 8 albums.
+    for (var frame = 0; frame < 10; frame++) {
+      var totalHits = 0;
+      for (final img in c.cloudImages) {
+        final key = c.galleryKeyForCloudImage(img);
+        totalHits += c.collectionIdsForImageKey(key).length;
+      }
+      expect(totalHits, 240);
+    }
+    sw.stop();
+    // O(1) indexed lookups across 2,400 queries must complete far under 150ms.
+    expect(sw.elapsedMilliseconds, lessThan(150));
   });
 }

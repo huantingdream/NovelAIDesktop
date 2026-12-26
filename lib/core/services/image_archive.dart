@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -188,7 +189,7 @@ class ImageArchiveService {
     if (stat.size > 32 * 1024 * 1024) return null;
     try {
       final bytes = await file.readAsBytes();
-      final parsed = PngMetadataParser.tryParse(bytes);
+      final parsed = await compute(PngMetadataParser.tryParse, bytes);
       _metaCache[filePath] = (modifiedMs: modMs, meta: parsed);
       return parsed;
     } catch (_) {

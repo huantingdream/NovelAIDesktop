@@ -141,20 +141,40 @@ abstract final class PngMetadataParser {
     while (i + 12 <= bytes.length) {
       final len = view.getUint32(i, Endian.big);
       if (len > bytes.length - i - 12) break;
-      final type = latin1.decode(bytes.sublist(i + 4, i + 8));
-      final data = bytes.sublist(i + 8, i + 8 + len);
+      final b0 = bytes[i + 4];
+      final b1 = bytes[i + 5];
+      final b2 = bytes[i + 6];
+      final b3 = bytes[i + 7];
 
-      if (type == 'tEXt' && len < 4000000) {
+      // IEND -> stop scanning immediately.
+      if (b0 == 0x49 && b1 == 0x45 && b2 == 0x4E && b3 == 0x44) {
+        break;
+      }
+
+      // Skip IDAT and all non-text chunks without allocating or copying bytes!
+      final isText = b0 == 0x74 && b1 == 0x45 && b2 == 0x58 && b3 == 0x74;
+      final isITxt = b0 == 0x69 && b1 == 0x54 && b2 == 0x58 && b3 == 0x74;
+      final isZTxt = b0 == 0x7A && b1 == 0x54 && b2 == 0x58 && b3 == 0x74;
+      if ((!isText && !isITxt && !isZTxt) || len >= 4000000) {
+        i += 12 + len;
+        continue;
+      }
+
+      final data = Uint8List.sublistView(bytes, i + 8, i + 8 + len);
+      if (isText) {
         final zero = data.indexOf(0);
         if (zero > 0) {
-          final key = latin1.decode(data.sublist(0, zero));
-          final val = utf8.decode(data.sublist(zero + 1), allowMalformed: true);
+          final key = latin1.decode(Uint8List.sublistView(data, 0, zero));
+          final val = utf8.decode(
+            Uint8List.sublistView(data, zero + 1),
+            allowMalformed: true,
+          );
           out[key] = val;
         }
-      } else if (type == 'iTXt' && len < 4000000) {
+      } else if (isITxt) {
         final zero = data.indexOf(0);
         if (zero > 0 && zero + 3 < data.length) {
-          final key = latin1.decode(data.sublist(0, zero));
+          final key = latin1.decode(Uint8List.sublistView(data, 0, zero));
           final compFlag = data[zero + 1];
           var cursor = zero + 3;
           final langEnd = data.indexOf(0, cursor);
@@ -163,7 +183,7 @@ abstract final class PngMetadataParser {
             final transEnd = data.indexOf(0, cursor);
             if (transEnd >= 0) {
               cursor = transEnd + 1;
-              final body = data.sublist(cursor);
+              final body = Uint8List.sublistView(data, cursor);
               try {
                 final raw = compFlag == 1
                     ? const ZLibDecoder().decodeBytes(body)
@@ -173,20 +193,19 @@ abstract final class PngMetadataParser {
             }
           }
         }
-      } else if (type == 'zTXt' && len < 4000000) {
+      } else if (isZTxt) {
         final zero = data.indexOf(0);
         if (zero > 0 && zero + 2 < data.length) {
-          final key = latin1.decode(data.sublist(0, zero));
+          final key = latin1.decode(Uint8List.sublistView(data, 0, zero));
           try {
             final inflated = const ZLibDecoder().decodeBytes(
-              data.sublist(zero + 2),
+              Uint8List.sublistView(data, zero + 2),
             );
             out[key] = utf8.decode(inflated, allowMalformed: true);
           } catch (_) {}
         }
       }
 
-      if (type == 'IEND') break;
       i += 12 + len;
     }
     return out;
