@@ -275,14 +275,21 @@ class _DesktopShellState extends State<DesktopShell>
     );
 
     if (isMobileLayout) {
+      // Landscape keyboards can leave less than 200 logical pixels for
+      // the entire page. Keep the active form above the keyboard.
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+      final hideTopBar =
+          keyboard > 0 && MediaQuery.sizeOf(context).height - keyboard < 240;
       return Scaffold(
         backgroundColor: palette.canvasBg,
         body: SafeArea(
           bottom: false,
           child: Column(
             children: [
-              _MobileTopBar(controller: c, onOpenGuide: _openGuide),
-              Container(height: 1, color: palette.hairline),
+              if (!hideTopBar) ...[
+                _MobileTopBar(controller: c, onOpenGuide: _openGuide),
+                Container(height: 1, color: palette.hairline),
+              ],
               Expanded(child: pageStack),
             ],
           ),

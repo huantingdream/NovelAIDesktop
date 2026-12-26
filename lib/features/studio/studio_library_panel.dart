@@ -12,6 +12,7 @@ import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 
@@ -30,43 +31,52 @@ class StudioLibraryPanel extends StatelessWidget {
   final VoidCallback? onNavigateToStudio;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildPanel);
+
+  Widget _buildPanel(BuildContext context, BoxConstraints constraints) {
     final zh = controller.strings.zh;
     final palette = StudioPalette.of(context);
     final activeTab = controller.libraryTabIndex;
+    // Keep the first search result reachable above a tall phone keyboard.
+    final compactSearch =
+        DesktopPlatform.isMobile &&
+        activeTab == 2 &&
+        constraints.maxHeight < 220 &&
+        View.of(context).viewInsets.bottom > 0;
 
     return Material(
       color: palette.panelBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
-            child: Center(
-              child: StudioSegment<int>(
-                compact: true,
-                items: [
-                  (
-                    value: 0,
-                    label: zh ? '词块' : 'Snippets',
-                    icon: Icons.widgets_outlined,
-                  ),
-                  (
-                    value: 1,
-                    label: zh ? 'AI 转换' : 'AI',
-                    icon: Icons.auto_fix_high_outlined,
-                  ),
-                  (
-                    value: 2,
-                    label: zh ? '预设' : 'Presets',
-                    icon: Icons.bookmarks_outlined,
-                  ),
-                ],
-                selected: activeTab,
-                onChanged: controller.setLibraryTabIndex,
+          if (!compactSearch)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+              child: Center(
+                child: StudioSegment<int>(
+                  compact: true,
+                  items: [
+                    (
+                      value: 0,
+                      label: zh ? '词块' : 'Snippets',
+                      icon: Icons.widgets_outlined,
+                    ),
+                    (
+                      value: 1,
+                      label: zh ? 'AI 转换' : 'AI',
+                      icon: Icons.auto_fix_high_outlined,
+                    ),
+                    (
+                      value: 2,
+                      label: zh ? '预设' : 'Presets',
+                      icon: Icons.bookmarks_outlined,
+                    ),
+                  ],
+                  selected: activeTab,
+                  onChanged: controller.setLibraryTabIndex,
+                ),
               ),
             ),
-          ),
           Container(height: 1, color: palette.hairline),
           Expanded(
             child: AnimatedSwitcher(
@@ -85,6 +95,7 @@ class StudioLibraryPanel extends StatelessWidget {
                 _ => _InlinePresetsView(
                   key: const ValueKey('lib-presets'),
                   controller: controller,
+                  inlineFilter: constraints.maxWidth >= 520,
                   onNavigateToStudio: onNavigateToStudio,
                 ),
               },
@@ -2603,9 +2614,11 @@ class _InlinePresetsView extends StatefulWidget {
   const _InlinePresetsView({
     super.key,
     required this.controller,
+    required this.inlineFilter,
     this.onNavigateToStudio,
   });
   final AppController controller;
+  final bool inlineFilter;
   final VoidCallback? onNavigateToStudio;
 
   @override
@@ -2614,51 +2627,44 @@ class _InlinePresetsView extends StatefulWidget {
 
 class _InlinePresetsViewState extends State<_InlinePresetsView> {
   final TextEditingController _searchCtrl = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _showSavedPreset(Preset preset, String feedback) {
+    if (!mounted) return;
+    final group = preset.group?.trim() ?? '';
+    final query = _searchCtrl.text.trim();
+    final matches =
+        query.isEmpty ||
+        widget.controller
+            .filterPresets(category: group, query: query)
+            .any((item) => item.id == preset.id);
+    if (!matches) setState(_searchCtrl.clear);
+    showStudioFeedback(context, feedback);
   }
 
   Future<void> _importPngPreset() async {
     final c = widget.controller;
     final zh = c.strings.zh;
+    final category = c.studioPresetCategory;
     try {
       final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
       );
       if (file == null) return;
       final meta = PngMetadataParser.parse(file.bytes);
-      final split = PromptTools.splitPromptParts(meta.prompt);
-      final name = file.name.replaceAll(
-        RegExp(r'\.png$', caseSensitive: false),
-        '',
+      final created = c.createPresetFromPng(
+        meta,
+        fileName: file.name,
+        group: category,
       );
-      c.upsertPreset(
-        Preset(
-          id: '',
-          name: name.isEmpty ? (zh ? 'PNG 预设' : 'PNG Preset') : name,
-          style: split.style,
-          prompt: split.prompt,
-          quality: split.quality,
-          negative: meta.negative,
-          model: meta.modelLabel,
-          width: meta.width,
-          height: meta.height,
-          steps: meta.steps,
-          guidance: meta.scale,
-          sampler: meta.sampler,
-          seed: meta.seed,
-          useCoords: meta.useCoords,
-          roles: meta.characters,
-        ),
-      );
-      if (!mounted) return;
-      showStudioFeedback(
-        context,
-        zh ? '已从 PNG 创建预设' : 'Preset created from PNG',
-      );
+      _showSavedPreset(created, zh ? '已从 PNG 创建预设' : 'Preset created from PNG');
     } catch (e) {
       if (!mounted) return;
       showStudioFeedback(context, e.toString());
@@ -2668,47 +2674,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
   Future<void> _saveCurrentPreset() async {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final nameCtrl = TextEditingController(
-      text: c.activePresetName.isNotEmpty
-          ? c.activePresetName
-          : (zh
-                ? '预设 ${c.presets.length + 1}'
-                : 'Preset ${c.presets.length + 1}'),
-    );
-    final ok = await showEditorDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(zh ? '保存当前工坊为整套预设' : 'Save Current Studio as Preset'),
-        content: SizedBox(
-          width: 340,
-          child: TextField(
-            controller: nameCtrl,
-            autofocus: true,
-            decoration: InputDecoration(labelText: zh ? '预设名称' : 'Name'),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(zh ? '取消' : 'Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(zh ? '保存' : 'Save'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true) {
-      final created = c.createPresetFromStudio(name: nameCtrl.text);
-      if (mounted) {
-        showStudioFeedback(
-          context,
-          zh ? '已保存预设「${created.name}」' : 'Saved preset "${created.name}"',
-        );
-      }
+    final created = await showSaveStudioPresetDialog(context, c);
+    if (created != null) {
+      _showSavedPreset(
+        created,
+        zh ? '已保存预设「${created.name}」' : 'Saved preset "${created.name}"',
+      );
     }
-    nameCtrl.dispose();
   }
 
   @override
@@ -2716,18 +2688,13 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
     final c = widget.controller;
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
-    final q = _searchCtrl.text.trim().toLowerCase();
-
-    final list =
-        c.presets.where((p) {
-          if (q.isEmpty) return true;
-          return p.name.toLowerCase().contains(q) ||
-              p.style.toLowerCase().contains(q) ||
-              p.prompt.toLowerCase().contains(q);
-        }).toList()..sort((a, b) {
-          if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
-        });
+    final category = c.studioPresetCategory;
+    final list = c.filterPresets(category: category, query: _searchCtrl.text);
+    final filter = PresetCategoryFilter(
+      controller: c,
+      value: category,
+      onChanged: c.setStudioPresetCategory,
+    );
 
     return Column(
       children: [
@@ -2738,6 +2705,11 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
               Expanded(
                 child: TextField(
                   controller: _searchCtrl,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  onTapOutside: DesktopPlatform.isMobile
+                      ? (_) => _searchFocus.unfocus()
+                      : null,
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search_rounded, size: 15),
                     hintText: zh ? '搜索预设...' : 'Search presets...',
@@ -2745,6 +2717,10 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                   onChanged: (_) => setState(() {}),
                 ),
               ),
+              if (widget.inlineFilter) ...[
+                const SizedBox(width: 8),
+                Expanded(child: filter),
+              ],
               const SizedBox(width: 4),
               StudioTopPill(
                 icon: Icons.open_in_new_rounded,
@@ -2767,12 +2743,19 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
             ],
           ),
         ),
+        if (!widget.inlineFilter)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 7),
+            child: filter,
+          ),
         Container(height: 1, color: palette.hairline),
         Expanded(
           child: list.isEmpty
               ? Center(
                   child: Text(
-                    zh ? '暂无预设' : 'No presets',
+                    _searchCtrl.text.trim().isNotEmpty || category != null
+                        ? (zh ? '没有匹配的预设' : 'No matching presets')
+                        : (zh ? '暂无预设' : 'No presets'),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 )
@@ -2894,6 +2877,7 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
     final primary = Theme.of(context).colorScheme.primary;
     final p = widget.preset;
     final zh = widget.zh;
+    final group = p.group?.trim() ?? '';
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -2985,12 +2969,38 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
                 ],
               ),
               const SizedBox(height: 2),
-              Text(
-                '${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
-                style: StudioFonts.monoStyle(
-                  size: 10,
-                  color: palette.mutedText,
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 3,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (group.isNotEmpty)
+                    Tooltip(
+                      message: group,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.folder_outlined, size: 12, color: primary),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              group,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 10.5, color: primary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Text(
+                    '${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
+                    style: StudioFonts.monoStyle(
+                      size: 10,
+                      color: palette.mutedText,
+                    ),
+                  ),
+                ],
               ),
               if (p.combinedPositive.isNotEmpty) ...[
                 const SizedBox(height: 3),

@@ -9,14 +9,13 @@ import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/models/drive_models.dart';
 import '../../core/models/gallery_models.dart';
-import '../../core/models/prompt_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/png_metadata.dart';
-import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 const List<Color> _kCollectionColors = [
@@ -2937,6 +2936,22 @@ class _GalleryMetadataSection extends StatelessWidget {
       );
     }
 
+    void savePreset([String? category]) {
+      final saved = c.createPresetFromPng(
+        parsedMeta,
+        fileName: fileName,
+        group: category,
+      );
+      showStudioFeedback(
+        context,
+        saved.group == null
+            ? (zh ? '已存为整套预设' : 'Saved as preset')
+            : (zh
+                  ? '预设已保存至「${saved.group}」'
+                  : 'Preset saved to “${saved.group}”'),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -3012,34 +3027,23 @@ class _GalleryMetadataSection extends StatelessWidget {
               },
               child: Text(zh ? '仅导参数' : 'Params Only'),
             ),
-            OutlinedButton(
-              onPressed: () {
-                final parts = PromptTools.splitPromptParts(meta!.prompt);
-                c.upsertPreset(
-                  Preset(
-                    id: '',
-                    name: fileName.replaceAll(
-                      RegExp(r'\.png$', caseSensitive: false),
-                      '',
-                    ),
-                    style: parts.style,
-                    prompt: parts.prompt,
-                    quality: parts.quality,
-                    negative: meta!.negative,
-                    model: meta!.modelLabel,
-                    width: meta!.width,
-                    height: meta!.height,
-                    steps: meta!.steps,
-                    guidance: meta!.scale,
-                    sampler: meta!.sampler,
-                    seed: meta!.seed,
-                    useCoords: meta!.useCoords,
-                    roles: meta!.characters,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                OutlinedButton(
+                  onPressed: savePreset,
+                  child: Text(zh ? '存为预设' : 'Save Preset'),
+                ),
+                SizedBox.square(
+                  dimension: DesktopPlatform.isMobile ? 48 : 32,
+                  child: PresetCategoryMenuButton(
+                    controller: c,
+                    tooltip: zh ? '保存到预设分类' : 'Save to preset category',
+                    icon: Icons.drive_file_move_outlined,
+                    onSelected: savePreset,
                   ),
-                );
-                showStudioFeedback(context, zh ? '已存为整套预设' : 'Saved as preset');
-              },
-              child: Text(zh ? '存为预设' : 'Save Preset'),
+                ),
+              ],
             ),
           ],
         ),

@@ -266,7 +266,7 @@ void main() {
         expect(find.text('编辑词块'), findsOneWidget);
 
         // Switch to Presets tab and open Preset Editor (2x2 W/H/Steps/CFG)
-        await tester.ensureVisible(find.textContaining('预设管理'));
+        expect(find.textContaining('预设管理').hitTestable(), findsOneWidget);
         await tester.tap(find.textContaining('预设管理'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('手机测试预设'));

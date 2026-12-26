@@ -14,6 +14,7 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/character_stage_2d.dart';
+import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/split_image_compare.dart';
@@ -156,69 +157,15 @@ class _StudioPageState extends State<StudioPage> {
   }
 
   Future<void> _saveAsPresetDialog() async {
-    final zh = widget.controller.strings.zh;
-    final nameCtrl = TextEditingController(
-      text: widget.controller.activePresetName.isNotEmpty
-          ? widget.controller.activePresetName
-          : (zh ? '新预设' : 'New Preset'),
+    final c = widget.controller;
+    final created = await showSaveStudioPresetDialog(context, c);
+    if (!mounted || created == null) return;
+    showStudioFeedback(
+      context,
+      c.strings.zh
+          ? '已保存预设「${created.name}」'
+          : 'Saved preset "${created.name}"',
     );
-    final groupCtrl = TextEditingController();
-    final confirmed = await showEditorDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(zh ? '保存当前配置为整套预设' : 'Save Current Studio as Preset'),
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                autofocus: true,
-                decoration: InputDecoration(
-                  labelText: zh ? '预设名称' : 'Preset Name',
-                ),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: groupCtrl,
-                decoration: InputDecoration(
-                  labelText: zh ? '分组（可选）' : 'Group (optional)',
-                  hintText: zh ? '例如：日常 / 赛璐璐 / 角色' : 'e.g. Anime / Portraits',
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(zh ? '取消' : 'Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(zh ? '保存预设' : 'Save'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true && mounted) {
-      widget.controller.createPresetFromStudio(
-        name: nameCtrl.text,
-        group: groupCtrl.text,
-      );
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            zh
-                ? '已保存预设（自动拆分画风 / 主体 / 质量词）'
-                : 'Preset saved with auto-split prompts',
-          ),
-        ),
-      );
-    }
-    nameCtrl.dispose();
-    groupCtrl.dispose();
   }
 
   /// Respects each snippet's own declared target (`positive`, `negative`,

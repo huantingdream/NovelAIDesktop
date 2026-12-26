@@ -79,9 +79,12 @@ class _Controller extends AppController {
   }
 }
 
-Future<void> _showGallery(WidgetTester tester, _Controller controller) async {
-  // This width shows desktop album rows and opens images on a single tap.
-  tester.view.physicalSize = const Size(1000, 850);
+Future<void> _showGallery(
+  WidgetTester tester,
+  _Controller controller, {
+  Size size = const Size(1000, 850),
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -212,6 +215,104 @@ void main() {
     },
     variant: _desktop,
   );
+
+  testWidgets(
+    'a gallery image can be saved directly or to a new preset category in the lightbox',
+    (tester) async {
+      final c = _Controller();
+      c.cloudImages[0] = c.cloudImages.first.copyWith(
+        meta: const ParsedPngMeta(prompt: 'sky', negative: 'fog', seed: 420),
+      );
+      await _showGallery(tester, c);
+      await _tap(tester, find.text('Drive (3)'));
+      await _tap(tester, find.byKey(const ValueKey('cloud-tile-a')));
+      await _tap(tester, find.text('参数/导参'));
+      await _tap(tester, find.byTooltip('保存到预设分类'));
+      await _tap(tester, find.text('新建分类'));
+      final field = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(field, '  Sky  ');
+      await tester.pump();
+      await _tap(tester, find.text('确定'));
+      final saved = c.presets.single;
+      expect(saved.name, 'a');
+      expect(saved.group, 'Sky');
+      expect(saved.seed, 420);
+      expect(saved.prompt, 'sky');
+      expect(saved.negative, 'fog');
+      await _tap(tester, find.byTooltip('保存到预设分类'));
+      await _tap(tester, find.text('新建分类'));
+      await tester.enterText(field, 'Sky');
+      await tester.pump();
+      expect(find.text('分类名称已存在'), findsOneWidget);
+      await _tap(tester, find.text('取消'));
+      expect(c.presets, hasLength(1));
+      await _tap(tester, find.text('存为预设'));
+      expect(c.filterPresets(category: '').single.name, 'a');
+      expect(c.presets, hasLength(2));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: _desktop,
+  );
+
+  for (final size in const [Size(320, 568), Size(390, 844)]) {
+    testWidgets(
+      'mobile gallery saves metadata to new and existing categories at $size',
+      (tester) async {
+        final c = _Controller();
+        c.cloudImages[0] = c.cloudImages.first.copyWith(
+          meta: const ParsedPngMeta(prompt: 'sky', negative: 'fog', seed: 420),
+        );
+        c.createPresetFromStudio(name: 'Example', group: 'Existing');
+        await _showGallery(tester, c, size: size);
+        await _tap(tester, find.text('Drive (3)'));
+        final tile = find.byKey(const ValueKey('cloud-tile-a'));
+        await tester.longPress(tile.hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.text('已选 1 张'), findsOneWidget);
+        await _tap(tester, find.text('退出多选'));
+        await _tap(tester, tile);
+        await _tap(tester, find.text('参数/导参'));
+        final menu = find.byTooltip('保存到预设分类');
+        await tester.ensureVisible(menu);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(menu).shortestSide, greaterThanOrEqualTo(44));
+        await _tap(tester, menu);
+        await _tap(tester, find.text('新建分类'));
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        final field = find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(field, ' Sky ');
+        await tester.pump();
+        await _tap(tester, find.text('确定'));
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        final saved = c.filterPresets(category: 'Sky').single;
+        expect(saved.name, 'a');
+        expect(saved.seed, 420);
+        await _tap(tester, menu);
+        await _tap(tester, find.text('Existing'));
+        expect(
+          c.filterPresets(category: 'Existing', query: 'sky').single.name,
+          'a',
+        );
+        expect(c.presets, hasLength(3));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+  }
 
   testWidgets(
     'attaching an image reports a story deleted while the dialog was open',

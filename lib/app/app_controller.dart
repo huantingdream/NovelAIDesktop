@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
@@ -101,6 +102,7 @@ class AppController extends ChangeNotifier {
   bool _showStoryShelfPane = true;
   bool _showStoryInspectorPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
+  String? _studioPresetCategory;
   int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
   int _settingsTabIndex =
       0; // 0: Appearance, 1: Save & Drive, 2: AI, 3: Network & Backup
@@ -2923,25 +2925,179 @@ class AppController extends ChangeNotifier {
 
   // ---- Presets ----
 
-  void upsertPreset(Preset preset) {
-    final idx = _presets.indexWhere((p) => p.id == preset.id);
-    final now = _nextEdit(
-      idx < 0 ? _deletedPresetIds[preset.id] : _presets[idx].updatedAt,
-    );
+  // Both Studio save buttons use the dock's current filter. This is view
+  // state only, and a category removed during sync must no longer filter.
+  String? get studioPresetCategory {
+    final group = _studioPresetCategory;
+    if (group == null || group.isEmpty) return group;
+    return _presets.any((p) => p.group?.trim() == group) ? group : null;
+  }
+
+  void setStudioPresetCategory(String? category) {
+    final next = category?.trim();
+    if (next == _studioPresetCategory) return;
+    _studioPresetCategory = next;
+    notifyListeners();
+  }
+
+  // The existing group field is shared with the Chrome extension and Drive.
+  // Derive categories from presets so an empty group needs no separate record.
+  List<String> get presetCategories =>
+      _presets
+          .map((p) => p.group?.trim() ?? '')
+          .where((group) => group.isNotEmpty)
+          .toSet()
+          .toList()
+        ..sort();
+
+  /// A null category includes all presets. An empty one selects ungrouped items.
+  List<Preset> filterPresets({
+    String? category,
+    String query = '',
+    bool pinnedOnly = false,
+  }) {
+    final group = category?.trim();
+    final q = query.trim().toLowerCase();
+    bool matches(String text) => text.toLowerCase().contains(q);
+    return _presets.where((p) {
+      if (pinnedOnly && !p.pinned) return false;
+      final current = p.group?.trim() ?? '';
+      if (group != null && current != group) return false;
+      return q.isEmpty ||
+          matches(p.name) ||
+          matches(current) ||
+          matches(p.style) ||
+          matches(p.prompt) ||
+          matches(p.quality) ||
+          matches(p.negative) ||
+          matches(p.model) ||
+          p.roles.any(
+            (r) => matches(r.name) || matches(r.prompt) || matches(r.negative),
+          );
+    }).toList()..sort((a, b) {
+      if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+      return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
+    });
+  }
+
+  int _nextPresetEdit(Preset preset, {int? previous}) => _nextEdit(
+    max(
+      previous ?? 0,
+      max(preset.updatedAt ?? 0, _deletedPresetIds[preset.id] ?? 0),
+    ),
+  );
+
+  int movePresetsToCategory(Iterable<String> ids, String? category) {
+    final selected = ids.toSet();
+    if (selected.isEmpty) return 0;
+    final target = category?.trim() ?? '';
+    List<Preset>? updated;
+    var moved = 0;
+    for (var i = 0; i < _presets.length; i++) {
+      final p = _presets[i];
+      if (!selected.contains(p.id) || (p.group?.trim() ?? '') == target) {
+        continue;
+      }
+      updated ??= List.of(_presets);
+      updated[i] = p.copyWith(
+        group: target,
+        clearGroup: target.isEmpty,
+        updatedAt: _nextPresetEdit(p),
+      );
+      _deletedPresetIds.remove(p.id);
+      moved++;
+    }
+    if (updated == null) return 0;
+    _presets = updated;
+    notifyListeners();
+    unawaited(_persist());
+    return moved;
+  }
+
+  Iterable<String> _presetIdsInGroup(String group) =>
+      _presets.where((p) => p.group?.trim() == group).map((p) => p.id);
+
+  bool renamePresetCategory(String name, String newName) {
+    final from = name.trim();
+    final to = newName.trim();
+    if (from.isEmpty ||
+        to.isEmpty ||
+        from == to ||
+        _presets.any((p) => p.group?.trim() == to)) {
+      return false;
+    }
+    return movePresetsToCategory(_presetIdsInGroup(from), to) > 0;
+  }
+
+  bool deletePresetCategory(String name) {
+    final from = name.trim();
+    if (from.isEmpty) return false;
+    return movePresetsToCategory(_presetIdsInGroup(from), null) > 0;
+  }
+
+  Preset upsertPreset(Preset preset) {
+    final idx = preset.id.isEmpty
+        ? -1
+        : _presets.indexWhere((p) => p.id == preset.id);
+    final current = idx < 0 ? null : _presets[idx];
+    final now = _nextPresetEdit(preset, previous: current?.updatedAt);
+    final group = preset.group?.trim() ?? '';
     final clean = preset.copyWith(
       id: preset.id.isEmpty ? _uuid.v4() : preset.id,
       name: preset.name.trim().isEmpty ? '未命名预设' : preset.name.trim(),
-      createdAt: preset.createdAt ?? now,
+      group: group,
+      clearGroup: group.isEmpty,
+      createdAt:
+          current?.createdAt ??
+          preset.createdAt ??
+          (current == null ? now : null),
       updatedAt: now,
     );
+    if (current != null &&
+        jsonEncode(current.toJson()..remove('updatedAt')) ==
+            jsonEncode(clean.toJson()..remove('updatedAt'))) {
+      return current;
+    }
     _deletedPresetIds.remove(clean.id);
     if (idx >= 0) {
-      _presets[idx] = clean;
+      _presets = List.of(_presets)..[idx] = clean;
     } else {
       _presets = [clean, ..._presets];
     }
     notifyListeners();
     unawaited(_persist());
+    return clean;
+  }
+
+  Preset createPresetFromPng(
+    ParsedPngMeta meta, {
+    required String fileName,
+    String? group,
+  }) {
+    final parts = PromptTools.splitPromptParts(meta.prompt);
+    final name = fileName
+        .replaceFirst(RegExp(r'\.png$', caseSensitive: false), '')
+        .trim();
+    return upsertPreset(
+      Preset(
+        id: '',
+        name: name.isEmpty ? strings.t('PNG 预设', 'PNG Preset') : name,
+        group: group,
+        style: parts.style,
+        prompt: parts.prompt,
+        quality: parts.quality,
+        negative: meta.negative,
+        model: meta.modelLabel,
+        width: meta.width,
+        height: meta.height,
+        steps: meta.steps,
+        guidance: meta.scale,
+        sampler: meta.sampler,
+        seed: meta.seed,
+        useCoords: meta.useCoords,
+        roles: meta.characters,
+      ),
+    );
   }
 
   Preset createPresetFromStudio({required String name, String? group}) {
@@ -2970,19 +3126,16 @@ class AppController extends ChangeNotifier {
       createdAt: now,
       updatedAt: now,
     );
-    upsertPreset(p);
     _activePresetName = p.name;
-    return p;
+    return upsertPreset(p);
   }
 
   Preset? deletePreset(String id) {
     final idx = _presets.indexWhere((p) => p.id == id);
     if (idx < 0) return null;
-    final removed = _presets.removeAt(idx);
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _deletedPresetIds[id] = now > (removed.updatedAt ?? 0)
-        ? now
-        : (removed.updatedAt! + 1);
+    final removed = _presets[idx];
+    _presets = List.of(_presets)..removeAt(idx);
+    _deletedPresetIds[id] = _nextPresetEdit(removed);
     notifyListeners();
     unawaited(_persist());
     return removed;
@@ -2990,25 +3143,12 @@ class AppController extends ChangeNotifier {
 
   void restorePreset(Preset preset) {
     if (_presets.any((p) => p.id == preset.id)) return;
-    _deletedPresetIds.remove(preset.id);
-    _presets = [
-      preset.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch),
-      ..._presets,
-    ];
-    notifyListeners();
-    unawaited(_persist());
+    upsertPreset(preset);
   }
 
   void togglePresetPin(String id) {
-    _presets = _presets
-        .map(
-          (p) => p.id == id
-              ? p.copyWith(pinned: !p.pinned, updatedAt: _nextEdit(p.updatedAt))
-              : p,
-        )
-        .toList();
-    notifyListeners();
-    unawaited(_persist());
+    final preset = _presets.where((p) => p.id == id).firstOrNull;
+    if (preset != null) upsertPreset(preset.copyWith(pinned: !preset.pinned));
   }
 
   void applyPresetToStudio(

@@ -7,9 +7,9 @@ import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/png_metadata.dart';
-import '../../core/services/prompt_tools.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
@@ -56,6 +56,11 @@ class LibraryManagerPage extends StatelessWidget {
     final zh = controller.strings.zh;
     final palette = StudioPalette.of(context);
     final tab = controller.managerTabIndex;
+    final width = MediaQuery.sizeOf(context).width;
+    final compactTabs =
+        width < 380 * MediaQuery.textScalerOf(context).scale(12) / 12;
+    String tabLabel(String label, int count) =>
+        compactTabs ? label : '$label ($count)';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -65,6 +70,7 @@ class LibraryManagerPage extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 14),
           color: palette.panelBg,
           child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Flexible(
                 child: StudioSegment<int>(
@@ -73,24 +79,29 @@ class LibraryManagerPage extends StatelessWidget {
                     (
                       value: 0,
                       icon: Icons.widgets_outlined,
-                      label: zh
-                          ? '词块管理 (${controller.snippets.length})'
-                          : 'Snippets (${controller.snippets.length})',
+                      label: tabLabel(
+                        zh ? '词块管理' : 'Snippets',
+                        controller.snippets.length,
+                      ),
                     ),
                     (
                       value: 1,
                       icon: Icons.bookmarks_outlined,
-                      label: zh
-                          ? '预设管理 (${controller.presets.length})'
-                          : 'Presets (${controller.presets.length})',
+                      label: tabLabel(
+                        zh ? '预设管理' : 'Presets',
+                        controller.presets.length,
+                      ),
                     ),
                   ],
                   selected: tab,
-                  onChanged: controller.setManagerTabIndex,
+                  onChanged: (next) {
+                    FocusScope.of(context).unfocus();
+                    controller.setManagerTabIndex(next);
+                  },
                 ),
               ),
-              const SizedBox(width: 8),
-              if (MediaQuery.sizeOf(context).width >= 820)
+              if (width >= 820) ...[
+                const SizedBox(width: 8),
                 Expanded(
                   child: Text(
                     zh ? '创作页左侧保留速插与拖拽，此页专注批量整理与深度编辑' : 'Full-screen authoring for categories, branches, batch actions & presets',
@@ -98,14 +109,11 @@ class LibraryManagerPage extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall,
                   ),
-                )
-              else
-                const Spacer(),
+                ),
+              ],
               StudioTopPill(
                 icon: Icons.arrow_back_rounded,
-                label: MediaQuery.sizeOf(context).width >= 600
-                    ? (zh ? '返回创作台' : 'Back to Studio')
-                    : null,
+                label: width >= 600 ? (zh ? '返回创作台' : 'Back to Studio') : null,
                 tooltip: zh ? '返回创作台' : 'Back to Studio',
                 onTap: () =>
                     controller.selectDestination(AppDestination.studio),
@@ -2505,20 +2513,40 @@ class _PresetsManagerWorkspace extends StatefulWidget {
 
 class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   final TextEditingController _searchCtrl = TextEditingController();
-  String _selectedGroup = '';
+  final _editorHostKey = GlobalKey();
+  String? _category;
+  String? _draftCategory;
+  final _selectedIds = <String>{};
+  bool _batchMode = false;
   bool _pinnedOnly = false;
   String? _editingPresetId;
-  bool _creatingDraft = false;
+  String? _dirtyPresetId;
+  Key? _draftKey;
+  bool _draftEdited = false;
+  bool get _creatingDraft => _draftKey != null;
   int _mobilePane = 0; // 0: List, 1: Editor
+
+  List<Preset> get _visible => widget.controller.filterPresets(
+    category: _category,
+    query: _searchCtrl.text,
+    pinnedOnly: _pinnedOnly,
+  );
 
   @override
   void didUpdateWidget(covariant _PresetsManagerWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_selectedGroup.isNotEmpty &&
-        !widget.controller.presets.any(
-          (p) => p.group?.trim() == _selectedGroup,
-        )) {
-      _selectedGroup = '';
+    final c = widget.controller;
+    if (_category != null &&
+        _category!.isNotEmpty &&
+        !c.presetCategories.contains(_category)) {
+      _category = null;
+    }
+    if (_dirtyPresetId != null &&
+        !c.presets.any((p) => p.id == _dirtyPresetId)) {
+      _dirtyPresetId = null;
+    }
+    if (_selectedIds.isNotEmpty) {
+      _selectedIds.retainAll(_visible.map((p) => p.id));
     }
   }
 
@@ -2528,42 +2556,163 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     super.dispose();
   }
 
-  Future<void> _importFromPng() async {
+  Future<bool> _allowEditorChange() async {
+    if (_dirtyPresetId == null && !_draftEdited) return true;
     final zh = widget.controller.strings.zh;
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(zh ? '放弃未保存的修改？' : 'Discard unsaved changes?'),
+        content: Text(
+          zh
+              ? '继续操作会关闭正在编辑的预设。'
+              : 'Continuing will close the current preset editor.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(zh ? '继续编辑' : 'Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(zh ? '放弃修改' : 'Discard'),
+          ),
+        ],
+      ),
+    );
+    return mounted && discard == true;
+  }
+
+  Future<void> _edit(String? id) async {
+    if ((id == null || id != _dirtyPresetId) && !await _allowEditorChange()) {
+      return;
+    }
+    if (!mounted ||
+        (id != null && !widget.controller.presets.any((p) => p.id == id))) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      if (id != _dirtyPresetId) _dirtyPresetId = null;
+      _draftEdited = false;
+      _draftKey = id == null ? UniqueKey() : null;
+      if (_creatingDraft) _draftCategory = _category;
+      _editingPresetId = id;
+      _mobilePane = 1;
+    });
+  }
+
+  void _reveal(Preset saved) {
+    if (DesktopPlatform.isMobile) FocusScope.of(context).unfocus();
+    setState(() {
+      _batchMode = false;
+      _selectedIds.clear();
+      _draftEdited = false;
+      _draftKey = null;
+      _dirtyPresetId = null;
+      _editingPresetId = saved.id;
+      if (_category != null) _category = saved.group?.trim() ?? '';
+      if (!saved.pinned) _pinnedOnly = false;
+      if (_searchCtrl.text.isNotEmpty &&
+          !_visible.any((p) => p.id == saved.id)) {
+        _searchCtrl.clear();
+      }
+    });
+  }
+
+  void _toggleSelected(String id) {
+    setState(() {
+      if (!_selectedIds.add(id)) _selectedIds.remove(id);
+    });
+  }
+
+  Future<void> _move(Set<String> ids) async {
+    final c = widget.controller;
+    final targets = c.presets.where((p) => ids.contains(p.id)).toList();
+    if (targets.isEmpty) return;
+    final groups = targets.map((p) => p.group?.trim() ?? '').toSet();
+    final next = await showMovePresetsDialog(
+      context,
+      c,
+      count: targets.length,
+      initialCategory: groups.length == 1 ? groups.single : null,
+    );
+    if (next == null || !mounted || !identical(c, widget.controller)) return;
+    final count = c.movePresetsToCategory(targets.map((p) => p.id), next);
+    final t = c.strings.t;
+    setState(() {
+      _selectedIds.clear();
+      _batchMode = false;
+      if (count > 0) {
+        if (_category != null) _category = next.trim();
+        if (_searchCtrl.text.isNotEmpty &&
+            !_visible.any((p) => ids.contains(p.id))) {
+          _searchCtrl.clear();
+        }
+      }
+    });
+    // Floating feedback covers the editor's Save button. A dirty editor
+    // already shows the new category immediately.
+    if (count > 0 && (_dirtyPresetId != null || _creatingDraft)) return;
+    showStudioFeedback(
+      context,
+      count == 0
+          ? t('预设分类未更改', 'No categories changed')
+          : t('已更新 $count 个预设的分类', 'Updated categories for $count presets'),
+    );
+  }
+
+  Future<void> _manageCategory(String name, {required bool delete}) async {
+    final c = widget.controller;
+    final String next;
+    if (delete) {
+      if (!await confirmDeletePresetCategory(context, c, name)) return;
+      next = '';
+    } else {
+      final renamed = await showRenamePresetCategoryDialog(context, c, name);
+      if (renamed == null) return;
+      next = renamed.trim();
+    }
+    if (!mounted || !identical(c, widget.controller)) return;
+    final changed = delete
+        ? c.deletePresetCategory(name)
+        : c.renamePresetCategory(name, next);
+    final t = c.strings.t;
+    if (!changed) {
+      showStudioFeedback(context, t('预设分类未更改', 'No categories changed'));
+      return;
+    }
+    setState(() {
+      if (_category == name) _category = next;
+      if (_draftCategory == name) _draftCategory = next;
+      if (_searchCtrl.text.isNotEmpty && _visible.isEmpty) _searchCtrl.clear();
+    });
+    if (_dirtyPresetId != null || _creatingDraft) return;
+    showStudioFeedback(
+      context,
+      delete
+          ? t(
+              '分类已删除，预设已移至未分类',
+              'Category removed. Presets are now uncategorized.',
+            )
+          : t('分类已重命名', 'Category renamed'),
+    );
+  }
+
+  Future<void> _importFromPng() async {
+    final c = widget.controller;
+    final zh = c.strings.zh;
     try {
       final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
       );
-      if (!mounted || file == null) return;
+      if (!mounted || file == null || !identical(c, widget.controller)) return;
       final meta = PngMetadataParser.parse(file.bytes);
-      final parts = PromptTools.splitPromptParts(meta.prompt);
-      final name = file.name.replaceAll(
-        RegExp(r'\.png$', caseSensitive: false),
-        '',
+      if (!await _allowEditorChange() || !mounted) return;
+      _reveal(
+        c.createPresetFromPng(meta, fileName: file.name, group: _category),
       );
-      final p = Preset(
-        id: '',
-        name: name.isEmpty ? (zh ? 'PNG 预设' : 'PNG Preset') : name,
-        style: parts.style,
-        prompt: parts.prompt,
-        quality: parts.quality,
-        negative: meta.negative,
-        model: meta.modelLabel,
-        width: meta.width,
-        height: meta.height,
-        steps: meta.steps,
-        guidance: meta.scale,
-        sampler: meta.sampler,
-        seed: meta.seed,
-        useCoords: meta.useCoords,
-        roles: meta.characters,
-      );
-      widget.controller.upsertPreset(p);
-      setState(() {
-        _creatingDraft = false;
-        _editingPresetId = widget.controller.presets.first.id;
-      });
-      if (!mounted) return;
       showStudioFeedback(
         context,
         zh ? '已从 PNG 解析并创建预设' : 'Preset created from PNG',
@@ -2580,58 +2729,37 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
-    final q = _searchCtrl.text.trim().toLowerCase();
-
-    final groups =
-        c.presets
-            .map((p) => (p.group ?? '').trim())
-            .where((g) => g.isNotEmpty)
-            .toSet()
-            .toList()
-          ..sort();
-
-    final visible =
-        c.presets.where((p) {
-          if (_pinnedOnly && !p.pinned) return false;
-          if (_selectedGroup.isNotEmpty &&
-              (p.group ?? '').trim() != _selectedGroup) {
-            return false;
-          }
-          if (q.isEmpty) return true;
-          return p.name.toLowerCase().contains(q) ||
-              (p.group?.toLowerCase().contains(q) ?? false) ||
-              p.style.toLowerCase().contains(q) ||
-              p.prompt.toLowerCase().contains(q) ||
-              p.negative.toLowerCase().contains(q);
-        }).toList()..sort((a, b) {
-          if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
-          return (b.updatedAt ?? 0).compareTo(a.updatedAt ?? 0);
-        });
-
+    final visible = _visible;
+    final category = _category;
+    final allSelected =
+        visible.isNotEmpty && _selectedIds.length == visible.length;
+    // Keep the active draft even when filtering or reordering the list.
     final selected = _creatingDraft
         ? null
-        : (_editingPresetId != null
-              ? c.presets.where((p) => p.id == _editingPresetId).firstOrNull
-              : (visible.isNotEmpty ? visible.first : null));
+        : (_dirtyPresetId == null
+                  ? visible.where((p) => p.id == _editingPresetId).firstOrNull
+                  : c.presets
+                        .where((p) => p.id == _dirtyPresetId)
+                        .firstOrNull) ??
+              visible.firstOrNull;
 
-    final presetListPane = Material(
-      color: palette.canvasBg,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
-            color: palette.panelBg,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+    final toolbar = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
+          color: palette.panelBg,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [
+              ResponsivePair(
+                minRowWidth: 592, // 620 including the list padding
+                firstFlex: 3,
+                secondFlex: 2,
+                first: Row(
                   children: [
-                    SizedBox(
-                      width: 260,
+                    Expanded(
                       child: TextField(
                         controller: _searchCtrl,
                         decoration: InputDecoration(
@@ -2640,298 +2768,431 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                             size: 15,
                           ),
                           hintText: zh
-                              ? '搜索预设名称、分组或提示词...'
+                              ? '搜索预设名称、分类或提示词...'
                               : 'Search presets...',
+                          suffixIcon: _searchCtrl.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  tooltip: zh ? '清空搜索' : 'Clear search',
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 15,
+                                  ),
+                                  onPressed: () => setState(() {
+                                    _searchCtrl.clear();
+                                    _selectedIds.clear();
+                                  }),
+                                ),
                         ),
-                        onChanged: (_) => setState(() {}),
+                        onChanged: (_) => setState(_selectedIds.clear),
                       ),
                     ),
+                    const SizedBox(width: 6),
                     StudioTopPill(
                       icon: _pinnedOnly
                           ? Icons.star_rounded
                           : Icons.star_border_rounded,
                       label: zh ? '仅看星标' : 'Starred',
                       active: _pinnedOnly,
-                      onTap: () => setState(() => _pinnedOnly = !_pinnedOnly),
+                      onTap: () => setState(() {
+                        _pinnedOnly = !_pinnedOnly;
+                        _selectedIds.clear();
+                      }),
                     ),
+                  ],
+                ),
+                second: Row(
+                  children: [
+                    Expanded(
+                      child: PresetCategoryFilter(
+                        controller: c,
+                        value: category,
+                        onChanged: (next) => setState(() {
+                          _category = next;
+                          _selectedIds.clear();
+                        }),
+                      ),
+                    ),
+                    if (category != null &&
+                        category.isNotEmpty &&
+                        !_batchMode) ...[
+                      IconButton(
+                        tooltip: zh ? '重命名分类' : 'Rename category',
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        onPressed: () =>
+                            _manageCategory(category, delete: false),
+                      ),
+                      IconButton(
+                        tooltip: zh ? '删除分类' : 'Delete category',
+                        icon: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 17,
+                        ),
+                        onPressed: () =>
+                            _manageCategory(category, delete: true),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  StudioTopPill(
+                    icon: Icons.checklist_rounded,
+                    label: _batchMode
+                        ? (zh ? '退出多选' : 'Done')
+                        : (zh ? '批量归类' : 'Organize'),
+                    active: _batchMode,
+                    onTap: () => setState(() {
+                      _batchMode = !_batchMode;
+                      _selectedIds.clear();
+                    }),
+                  ),
+                  if (_batchMode) ...[
+                    TextButton(
+                      onPressed: visible.isEmpty
+                          ? null
+                          : () => setState(() {
+                              _selectedIds.clear();
+                              if (!allSelected) {
+                                _selectedIds.addAll(visible.map((p) => p.id));
+                              }
+                            }),
+                      child: Text(
+                        allSelected
+                            ? (zh ? '取消全选' : 'Deselect all')
+                            : (zh ? '全选当前' : 'Select all'),
+                      ),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: _selectedIds.isEmpty
+                          ? null
+                          : () => _move(
+                              _selectedIds.intersection(
+                                visible.map((p) => p.id).toSet(),
+                              ),
+                            ),
+                      icon: const Icon(
+                        Icons.drive_file_move_outlined,
+                        size: 15,
+                      ),
+                      label: Text(
+                        zh
+                            ? '移至分类 (${_selectedIds.length})'
+                            : 'Move (${_selectedIds.length})',
+                      ),
+                    ),
+                  ] else ...[
                     OutlinedButton.icon(
                       onPressed: _importFromPng,
                       icon: const Icon(Icons.image_search_outlined, size: 14),
                       label: Text(zh ? '从 PNG 建预设' : 'From PNG'),
                     ),
                     OutlinedButton.icon(
-                      onPressed: () {
-                        final created = c.createPresetFromStudio(
-                          name: zh
-                              ? '当前工坊预设 ${c.presets.length + 1}'
-                              : 'Studio Preset ${c.presets.length + 1}',
+                      onPressed: () async {
+                        if (!await _allowEditorChange() || !mounted) return;
+                        _reveal(
+                          c.createPresetFromStudio(
+                            name: zh
+                                ? '当前工坊预设 ${c.presets.length + 1}'
+                                : 'Studio Preset ${c.presets.length + 1}',
+                            group: category,
+                          ),
                         );
-                        setState(() {
-                          _creatingDraft = false;
-                          _editingPresetId = created.id;
-                        });
                       },
                       icon: const Icon(Icons.bookmark_add_outlined, size: 14),
                       label: Text(zh ? '抓取当前创作台' : 'Save Studio'),
                     ),
                     FilledButton.icon(
-                      onPressed: () => setState(() {
-                        _creatingDraft = true;
-                        _editingPresetId = null;
-                        if (MediaQuery.sizeOf(context).width < 860) {
-                          _mobilePane = 1;
-                        }
-                      }),
+                      onPressed: () => _edit(null),
                       icon: const Icon(Icons.add_rounded, size: 15),
                       label: Text(zh ? '新建空白预设' : 'New Preset'),
                     ),
                   ],
-                ),
-                if (groups.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 5,
-                    children: [
-                      _TargetFilterChip(
-                        label: zh ? '全部分组' : 'All Groups',
-                        selected: _selectedGroup.isEmpty,
-                        onTap: () => setState(() => _selectedGroup = ''),
-                      ),
-                      for (final g in groups)
-                        _TargetFilterChip(
-                          label: g,
-                          selected: _selectedGroup == g,
-                          onTap: () => setState(() => _selectedGroup = g),
-                        ),
-                    ],
-                  ),
                 ],
-              ],
-            ),
+              ),
+            ],
           ),
-          Container(height: 1, color: palette.hairline),
-          Expanded(
-            child: visible.isEmpty
-                ? Center(
-                    child: Text(
-                      zh ? '暂无预设' : 'No presets yet',
-                      style: Theme.of(context).textTheme.bodySmall,
+        ),
+        Container(height: 1, color: palette.hairline),
+      ],
+    );
+    final results = visible.isEmpty
+        ? SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Text(
+                _searchCtrl.text.trim().isNotEmpty ||
+                        _category != null ||
+                        _pinnedOnly
+                    ? (zh ? '没有匹配的预设' : 'No matching presets')
+                    : (zh ? '暂无预设' : 'No presets yet'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          )
+        : SliverPadding(
+            padding: const EdgeInsets.all(14),
+            sliver: SliverList.separated(
+              itemCount: visible.length,
+              findItemIndexCallback: listIndexById(visible.map((p) => p.id)),
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (ctx, idx) {
+                final p = visible[idx];
+                final active = _batchMode
+                    ? _selectedIds.contains(p.id)
+                    : !_creatingDraft && selected?.id == p.id;
+                return GestureDetector(
+                  key: ValueKey(p.id),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _batchMode ? _toggleSelected(p.id) : _edit(p.id),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: active ? palette.accentSoft : palette.panelBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: active ? primary : palette.hairline,
+                      ),
                     ),
-                  )
-                : ListView.separated(
-                    padding: const EdgeInsets.all(14),
-                    itemCount: visible.length,
-                    findItemIndexCallback: listIndexById(
-                      visible.map((p) => p.id),
-                    ),
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (ctx, idx) {
-                      final p = visible[idx];
-                      final active = !_creatingDraft && selected?.id == p.id;
-                      return GestureDetector(
-                        key: ValueKey(p.id),
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => setState(() {
-                          _creatingDraft = false;
-                          _editingPresetId = p.id;
-                          if (MediaQuery.sizeOf(context).width < 860) {
-                            _mobilePane = 1;
-                          }
-                        }),
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: active
-                                ? palette.accentSoft
-                                : palette.panelBg,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: active ? primary : palette.hairline,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (_batchMode)
+                              Checkbox(
+                                value: active,
+                                visualDensity: VisualDensity.compact,
+                                onChanged: (_) => _toggleSelected(p.id),
+                              )
+                            else
+                              GestureDetector(
+                                onTap: () => c.togglePresetPin(p.id),
+                                child: Icon(
+                                  p.pinned
+                                      ? Icons.star_rounded
+                                      : Icons.star_border_rounded,
+                                  size: 16,
+                                  color: p.pinned ? primary : palette.mutedText,
+                                ),
+                              ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                p.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
                             ),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  GestureDetector(
-                                    onTap: () => c.togglePresetPin(p.id),
-                                    child: Icon(
-                                      p.pinned
-                                          ? Icons.star_rounded
-                                          : Icons.star_border_rounded,
-                                      size: 16,
-                                      color: p.pinned
-                                          ? primary
-                                          : palette.mutedText,
+                            if ((p.group ?? '').trim().isNotEmpty)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: MediaQuery.sizeOf(ctx).width < 420
+                                      ? 64
+                                      : 128,
+                                ),
+                                child: Tooltip(
+                                  message: p.group!.trim(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2,
                                     ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
+                                    decoration: BoxDecoration(
+                                      color: palette.inputBg,
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: palette.hairline,
+                                      ),
+                                    ),
                                     child: Text(
-                                      p.name,
+                                      p.group!.trim(),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: palette.mutedText,
                                       ),
                                     ),
                                   ),
-                                  if ((p.group ?? '').isNotEmpty)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: palette.inputBg,
-                                        borderRadius: BorderRadius.circular(5),
-                                        border: Border.all(
-                                          color: palette.hairline,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        p.group!,
-                                        style: TextStyle(
-                                          fontSize: 10,
-                                          color: palette.mutedText,
-                                        ),
-                                      ),
-                                    ),
-                                  const SizedBox(width: 8),
-                                  OutlinedButton(
-                                    onPressed: () {
-                                      c.applyPresetToStudio(p);
-                                      c.selectDestination(
-                                        AppDestination.studio,
-                                      );
+                                ),
+                              ),
+                            if (!_batchMode) ...[
+                              const SizedBox(width: 8),
+                              OutlinedButton(
+                                onPressed: () {
+                                  c.applyPresetToStudio(p);
+                                  c.selectDestination(AppDestination.studio);
+                                  showStudioFeedback(
+                                    context,
+                                    zh
+                                        ? '已整套应用预设「${p.name}」'
+                                        : 'Applied "${p.name}"',
+                                  );
+                                },
+                                child: Text(zh ? '整套应用' : 'Apply'),
+                              ),
+                              PopupMenuButton<String>(
+                                tooltip: zh ? '预设操作' : 'Preset actions',
+                                padding: EdgeInsets.zero,
+                                iconSize: 16,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                icon: Icon(
+                                  Icons.more_vert_rounded,
+                                  size: 16,
+                                  color: palette.mutedText,
+                                ),
+                                onSelected: (v) {
+                                  if (v == 'edit') {
+                                    _edit(p.id);
+                                  } else if (v == 'move') {
+                                    _move({p.id});
+                                  } else if (v == 'dup') {
+                                    final dup = c.duplicatePreset(p.id);
+                                    if (dup != null) {
                                       showStudioFeedback(
                                         context,
                                         zh
-                                            ? '已整套应用预设「${p.name}」'
-                                            : 'Applied "${p.name}"',
+                                            ? '已复制预设「${dup.name}」'
+                                            : 'Duplicated "${dup.name}"',
                                       );
-                                    },
-                                    child: Text(zh ? '整套应用' : 'Apply'),
+                                    }
+                                  } else if (v == 'delete') {
+                                    final removed = c.deletePreset(p.id);
+                                    if (removed != null) {
+                                      showDeleteUndo(
+                                        context,
+                                        name: removed.name,
+                                        zh: zh,
+                                        onUndo: () => c.restorePreset(removed),
+                                      );
+                                    }
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  PopupMenuItem(
+                                    value: 'edit',
+                                    child: Text(zh ? '编辑详情' : 'Edit'),
                                   ),
-                                  PopupMenuButton<String>(
-                                    tooltip: zh ? '预设操作' : 'Preset actions',
-                                    padding: EdgeInsets.zero,
-                                    iconSize: 16,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 26,
-                                      minHeight: 26,
+                                  PopupMenuItem(
+                                    value: 'move',
+                                    child: Text(
+                                      zh ? '移至分类' : 'Move to category',
                                     ),
-                                    icon: Icon(
-                                      Icons.more_vert_rounded,
-                                      size: 16,
-                                      color: palette.mutedText,
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'dup',
+                                    child: Text(zh ? '复制一份' : 'Duplicate'),
+                                  ),
+                                  const PopupMenuDivider(),
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: Text(
+                                      zh ? '删除预设' : 'Delete',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                      ),
                                     ),
-                                    onSelected: (v) {
-                                      if (v == 'edit') {
-                                        setState(() {
-                                          _creatingDraft = false;
-                                          _editingPresetId = p.id;
-                                          _mobilePane = 1;
-                                        });
-                                      } else if (v == 'dup') {
-                                        final dup = c.duplicatePreset(p.id);
-                                        if (dup != null) {
-                                          showStudioFeedback(
-                                            context,
-                                            zh
-                                                ? '已复制预设「${dup.name}」'
-                                                : 'Duplicated "${dup.name}"',
-                                          );
-                                        }
-                                      } else if (v == 'delete') {
-                                        final removed = c.deletePreset(p.id);
-                                        if (removed != null) {
-                                          showDeleteUndo(
-                                            context,
-                                            name: removed.name,
-                                            zh: zh,
-                                            onUndo: () =>
-                                                c.restorePreset(removed),
-                                          );
-                                        }
-                                      }
-                                    },
-                                    itemBuilder: (_) => [
-                                      PopupMenuItem(
-                                        value: 'edit',
-                                        child: Text(zh ? '编辑详情' : 'Edit'),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'dup',
-                                        child: Text(zh ? '复制一份' : 'Duplicate'),
-                                      ),
-                                      const PopupMenuDivider(),
-                                      PopupMenuItem(
-                                        value: 'delete',
-                                        child: Text(
-                                          zh ? '删除预设' : 'Delete',
-                                          style: TextStyle(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .error,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 5),
-                              Text(
-                                '${p.model.isEmpty ? 'V4.5 Full' : NaiModel.fromIdOrLabel(p.model).shortLabel} · ${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'} · CFG ${p.guidance ?? 5.0}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
-                                style: StudioFonts.monoStyle(
-                                  size: 10.5,
-                                  color: palette.mutedText,
-                                ),
-                              ),
-                              if (p.combinedPositive.isNotEmpty) ...[
-                                const SizedBox(height: 5),
-                                Text(
-                                  p.combinedPositive,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: StudioFonts.monoStyle(
-                                    size: 11,
-                                    color: palette.mutedText,
-                                  ),
-                                ),
-                              ],
                             ],
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          '${p.model.isEmpty ? 'V4.5 Full' : NaiModel.fromIdOrLabel(p.model).shortLabel} · ${p.width ?? 832}×${p.height ?? 1216} · ${p.steps ?? 28}${zh ? '步' : ' steps'} · CFG ${p.guidance ?? 5.0}${p.roles.isNotEmpty ? ' · ${p.roles.length}${zh ? '角色' : ' roles'}' : ''}',
+                          style: StudioFonts.monoStyle(
+                            size: 10.5,
+                            color: palette.mutedText,
                           ),
                         ),
-                      );
-                    },
+                        if (p.combinedPositive.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            p.combinedPositive,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: StudioFonts.monoStyle(
+                              size: 11,
+                              color: palette.mutedText,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-          ),
+                );
+              },
+            ),
+          );
+
+    // Keep search and actions reachable when a phone keyboard leaves less
+    // room than the toolbar needs. Results remain lazily built.
+    Widget presetListPane({required bool compact}) {
+      final list = CustomScrollView(
+        slivers: [
+          if (compact) SliverToBoxAdapter(child: toolbar),
+          results,
         ],
-      ),
-    );
+      );
+      return Material(
+        color: palette.canvasBg,
+        child: compact
+            ? list
+            : Column(
+                children: [
+                  toolbar,
+                  Expanded(child: list),
+                ],
+              ),
+      );
+    }
 
     final presetEditorPane = Material(
+      key: _editorHostKey,
       color: palette.panelBg,
-      child: _PresetFullEditorPane(
-        key: ValueKey(
-          _creatingDraft ? 'draft-preset' : (selected?.id ?? 'none'),
+      child: LayoutBuilder(
+        builder: (_, box) => _PresetFullEditorPane(
+          key: _draftKey ?? ValueKey(selected?.id),
+          compact:
+              box.maxHeight < 220 && View.of(context).viewInsets.bottom > 0,
+          controller: c,
+          preset: selected,
+          isNewDraft: _creatingDraft,
+          initialCategory: _draftCategory,
+          onEditStarted: () {
+            _dirtyPresetId = selected?.id;
+            _draftEdited = _creatingDraft;
+          },
+          onDuplicate: () async {
+            if (selected == null || !await _allowEditorChange() || !mounted) {
+              return;
+            }
+            final dup = c.duplicatePreset(selected.id);
+            if (dup != null) _reveal(dup);
+          },
+          onSaved: _reveal,
+          onDeleted: () => setState(() {
+            _draftKey = null;
+            _dirtyPresetId = null;
+            _editingPresetId = null;
+            _mobilePane = 0;
+          }),
         ),
-        controller: c,
-        preset: selected,
-        isNewDraft: _creatingDraft,
-        onSaved: (id) => setState(() {
-          _creatingDraft = false;
-          _editingPresetId = id;
-        }),
-        onDeleted: () => setState(() {
-          _creatingDraft = false;
-          _editingPresetId = null;
-        }),
       ),
     );
 
@@ -2950,15 +3211,31 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                 child: StudioSegment<int>(
                   compact: true,
                   items: [
-                    (value: 0, icon: null, label: zh ? '预设列表' : 'Presets'),
+                    (value: 0, icon: null, label: zh ? '预设列表' : 'List'),
                     (value: 1, icon: null, label: zh ? '编辑预设' : 'Editor'),
                   ],
                   selected: _mobilePane,
-                  onChanged: (v) => setState(() => _mobilePane = v),
+                  onChanged: (v) {
+                    FocusScope.of(context).unfocus();
+                    setState(() => _mobilePane = v);
+                  },
                 ),
               ),
               Expanded(
-                child: _mobilePane == 1 ? presetEditorPane : presetListPane,
+                child: IndexedStack(
+                  index: _mobilePane,
+                  sizing: StackFit.expand,
+                  children: [
+                    ExcludeFocus(
+                      excluding: _mobilePane != 0,
+                      child: presetListPane(compact: true),
+                    ),
+                    ExcludeFocus(
+                      excluding: _mobilePane != 1,
+                      child: presetEditorPane,
+                    ),
+                  ],
+                ),
               ),
             ],
           );
@@ -2966,7 +3243,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: presetListPane),
+            Expanded(child: presetListPane(compact: false)),
             Container(width: 1, color: palette.hairline),
             SizedBox(width: 460, child: presetEditorPane),
           ],
@@ -2979,37 +3256,48 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
 class _PresetFullEditorPane extends StatefulWidget {
   const _PresetFullEditorPane({
     super.key,
+    required this.compact,
     required this.controller,
     required this.preset,
     required this.isNewDraft,
+    required this.initialCategory,
+    required this.onEditStarted,
+    required this.onDuplicate,
     required this.onSaved,
     required this.onDeleted,
   });
 
   final AppController controller;
   final Preset? preset;
+  final bool compact;
   final bool isNewDraft;
-  final ValueChanged<String> onSaved;
+  final String? initialCategory;
+  final VoidCallback onEditStarted;
+  final VoidCallback onDuplicate;
+  final ValueChanged<Preset> onSaved;
   final VoidCallback onDeleted;
+
+  String get category =>
+      (isNewDraft ? initialCategory : preset?.group)?.trim() ?? '';
 
   @override
   State<_PresetFullEditorPane> createState() => _PresetFullEditorPaneState();
 }
 
 class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _groupCtrl;
-  late final TextEditingController _styleCtrl;
-  late final TextEditingController _promptCtrl;
-  late final TextEditingController _qualityCtrl;
-  late final TextEditingController _negCtrl;
-  late final TextEditingController _widthCtrl;
-  late final TextEditingController _heightCtrl;
-  late final TextEditingController _stepsCtrl;
-  late final TextEditingController _cfgCtrl;
-  late final TextEditingController _seedCtrl;
-  late final TextEditingController _dirTplCtrl;
-  late final TextEditingController _fileTplCtrl;
+  final _nameCtrl = TextEditingController();
+  final _groupCtrl = TextEditingController();
+  final _styleCtrl = TextEditingController();
+  final _promptCtrl = TextEditingController();
+  final _qualityCtrl = TextEditingController();
+  final _negCtrl = TextEditingController();
+  final _widthCtrl = TextEditingController();
+  final _heightCtrl = TextEditingController();
+  final _stepsCtrl = TextEditingController();
+  final _cfgCtrl = TextEditingController();
+  final _seedCtrl = TextEditingController();
+  final _dirTplCtrl = TextEditingController();
+  final _fileTplCtrl = TextEditingController();
 
   late NaiModel _model;
   late NaiSampler _sampler;
@@ -3017,48 +3305,74 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
   late bool _qualityToggle;
   bool _dirty = false;
 
+  void _markDirty() {
+    if (!_dirty) widget.onEditStarted();
+    _dirty = true;
+  }
+
+  // The form displays defaults even for partial presets imported from PNG
+  // or Chrome. Only write a default back if the user has edited that field.
+  Map<TextEditingController, String> _fields = {};
+
+  void _loadFields([Preset? previous]) {
+    final p = widget.preset;
+    final next = {
+      _nameCtrl: p?.name ?? '',
+      _groupCtrl: widget.category,
+      _styleCtrl: p?.style ?? '',
+      _promptCtrl: p?.prompt ?? '',
+      _qualityCtrl: p?.quality ?? '',
+      _negCtrl: p?.negative ?? '',
+      _widthCtrl: (p?.width ?? 832).toString(),
+      _heightCtrl: (p?.height ?? 1216).toString(),
+      _stepsCtrl: (p?.steps ?? 28).toString(),
+      _cfgCtrl: (p?.guidance ?? 5.0).toString(),
+      _seedCtrl: p?.seed?.toString() ?? '',
+      _dirTplCtrl: p?.customDirTemplate ?? '',
+      _fileTplCtrl: p?.customFileTemplate ?? '',
+    };
+    next.forEach((field, value) {
+      if (_dirty && field.text != _fields[field]) return;
+      if (field.text != value) field.text = value;
+    });
+    _fields = next;
+    if (!_dirty || _model == NaiModel.fromIdOrLabel(previous?.model ?? '')) {
+      _model = NaiModel.fromIdOrLabel(p?.model ?? '');
+    }
+    if (!_dirty ||
+        _sampler == NaiSampler.fromIdOrLabel(previous?.sampler ?? '')) {
+      _sampler = NaiSampler.fromIdOrLabel(p?.sampler ?? '');
+    }
+    if (!_dirty || _pinned == (previous?.pinned ?? false)) {
+      _pinned = p?.pinned ?? false;
+    }
+    if (!_dirty || _qualityToggle == (previous?.qualityToggle ?? true)) {
+      _qualityToggle = p?.qualityToggle ?? true;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    final p = widget.preset;
-    _nameCtrl = TextEditingController(text: p?.name ?? '');
-    _groupCtrl = TextEditingController(text: p?.group ?? '');
-    _styleCtrl = TextEditingController(text: p?.style ?? '');
-    _promptCtrl = TextEditingController(text: p?.prompt ?? '');
-    _qualityCtrl = TextEditingController(text: p?.quality ?? '');
-    _negCtrl = TextEditingController(text: p?.negative ?? '');
-    _widthCtrl = TextEditingController(text: (p?.width ?? 832).toString());
-    _heightCtrl = TextEditingController(text: (p?.height ?? 1216).toString());
-    _stepsCtrl = TextEditingController(text: (p?.steps ?? 28).toString());
-    _cfgCtrl = TextEditingController(text: (p?.guidance ?? 5.0).toString());
-    _seedCtrl = TextEditingController(text: p?.seed?.toString() ?? '');
-    _dirTplCtrl = TextEditingController(text: p?.customDirTemplate ?? '');
-    _fileTplCtrl = TextEditingController(text: p?.customFileTemplate ?? '');
-    _model = p != null && p.model.isNotEmpty
-        ? NaiModel.fromIdOrLabel(p.model)
-        : NaiModel.v45Full;
-    _sampler = p != null && p.sampler.isNotEmpty
-        ? NaiSampler.fromIdOrLabel(p.sampler)
-        : NaiSampler.eulerAncestral;
-    _pinned = p?.pinned ?? false;
-    _qualityToggle = p?.qualityToggle ?? true;
+    _loadFields();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PresetFullEditorPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A move or sync can update the open preset. Keep the local edits and
+    // refresh untouched fields, including category, from the new version.
+    if (oldWidget.preset != widget.preset ||
+        oldWidget.category != widget.category) {
+      _loadFields(oldWidget.preset);
+    }
   }
 
   @override
   void dispose() {
-    _nameCtrl.dispose();
-    _groupCtrl.dispose();
-    _styleCtrl.dispose();
-    _promptCtrl.dispose();
-    _qualityCtrl.dispose();
-    _negCtrl.dispose();
-    _widthCtrl.dispose();
-    _heightCtrl.dispose();
-    _stepsCtrl.dispose();
-    _cfgCtrl.dispose();
-    _seedCtrl.dispose();
-    _dirTplCtrl.dispose();
-    _fileTplCtrl.dispose();
+    for (final field in _fields.keys) {
+      field.dispose();
+    }
     super.dispose();
   }
 
@@ -3072,40 +3386,56 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
       return;
     }
     final base = widget.preset ?? const Preset(id: '', name: '');
-    final seedStr = _seedCtrl.text.trim();
-    final updated = base.copyWith(
-      name: _nameCtrl.text.trim(),
-      group: _groupCtrl.text.trim().isEmpty ? null : _groupCtrl.text.trim(),
-      clearGroup: _groupCtrl.text.trim().isEmpty,
-      pinned: _pinned,
-      style: _styleCtrl.text.trim(),
-      prompt: _promptCtrl.text.trim(),
-      quality: _qualityCtrl.text.trim(),
-      negative: _negCtrl.text.trim(),
-      model: _model.id,
-      width: int.tryParse(_widthCtrl.text.trim()) ?? 832,
-      height: int.tryParse(_heightCtrl.text.trim()) ?? 1216,
-      steps: int.tryParse(_stepsCtrl.text.trim()) ?? 28,
-      guidance: double.tryParse(_cfgCtrl.text.trim()) ?? 5.0,
-      sampler: _sampler.id,
-      seed: seedStr.isEmpty ? null : int.tryParse(seedStr),
-      clearSeed: seedStr.isEmpty,
-      qualityToggle: _qualityToggle,
-      customDirTemplate: _dirTplCtrl.text.trim().isEmpty
-          ? null
-          : _dirTplCtrl.text.trim(),
-      customFileTemplate: _fileTplCtrl.text.trim().isEmpty
-          ? null
-          : _fileTplCtrl.text.trim(),
-    );
-    c.upsertPreset(updated);
-    final saved = c.presets.firstWhere(
-      (p) =>
-          p.id == updated.id || (updated.id.isEmpty && p.name == updated.name),
-      orElse: () => updated,
+    final isNew = widget.isNewDraft;
+    bool changed(TextEditingController field) =>
+        isNew || field.text != _fields[field];
+    String? edit(TextEditingController field) =>
+        changed(field) ? field.text.trim() : null;
+    final group = edit(_groupCtrl);
+    final seed = edit(_seedCtrl);
+    final saved = c.upsertPreset(
+      base.copyWith(
+        name: edit(_nameCtrl),
+        group: group,
+        clearGroup: group == '',
+        pinned: _pinned,
+        style: edit(_styleCtrl),
+        prompt: edit(_promptCtrl),
+        quality: edit(_qualityCtrl),
+        negative: edit(_negCtrl),
+        model: isNew || _model != NaiModel.fromIdOrLabel(base.model)
+            ? _model.id
+            : null,
+        width: changed(_widthCtrl)
+            ? int.tryParse(_widthCtrl.text.trim()) ?? 832
+            : null,
+        height: changed(_heightCtrl)
+            ? int.tryParse(_heightCtrl.text.trim()) ?? 1216
+            : null,
+        steps: changed(_stepsCtrl)
+            ? int.tryParse(_stepsCtrl.text.trim()) ?? 28
+            : null,
+        guidance: changed(_cfgCtrl)
+            ? double.tryParse(_cfgCtrl.text.trim()) ?? 5.0
+            : null,
+        sampler: isNew || _sampler != NaiSampler.fromIdOrLabel(base.sampler)
+            ? _sampler.id
+            : null,
+        seed: seed == null ? null : int.tryParse(seed),
+        clearSeed: seed == '',
+        qualityToggle: isNew || _qualityToggle != (base.qualityToggle ?? true)
+            ? _qualityToggle
+            : null,
+        customDirTemplate: _dirTplCtrl.text.trim().isEmpty
+            ? null
+            : edit(_dirTplCtrl),
+        customFileTemplate: _fileTplCtrl.text.trim().isEmpty
+            ? null
+            : edit(_fileTplCtrl),
+      ),
     );
     setState(() => _dirty = false);
-    widget.onSaved(saved.id);
+    widget.onSaved(saved);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         duration: const Duration(milliseconds: 1400),
@@ -3135,38 +3465,39 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Container(
-          height: 40,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            border: Border(bottom: BorderSide(color: palette.hairline)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  widget.isNewDraft
-                      ? (zh ? '新建整套预设' : 'New Preset')
-                      : (zh ? '编辑预设详情' : 'Edit Preset'),
-                  style: Theme.of(context).textTheme.titleSmall,
+        if (!widget.compact)
+          Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: palette.hairline)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.isNewDraft
+                        ? (zh ? '新建整套预设' : 'New Preset')
+                        : (zh ? '编辑预设详情' : 'Edit Preset'),
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
                 ),
-              ),
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                iconSize: 17,
-                tooltip: zh ? '星标收藏' : 'Star',
-                onPressed: () => setState(() {
-                  _pinned = !_pinned;
-                  _dirty = true;
-                }),
-                icon: Icon(
-                  _pinned ? Icons.star_rounded : Icons.star_border_rounded,
-                  color: _pinned ? primary : palette.mutedText,
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 17,
+                  tooltip: zh ? '星标收藏' : 'Star',
+                  onPressed: () => setState(() {
+                    _pinned = !_pinned;
+                    _markDirty();
+                  }),
+                  icon: Icon(
+                    _pinned ? Icons.star_rounded : Icons.star_border_rounded,
+                    color: _pinned ? primary : palette.mutedText,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
         Expanded(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(14),
@@ -3174,21 +3505,20 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 ResponsivePair(
-                  minRowWidth: 340,
+                  minRowWidth: 380,
                   spacing: 8,
-                  firstFlex: 2,
                   secondFlex: 1,
                   first: TextField(
                     controller: _nameCtrl,
                     decoration: InputDecoration(
                       labelText: zh ? '预设名称' : 'Preset Name',
                     ),
-                    onChanged: (_) => setState(() => _dirty = true),
+                    onChanged: (_) => setState(_markDirty),
                   ),
-                  second: TextField(
-                    controller: _groupCtrl,
-                    decoration: InputDecoration(labelText: zh ? '分组' : 'Group'),
-                    onChanged: (_) => setState(() => _dirty = true),
+                  second: PresetCategoryField(
+                    controller: c,
+                    textController: _groupCtrl,
+                    onChanged: (_) => setState(_markDirty),
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -3203,7 +3533,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   decoration: InputDecoration(
                     labelText: zh ? '画风词 (Style)' : 'Style Tags',
                   ),
-                  onChanged: (_) => setState(() => _dirty = true),
+                  onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -3217,7 +3547,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   decoration: InputDecoration(
                     labelText: zh ? '主体提示词 (Subject Prompt)' : 'Main Prompt',
                   ),
-                  onChanged: (_) => setState(() => _dirty = true),
+                  onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -3231,7 +3561,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   decoration: InputDecoration(
                     labelText: zh ? '画质词 (Quality)' : 'Quality Tags',
                   ),
-                  onChanged: (_) => setState(() => _dirty = true),
+                  onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -3245,7 +3575,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   decoration: InputDecoration(
                     labelText: zh ? '负面提示词 (Undesired Content)' : 'Negative',
                   ),
-                  onChanged: (_) => setState(() => _dirty = true),
+                  onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 12),
                 Container(height: 1, color: palette.hairline),
@@ -3275,7 +3605,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       if (v != null) {
                         setState(() {
                           _model = v;
-                          _dirty = true;
+                          _markDirty();
                         });
                       }
                     },
@@ -3301,7 +3631,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       if (v != null) {
                         setState(() {
                           _sampler = v;
-                          _dirty = true;
+                          _markDirty();
                         });
                       }
                     },
@@ -3317,7 +3647,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                         color: Theme.of(context).colorScheme.onSurface,
                       ),
                       decoration: InputDecoration(labelText: zh ? '宽' : 'W'),
-                      onChanged: (_) => setState(() => _dirty = true),
+                      onChanged: (_) => setState(_markDirty),
                     );
                     final hField = TextField(
                       controller: _heightCtrl,
@@ -3326,7 +3656,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                         color: Theme.of(context).colorScheme.onSurface,
                       ),
                       decoration: InputDecoration(labelText: zh ? '高' : 'H'),
-                      onChanged: (_) => setState(() => _dirty = true),
+                      onChanged: (_) => setState(_markDirty),
                     );
                     final stepsField = TextField(
                       controller: _stepsCtrl,
@@ -3337,7 +3667,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       decoration: InputDecoration(
                         labelText: zh ? '步数' : 'Steps',
                       ),
-                      onChanged: (_) => setState(() => _dirty = true),
+                      onChanged: (_) => setState(_markDirty),
                     );
                     final cfgField = TextField(
                       controller: _cfgCtrl,
@@ -3346,7 +3676,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                         color: Theme.of(context).colorScheme.onSurface,
                       ),
                       decoration: const InputDecoration(labelText: 'CFG'),
-                      onChanged: (_) => setState(() => _dirty = true),
+                      onChanged: (_) => setState(_markDirty),
                     );
                     if (box.maxWidth < 360) {
                       return Column(
@@ -3396,14 +3726,14 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     decoration: InputDecoration(
                       labelText: zh ? '固定 Seed（空=随机）' : 'Seed (blank=random)',
                     ),
-                    onChanged: (_) => setState(() => _dirty = true),
+                    onChanged: (_) => setState(_markDirty),
                   ),
                   second: StudioSwitchRow(
                     label: zh ? '自动质量标签' : 'Quality Tags',
                     value: _qualityToggle,
                     onChanged: (v) => setState(() {
                       _qualityToggle = v;
-                      _dirty = true;
+                      _markDirty();
                     }),
                   ),
                 ),
@@ -3418,7 +3748,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       labelText: zh ? '专属存图子目录（可选）' : 'Custom Subfolder',
                       hintText: '{date}/{preset}',
                     ),
-                    onChanged: (_) => setState(() => _dirty = true),
+                    onChanged: (_) => setState(_markDirty),
                   ),
                   second: TextField(
                     controller: _fileTplCtrl,
@@ -3426,7 +3756,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       labelText: zh ? '专属文件名模板（可选）' : 'Custom Filename',
                       hintText: '{time}_seed{seed}_{index}',
                     ),
-                    onChanged: (_) => setState(() => _dirty = true),
+                    onChanged: (_) => setState(_markDirty),
                   ),
                 ),
               ],
@@ -3434,7 +3764,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
           ),
         ),
         Container(
-          padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+          padding: widget.compact
+              ? const EdgeInsets.symmetric(horizontal: 12)
+              : const EdgeInsets.fromLTRB(12, 9, 12, 10),
           decoration: BoxDecoration(
             color: palette.sidebarBg,
             border: Border(top: BorderSide(color: palette.hairline)),
@@ -3443,7 +3775,13 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
             alignment: MainAxisAlignment.spaceBetween,
             overflowAlignment: OverflowBarAlignment.end,
             children: [
-              if (p == null)
+              if (widget.compact)
+                IconButton(
+                  tooltip: zh ? '收起键盘' : 'Hide keyboard',
+                  icon: const Icon(Icons.keyboard_hide_outlined, size: 18),
+                  onPressed: () => FocusScope.of(context).unfocus(),
+                )
+              else if (p == null)
                 const SizedBox.shrink()
               else
                 Wrap(
@@ -3471,10 +3809,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     ),
                     IconButton(
                       tooltip: zh ? '复制一份' : 'Duplicate',
-                      onPressed: () {
-                        final dup = c.duplicatePreset(p.id);
-                        if (dup != null) widget.onSaved(dup.id);
-                      },
+                      onPressed: widget.onDuplicate,
                       icon: const Icon(Icons.copy_rounded, size: 16),
                     ),
                     OutlinedButton(
