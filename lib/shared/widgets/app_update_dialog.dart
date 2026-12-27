@@ -9,9 +9,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
-import '../../core/theme/app_theme.dart';
-
-part 'app_update_tasks.dart';
+import 'app_update_tasks.dart';
 
 class _UpdateDialogProgress {
   const _UpdateDialogProgress({
@@ -143,7 +141,7 @@ abstract final class AppUpdateDialog {
             builder: (ctx, _) {
               final zh = controller.strings.zh;
               final progress = state.value;
-              final tasks = _UpdateTask.active(controller);
+              final tasks = AppTaskProgress.active(controller);
               final loading = progress.downloading;
               final totalMb = (update.size / 1048576).toStringAsFixed(1);
               final gotMb = (progress.received / 1048576).toStringAsFixed(1);
@@ -234,7 +232,8 @@ abstract final class AppUpdateDialog {
                           ? null
                           : () async {
                               if (state.value.downloading ||
-                                  _UpdateTask.active(controller).isNotEmpty) {
+                                  AppTaskProgress.active(controller)
+                                      .isNotEmpty) {
                                 return;
                               }
                               var keepOpen = false;
@@ -273,7 +272,8 @@ abstract final class AppUpdateDialog {
                                 if (!ctx.mounted) return;
                                 // A background sync can start during the download.
                                 // Keep the verified file and recheck it on the next tap.
-                                if (_UpdateTask.active(controller).isNotEmpty) {
+                                if (AppTaskProgress.active(controller)
+                                    .isNotEmpty) {
                                   keepOpen = true;
                                   state.value = _UpdateDialogProgress(
                                     downloadedFile: file,

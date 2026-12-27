@@ -475,8 +475,8 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.settings,
       '自动存图和 Google Drive 同步',
       'Auto-save and Google Drive sync',
-      '在「存图与 Drive」设置本地目录和文件名模板，手机使用应用目录。连接 Drive 后可分别同步词库、统计和原图。遇到冲突选「每次询问」逐项比较。从同步历史恢复后会暂停自动同步，核对后手动同步。',
-      'In Save & Drive set a folder and filename template. Phones use app storage. Connect Drive and choose library, usage or original image uploads separately. Choose Ask each time to review conflicts. Restoring history pauses auto-sync until you review and sync again.',
+      '在「存图与 Drive」设置本地目录和文件名模板，手机使用应用目录。连接 Drive 后可分别同步词库、统计和原图。点顶栏账号旁的同步图标查看进度和上次同步时间。手机顶栏空间不足时，可从「设置 → 存图与 Drive」查看。遇到冲突选「每次询问」逐项比较。从同步历史恢复后会暂停自动同步，核对后手动同步。',
+      'In Save & Drive set a folder and filename template. Phones use app storage. Connect Drive and choose library, usage or original image uploads separately. Select the sync icon next to your account for progress and the last sync time. On narrow phones, open Settings → Save & Drive. Choose Ask each time to review conflicts. Restoring history pauses auto-sync until you review and sync again.',
     ),
     const _Topic(
       _Section.settings,

@@ -1,23 +1,24 @@
-part of 'app_update_dialog.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../core/theme/app_theme.dart';
 
 /// Keep the install guard and its explanations in sync. Only task categories
 /// and counts belong here, never filenames, private book titles or Drive paths.
-class _UpdateTask {
-  const _UpdateTask(this.id, this.label, {this.fraction, this.detail});
+class AppTaskProgress {
+  const AppTaskProgress(this.id, this.label, {this.fraction, this.detail});
   final String id, label;
   final double? fraction;
   final String? detail;
 
-  static List<_UpdateTask> active(AppController c) {
+  static List<AppTaskProgress> driveTasks(AppController c) {
     final t = c.strings.t;
     final p = c.driveTaskProgress.value;
     final pending = c.pendingDriveUploads;
-    final batch = c.batchProgressTotal;
-    final current = c.batchProgressCurrent;
     return [
       if (c.isSyncingDrive) _drive(c, p),
       if (c.isSyncingCloudImages)
-        _UpdateTask(
+        AppTaskProgress(
           'gallery',
           t('下载云端画廊原图', 'Downloading Drive gallery images'),
           detail: p.galleryTotal > 0
@@ -29,7 +30,7 @@ class _UpdateTask {
           fraction: _ratio(p.galleryChecked, p.galleryTotal),
         ),
       if (pending > 0)
-        _UpdateTask(
+        AppTaskProgress(
           'upload',
           t('上传生成图片到 Drive', 'Uploading generated images to Drive'),
           detail: p.uploadTotal >= pending
@@ -43,17 +44,26 @@ class _UpdateTask {
               : null,
         ),
       if (c.isMigratingDrive)
-        _UpdateTask(
+        AppTaskProgress(
           'migrate',
           t('迁移 Drive 旧版目录', 'Migrating legacy Drive folders'),
         ),
       if (c.isConnectingDrive)
-        _UpdateTask(
+        AppTaskProgress(
           'connect',
           t('连接 Google Drive', 'Connecting to Google Drive'),
         ),
+    ];
+  }
+
+  static List<AppTaskProgress> active(AppController c) {
+    final t = c.strings.t;
+    final batch = c.batchProgressTotal;
+    final current = c.batchProgressCurrent;
+    return [
+      ...driveTasks(c),
       if (c.isGenerating)
-        _UpdateTask(
+        AppTaskProgress(
           'image',
           t('生成或处理图片', 'Generating or editing images'),
           detail: batch > 1 && current > 0
@@ -65,16 +75,16 @@ class _UpdateTask {
           fraction: batch > 1 ? _ratio(current - 1, batch) : null,
         ),
       if (c.isGeneratingStory)
-        _UpdateTask('story', t('续写故事', 'Continuing the story')),
+        AppTaskProgress('story', t('续写故事', 'Continuing the story')),
       if (c.isConvertingAi)
-        _UpdateTask('convert', t('AI 转换提示词', 'Converting prompts')),
+        AppTaskProgress('convert', t('AI 转换提示词', 'Converting prompts')),
     ];
   }
 
   static double? _ratio(int done, int total) =>
       total > 0 ? (done / total).clamp(0.0, 1.0) : null;
 
-  static _UpdateTask _drive(AppController c, DriveTaskProgress p) {
+  static AppTaskProgress _drive(AppController c, DriveTaskProgress p) {
     final t = c.strings.t;
     final contents = [
       if (c.drive.syncConfig) t('词库、预设和故事', 'library, presets and stories'),
@@ -130,7 +140,7 @@ class _UpdateTask {
       if (estimate != null)
         t('约 ${(estimate * 100).round()}%', '~${(estimate * 100).round()}%'),
     ].join(' · ');
-    return _UpdateTask(
+    return AppTaskProgress(
       'drive',
       'Drive · $step',
       detail: detail,

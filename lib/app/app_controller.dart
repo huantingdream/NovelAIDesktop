@@ -322,6 +322,8 @@ class AppController extends ChangeNotifier {
   bool _isConnectingDrive = false;
   String? _pendingDriveAuthUrl;
   bool _isSyncingDrive = false;
+  int _driveSyncEpoch = 0;
+  DriveSyncIssue? _driveConfigIssue, _driveStatsIssue;
   final _driveTaskProgress = ValueNotifier(const DriveTaskProgress());
   int _pendingDriveUploads = 0;
   Object _anonymousGrant = Object();
@@ -677,6 +679,7 @@ class AppController extends ChangeNotifier {
   bool get isConnectingDrive => _isConnectingDrive;
   String? get pendingDriveAuthUrl => _pendingDriveAuthUrl;
   bool get isSyncingDrive => _isSyncingDrive;
+  DriveSyncIssue? get driveSyncIssue => _driveConfigIssue ?? _driveStatsIssue;
   ValueListenable<DriveTaskProgress> get driveTaskProgress =>
       _driveTaskProgress;
   int get pendingDriveUploads => _pendingDriveUploads;
@@ -732,6 +735,7 @@ class AppController extends ChangeNotifier {
     _textBaseUrl = state.textBaseUrl;
     _subscription = state.subscription;
     _archive = state.archive;
+    _invalidateDriveSyncStatus();
     _drive = state.drive;
     _proxy = state.proxy;
     NetworkProxyManager.applyConfig(_proxy);
@@ -4888,6 +4892,9 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     try {
       final bound = await _driveService.bindRootFolder(_drive);
+      if (bound.rootFolderId != _drive.rootFolderId) {
+        _invalidateDriveSyncStatus();
+      }
       _drive = bound;
       _driveStatusMessage = '已绑定 Google Drive 目录（${bound.folderPath}/）';
       _restartDriveSyncTimer();
@@ -4987,6 +4994,8 @@ class AppController extends ChangeNotifier {
   }
 
   void updateDriveConfig(GoogleDriveConfig next) {
+    final previous = _drive;
+    final owner = _uploadOwner;
     if (_drive.refreshToken != next.refreshToken ||
         (_drive.refreshToken.isEmpty &&
             _drive.accessToken != next.accessToken)) {
@@ -5003,6 +5012,12 @@ class AppController extends ChangeNotifier {
             resolvedConflictHash: '',
             lastSyncAtMs: 0,
           );
+    if (!sameFolder || owner != _uploadOwner || !_drive.isConnected) {
+      _invalidateDriveSyncStatus();
+    } else if (previous.syncConfig != next.syncConfig ||
+        previous.syncStats != next.syncStats) {
+      _invalidateDriveSyncStatus(remaining: next);
+    }
     _restartDriveSyncTimer();
     notifyListeners();
     unawaited(_persist());
@@ -5042,6 +5057,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         },
         onAuthorized: (authorized) {
+          _invalidateDriveSyncStatus();
           _anonymousGrant = Object();
           // Persist the OAuth grant before binding the folder so transient
           // folder errors do not force the user through browser OAuth again.
@@ -5051,6 +5067,7 @@ class AppController extends ChangeNotifier {
           unawaited(_persist());
         },
       );
+      _invalidateDriveSyncStatus();
       _drive = connected;
       _driveStatusMessage = connected.syncConfig || connected.syncStats
           ? (strings.zh ? '已连接 Google Drive' : 'Google Drive connected')
@@ -5077,6 +5094,7 @@ class AppController extends ChangeNotifier {
   }
 
   void _clearDrive() {
+    _invalidateDriveSyncStatus();
     _anonymousGrant = Object();
     _driveAutoSyncTimer?.cancel();
     _drive = _drive.disconnected();
@@ -6037,6 +6055,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> restoreDriveHistory(DriveHistoryEntry entry) async {
     final start = _drive;
+    final epoch = _driveSyncEpoch;
     if (!_sameSyncSession(start) ||
         !start.syncConfig ||
         _isConnectingDrive ||
@@ -6061,7 +6080,8 @@ class AppController extends ChangeNotifier {
         _storage.buildPortableBackupJson(local),
         beforeSync: true,
       );
-      if (!_sameSyncSession(start) ||
+      if (epoch != _driveSyncEpoch ||
+          !_sameSyncSession(start) ||
           _isGeneratingStory ||
           _syncContents(_syncState()) != baseline) {
         throw GoogleDriveException(
@@ -6080,6 +6100,8 @@ class AppController extends ChangeNotifier {
       _restartDriveSyncTimer();
       _applyDriveConfiguration(restored);
       await _persist(reportFailure: true);
+      if (_disposed || epoch != _driveSyncEpoch) return;
+      _recordDriveSyncIssue(null);
       _driveStatusMessage = strings.zh
           ? '已恢复本机版本并暂停自动同步。检查后点击「立即同步 Drive」发布更改。'
           : 'Restored locally. Auto-sync is paused. Review and use Sync Now to publish.';
@@ -6115,12 +6137,15 @@ class AppController extends ChangeNotifier {
       return skipped;
     }
     final start = _drive;
+    final epoch = _driveSyncEpoch;
     _isSyncingDrive = true;
     if (!silent) _driveStatusMessage = null;
     _reportDriveProgress(phase: DriveSyncPhase.reading);
     if (!_disposed) notifyListeners();
 
-    bool sameSession() => _sameSyncSession(start);
+    // A successful write may assign the device ID for the first time.
+    bool canReport() => !_disposed && epoch == _driveSyncEpoch;
+    bool sameSession() => canReport() && _sameSyncSession(start);
     try {
       var batch = await _driveService.readSyncSnapshots(config: start);
       if (!sameSession() || !_acceptDriveToken(batch.updatedConfig)) {
@@ -6154,12 +6179,17 @@ class AppController extends ChangeNotifier {
         }
         if (!sameSession()) return skipped;
         final selections = choices ?? const <String, DriveConflictPolicy>{};
-        if (selections.isEmpty ||
-            result.details.any(
-              (d) =>
-                  selections[d.key] == null ||
-                  selections[d.key] == DriveConflictPolicy.ask,
-            )) {
+        final unresolved = result.details.where(
+          (d) =>
+              selections[d.key] == null ||
+              selections[d.key] == DriveConflictPolicy.ask,
+        );
+        if (selections.isEmpty || unresolved.isNotEmpty) {
+          _recordDriveSyncIssue(
+            DriveSyncIssue.conflict,
+            config: unresolved.any((d) => !_isUsageRevision(d.key)),
+            stats: unresolved.any((d) => _isUsageRevision(d.key)),
+          );
           _driveStatusMessage = strings.zh
               ? '同步已暂停，发现 ${result.conflicts} 项冲突。点击「立即同步 Drive」选择处理方式。'
               : 'Sync paused for ${result.conflicts} conflicts. Choose Sync Now to resolve them.';
@@ -6185,6 +6215,7 @@ class AppController extends ChangeNotifier {
         }
         if (batch.fileId != latest.fileId ||
             !listEquals(batch.remotePayloads, latest.remotePayloads)) {
+          _recordDriveSyncIssue(DriveSyncIssue.retry);
           _driveStatusMessage = strings.zh ? '核对期间云端数据发生了变化，尚未写入。请重新同步后再确认。' : 'Drive changed during review. Nothing was written. Sync again to review the new version.';
           return skipped;
         }
@@ -6196,6 +6227,7 @@ class AppController extends ChangeNotifier {
         if (!sameSession()) return false;
         if (start.syncConfig) flushStoryEdits?.call();
         if (_syncContents(_syncState()) == baseline) return true;
+        _recordDriveSyncIssue(DriveSyncIssue.retry);
         _driveStatusMessage = strings.zh
             ? '同步期间本地数据有变化，已保留本地修改，请重新同步。'
             : 'Local edits were preserved. Please sync again.';
@@ -6270,16 +6302,21 @@ class AppController extends ChangeNotifier {
         } catch (_) {
           historyAvailable = false;
         }
-        if (!historyAvailable && sameSession()) {
+      }
+      if (canReport()) {
+        if (missingImages > 0) {
+          _recordDriveSyncIssue(DriveSyncIssue.missingImages, stats: false);
+          _driveStatusMessage = strings.zh
+              ? '正文已同步。$missingImages 张故事图片暂不可用，请检查原图或网络后重新同步。'
+              : 'Text synced. $missingImages story images unavailable. Check the originals or connection and sync again.';
+        } else if (!historyAvailable) {
+          _recordDriveSyncIssue(DriveSyncIssue.history, stats: false);
           _driveStatusMessage = strings.zh
               ? 'Drive 同步成功，但未能完整保存本机同步历史。'
               : 'Drive synced, but local history could not be fully saved.';
+        } else {
+          _recordDriveSyncIssue(null);
         }
-      }
-      if (missingImages > 0 && !_disposed) {
-        _driveStatusMessage = strings.zh
-            ? '正文已同步。$missingImages 张故事图片暂不可用，请检查原图或网络后重新同步。'
-            : 'Text synced. $missingImages story images unavailable. Check the originals or connection and sync again.';
       }
       return DriveSyncResult(
         pulledPresets: result.presets,
@@ -6291,7 +6328,10 @@ class AppController extends ChangeNotifier {
         remoteFileCount: count,
       );
     } catch (e) {
-      _driveStatusMessage = e.toString();
+      if (canReport()) {
+        _recordDriveSyncIssue(DriveSyncIssue.failed);
+        _driveStatusMessage = e.toString();
+      }
       if (!silent) rethrow;
       return skipped;
     } finally {

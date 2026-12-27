@@ -1859,8 +1859,9 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (filtered.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2108,8 +2109,9 @@ class _GalleryPageState extends State<GalleryPage> {
     final palette = StudioPalette.of(context);
     if (!c.drive.isConnected) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2142,8 +2144,9 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (!c.drive.hasFullDriveScope && c.cloudImages.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2187,18 +2190,21 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (c.isLoadingCloudImages && c.cloudImages.isEmpty) {
       return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const CircularProgressIndicator(strokeWidth: 2.2),
-            const SizedBox(height: 10),
-            Text(
-              zh
-                  ? '正在扫描 Google Drive 中的历史图片...'
-                  : 'Scanning Google Drive images...',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+        child: SingleChildScrollView(
+          primary: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(strokeWidth: 2.2),
+              const SizedBox(height: 10),
+              Text(
+                zh
+                    ? '正在扫描 Google Drive 中的历史图片...'
+                    : 'Scanning Google Drive images...',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -2207,8 +2213,9 @@ class _GalleryPageState extends State<GalleryPage> {
 
     if (filtered.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [

@@ -26,6 +26,7 @@ import '../settings/settings_page.dart';
 import '../story/story_studio_page.dart';
 import '../studio/draft_recovery_dialog.dart';
 import '../studio/studio_page.dart';
+import 'drive_sync_indicator.dart';
 
 class DesktopShell extends StatefulWidget {
   const DesktopShell({super.key, required this.controller});
@@ -768,7 +769,7 @@ class _FramelessTopBar extends StatelessWidget {
 
     final width = MediaQuery.sizeOf(context).width;
     final compactBar = width < 1040;
-    final showSubtitle = width >= 1080;
+    final showSubtitle = dest != AppDestination.studio && width >= 1080;
 
     return Container(
       height: 42,
@@ -866,24 +867,42 @@ class _FramelessTopBar extends StatelessWidget {
                 ),
               ],
             ],
-          ] else ...[
+          ] else
             Text(dest.label(zh), style: Theme.of(context).textTheme.titleSmall),
-            if (showSubtitle) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  dest.subtitle(zh),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall,
-                ),
-              ),
-            ],
-          ],
+          // A single flexible region absorbs all remaining width, even
+          // when the subtitle is short. Keep the controls pinned to the edge.
           Expanded(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 24),
-              child: const WindowDragArea(child: SizedBox.expand()),
+            child: LayoutBuilder(
+              builder: (context, room) => Row(
+                children: [
+                  Expanded(
+                    child: WindowDragArea(
+                      child: showSubtitle
+                          ? Container(
+                              alignment: Alignment.centerLeft,
+                              padding: const EdgeInsets.only(
+                                left: 8,
+                                right: 24,
+                              ),
+                              child: Text(
+                                dest.subtitle(zh),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall,
+                              ),
+                            )
+                          : const SizedBox.expand(),
+                    ),
+                  ),
+                  if (room.maxWidth >= 88) ...[
+                    DriveSyncIndicator(
+                      controller: controller,
+                      maxWidth: (room.maxWidth / 2).clamp(0.0, 240.0),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
             ),
           ),
           // Tier-differentiated Account & Anlas capsule (Opus Gold / Scroll Violet / Tablet Cyan / Paper Silver)
@@ -1005,6 +1024,7 @@ class _MobileTopBar extends StatelessWidget {
     final dest = controller.destination;
 
     return Container(
+      key: const ValueKey('mobile-top-bar'),
       height: 46,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       color: palette.sidebarBg,
@@ -1098,15 +1118,31 @@ class _MobileTopBar extends StatelessWidget {
             const SizedBox(width: 2),
           ],
           Expanded(
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: TopBarAccountCapsule(
-                isLoggedIn: controller.isLoggedIn,
-                subscription: controller.subscription,
-                showUsage: !controller.subscriptionStale,
-                zh: zh,
-                onTap: () =>
-                    controller.selectDestination(AppDestination.account),
+            child: LayoutBuilder(
+              builder: (context, room) => Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  // The mode switch and undo buttons can leave very little
+                  // space. Reserve the balance and help before adding Drive.
+                  if (room.maxWidth >= DriveSyncIndicator.mobileIconSize + 96)
+                    DriveSyncIndicator(
+                      controller: controller,
+                      mobile: true,
+                      maxWidth: room.maxWidth >= 460
+                          ? 220
+                          : DriveSyncIndicator.mobileIconSize,
+                    ),
+                  Flexible(
+                    child: TopBarAccountCapsule(
+                      isLoggedIn: controller.isLoggedIn,
+                      subscription: controller.subscription,
+                      showUsage: !controller.subscriptionStale,
+                      zh: zh,
+                      onTap: () =>
+                          controller.selectDestination(AppDestination.account),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

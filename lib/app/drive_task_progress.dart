@@ -1,5 +1,9 @@
 part of 'app_controller.dart';
 
+/// Only the outcome of configuration and statistics sync. Never contains
+/// provider errors, account details, paths or the contents of a conflict.
+enum DriveSyncIssue { conflict, retry, failed, missingImages, history }
+
 enum DriveSyncPhase {
   idle,
   reading,
@@ -34,6 +38,23 @@ class DriveTaskProgress {
 }
 
 extension _DriveProgress on AppController {
+  void _recordDriveSyncIssue(
+    DriveSyncIssue? issue, {
+    bool? config,
+    bool? stats,
+  }) {
+    _driveConfigIssue = (config ?? _drive.syncConfig) ? issue : null;
+    _driveStatsIssue = (stats ?? _drive.syncStats) ? issue : null;
+  }
+
+  // A disconnected account can reconnect with the same folder and device IDs
+  // before a pending request settles. Reject its late result in that case too.
+  void _invalidateDriveSyncStatus({GoogleDriveConfig? remaining}) {
+    _driveSyncEpoch++;
+    if (remaining?.syncConfig != true) _driveConfigIssue = null;
+    if (remaining?.syncStats != true) _driveStatsIssue = null;
+  }
+
   /// Read the latest snapshot on every update, including after awaits, so
   /// completing one operation cannot roll back another operation's counters.
   void _reportDriveProgress({

@@ -8,10 +8,13 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
+import 'package:novel_ai_desktop/app/app_destinations.dart';
 import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
+import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
+import 'package:novel_ai_desktop/features/shell/drive_sync_indicator.dart';
 import 'package:novel_ai_desktop/shared/widgets/app_update_dialog.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -78,6 +81,22 @@ class _Controller extends AppController {
     driveTaskProgress.dispose();
     super.dispose();
   }
+}
+
+class _StatusController extends _Controller {
+  _StatusController(super.language);
+
+  @override
+  GoogleDriveConfig drive = GoogleDriveConfig(
+    accessToken: 'test',
+    rootFolderId: 'folder',
+    syncConfig: true,
+    lastSyncAtMs: DateTime(2026, 12, 15, 18, 32).millisecondsSinceEpoch,
+  );
+  @override
+  DriveSyncIssue? driveSyncIssue;
+  @override
+  String get driveStatusMessage => 'Private file name';
 }
 
 Finder _task(String name) => find.byKey(ValueKey('update-task-$name'));
@@ -203,6 +222,82 @@ void main() {
     }
   });
   for (final language in AppLanguage.values) {
+    testWidgets(
+      'Drive indicator shows only sync tasks, live progress and last result (${language.name})',
+      (tester) async {
+        final mobile = DesktopPlatform.isMobile;
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = mobile
+            ? const Size(320, 568)
+            : const Size(960, 640);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final c = _StatusController(language);
+        addTearDown(c.dispose);
+        final t = c.strings.t;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.build(AppThemePreset.obsidian),
+            home: Scaffold(
+              body: ListenableBuilder(
+                listenable: c,
+                builder: (context, _) => DriveSyncIndicator(
+                  controller: c,
+                  maxWidth: mobile ? 44 : 210,
+                  mobile: mobile,
+                ),
+              ),
+            ),
+          ),
+        );
+        final button = find.byKey(const ValueKey('drive-status-button'));
+        if (!mobile) expect(find.text('≈52%  +2'), findsOneWidget);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        _expectText('drive', '3 / 8');
+        _expectText('gallery', '4 / 10');
+        _expectText('upload', '2 / 5');
+        expect(_task('story'), findsNothing);
+        c.driveTaskProgress.value = const DriveTaskProgress(
+          syncPhase: DriveSyncPhase.writing,
+          uploadTotal: 5,
+          galleryChecked: 7,
+          galleryTotal: 10,
+        );
+        await tester.pumpAndSettle();
+        expect(_fraction(tester, 'drive'), 0.84);
+        _expectText('gallery', '7 / 10');
+        c
+          ..isSyncingDrive = false
+          ..isSyncingCloudImages = false
+          ..pendingDriveUploads = 0
+          ..driveSyncIssue = DriveSyncIssue.conflict
+          ..publish();
+        await tester.pumpAndSettle();
+        expect(_task('drive'), findsNothing);
+        final warning = find.text(t('同步冲突待处理', 'Sync conflicts'));
+        expect(warning, findsWidgets);
+        expect(find.textContaining('Private file name'), findsNothing);
+        c
+          ..driveSyncIssue = null
+          ..publish();
+        await tester.pumpAndSettle();
+        expect(warning, findsNothing);
+        expect(find.textContaining('2026-12-15 18:32'), findsOneWidget);
+        await tester.tap(find.text(t('同步设置', 'Drive settings')).hitTestable());
+        await tester.pumpAndSettle();
+        expect(c.destination, AppDestination.settings);
+        expect(c.settingsTabIndex, 1);
+        expect(tester.takeException(), isNull);
+      },
+      variant: const TargetPlatformVariant({
+        TargetPlatform.windows,
+        TargetPlatform.macOS,
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
     testWidgets(
       'Concurrent tasks update in place and finishing only unlocks install (${language.name})',
       (tester) => _dialog(tester, language, (c) async {
