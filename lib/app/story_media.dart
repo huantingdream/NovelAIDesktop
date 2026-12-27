@@ -4,6 +4,7 @@ part of 'app_controller.dart';
 /// pictures, without rolling back unrelated attachments made subsequently.
 typedef _StoryEdit = ({
   StoryBook book,
+  String chapterId,
   List<StoryIllustration> pictures,
   Set<String> appended,
   String cover,
@@ -12,6 +13,82 @@ typedef _StoryEdit = ({
 });
 
 extension StoryMedia on AppController {
+  Future<Uint8List?> readPortrait(String storyId, String id) async {
+    final doc = _stories.where((s) => s.id == storyId).firstOrNull;
+    final image = doc?.illustrations
+        .where((i) => i.id == id && i.isPortrait)
+        .firstOrNull;
+    if (image == null) return null;
+    return _storyAssets.read(image);
+  }
+
+  /// Portraits share the book's verified asset store and Drive transfer path.
+  /// Both IDs matter: a duplicated book can have the same lore entry IDs.
+  Future<StoryIllustration?> attachLorePortrait({
+    required String storyId,
+    required String entryId,
+    Uint8List? bytes,
+    String imagePath = '',
+    String cloudFileId = '',
+  }) async {
+    LorebookEntry? findEntry() => _stories
+        .where((s) => s.id == storyId)
+        .firstOrNull
+        ?.lorebook
+        .where((e) => e.id == entryId)
+        .firstOrNull;
+    if (entryId.isEmpty || findEntry() == null || _disposed) return null;
+    final store = _storyAssets;
+    final source = StoryIllustration(
+      id: '',
+      imagePath: imagePath,
+      cloudFileId: cloudFileId,
+    );
+    final session = _drive;
+    final original =
+        bytes ??
+        await store.read(source) ??
+        await _getStoryOriginal(source, session);
+    final asset = await store.save(original);
+    final entry = findEntry();
+    if (_disposed ||
+        entry == null ||
+        source.isCloud && !_sameSyncSession(session)) {
+      return null;
+    }
+    final index = _stories.indexWhere((s) => s.id == storyId);
+    final story = _stories[index];
+    final duplicate = story
+        .portraitsFor(entryId)
+        .where((i) => i.assetHash == asset.hash)
+        .firstOrNull;
+    if (duplicate != null && duplicate.imagePath == asset.path) {
+      return duplicate;
+    }
+    final stamp = AppController._nextEdit(story.updatedAtMs);
+    final portrait = StoryIllustration(
+      id: duplicate?.id ?? AppController._uuid.v4(),
+      loreEntryId: entryId,
+      imagePath: asset.path,
+      assetHash: asset.hash,
+      cloudFileId: duplicate?.cloudFileId ?? cloudFileId,
+      caption: entry.name,
+      createdAtMs: duplicate?.createdAtMs ?? stamp,
+      updatedAtMs: stamp,
+    );
+    _replaceStoryArt(
+      index,
+      story.copyWith(
+        illustrations: [
+          portrait,
+          ...story.illustrations.where((i) => i.id != portrait.id),
+        ],
+        updatedAtMs: stamp,
+      ),
+    );
+    return portrait;
+  }
+
   _StoryEdit _bookEdit(
     StoryBook book,
     Set<String> appended,
@@ -19,6 +96,7 @@ extension StoryMedia on AppController {
     bool artOnly,
   ) => (
     book: book,
+    chapterId: activeChapterId,
     pictures: activeStory.illustrations,
     appended: appended,
     cover: activeStory.coverIllustrationId,
@@ -29,6 +107,12 @@ extension StoryMedia on AppController {
   StoryDocument _restoreEdit(_StoryEdit edit) {
     final doc = activeStory;
     final book = edit.artOnly ? doc.book : _restoreBook(edit.book);
+    if (!edit.artOnly &&
+        activeChapterId.isNotEmpty &&
+        book.chapters.length != doc.book.chapters.length &&
+        book.chapter(edit.chapterId) != null) {
+      _storyProgress[doc.id] = storyProgress.select(edit.chapterId);
+    }
     final now = AppController._nextEdit(doc.updatedAtMs);
     final original = {for (final image in edit.pictures) image.id: image};
     final deleted = {...doc.deletedIllustrations};
@@ -110,6 +194,7 @@ extension StoryMedia on AppController {
     final i = story.illustrations.indexWhere((e) => e.id == illustrationId);
     if (i < 0) return false;
     final image = story.illustrations[i];
+    if (image.isPortrait) return false;
     final moving = chapterId != null || offset != null;
     final chapter = story.book.chapter(chapterId ?? image.chapterId);
     if (moving && chapter == null) return false;
@@ -261,6 +346,7 @@ extension StoryMedia on AppController {
     final chapters = {for (final c in doc.book.chapters) c.id: c};
     var missing = 0, total = 0;
     for (final image in doc.illustrations) {
+      if (image.isPortrait) continue;
       final cover = doc.isCover(image);
       if (image.coverOnly && !cover) continue;
       final target = chapters[image.chapterId] ?? doc.book.chapters.last;
@@ -311,6 +397,13 @@ extension StoryMedia on AppController {
     List<StoryDocument> stories,
     GoogleDriveConfig session,
   ) async {
+    final total = stories.fold<int>(
+      0,
+      (n, doc) => n + doc.illustrations.length,
+    );
+    if (total == 0) return 0;
+    var processed = 0;
+    _reportDriveProgress(phase: DriveSyncPhase.pictures, storyTotal: total);
     final store = _storyAssets;
     final byHash = <String, ({StoryAsset asset, String fileId})>{};
     final byId = <String, StoryAsset>{};
@@ -384,6 +477,7 @@ extension StoryMedia on AppController {
           missing++;
           images.add(image);
         }
+        _reportDriveProgress(storyProcessed: ++processed);
       }
       stories[index] = doc.copyWith(
         illustrations: images,

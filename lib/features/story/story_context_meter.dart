@@ -1,0 +1,175 @@
+import 'package:intl/intl.dart' show NumberFormat;
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../core/models/story_models.dart';
+import '../../core/services/novelai_text_service.dart';
+import '../../core/theme/app_theme.dart';
+
+final _tokens = NumberFormat.decimalPattern('en_US');
+String tokenCount(int n) => _tokens.format(n);
+
+/// Rendering the meter uses the local estimate only. A remote count is
+/// requested explicitly on the read-only preview, never as the author types.
+class StoryContextMeter extends StatefulWidget {
+  const StoryContextMeter({
+    super.key,
+    required this.controller,
+    required this.assembled,
+    required this.config,
+    this.preview = false,
+  });
+
+  final AppController controller;
+  final AssembledStoryContext assembled;
+  final StoryGenerationConfig config;
+  final bool preview;
+
+  @override
+  State<StoryContextMeter> createState() => _StoryContextMeterState();
+}
+
+class _StoryContextMeterState extends State<StoryContextMeter> {
+  bool _busy = false, _failed = false;
+  int? _count;
+
+  Future<void> _countPreview() async {
+    if (_busy) return;
+    final c = widget.controller;
+    final model = widget.config.model;
+    final prompt = widget.assembled.promptText;
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      final ids = await c.encodeStoryText(model, prompt);
+      if (mounted) setState(() => _count = ids.length);
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final t = c.strings.t;
+    final model = widget.config.model;
+    final budget = c.storyContextBudget(widget.config);
+    final palette = StudioPalette.of(context);
+    final theme = Theme.of(context);
+    final subtle = theme.textTheme.labelSmall?.copyWith(
+      color: palette.mutedText,
+      height: 1.4,
+    );
+    final used = _count ?? widget.assembled.estimatedTokens;
+    final available = budget.inputLimit;
+    final left = available - used;
+    final fraction = available > 0 ? (used / available).clamp(0.0, 1.0) : 1.0;
+    final percent = '${(fraction * 100).round()}%';
+    final label = _count == null
+        ? t('预计输入', 'Est. input')
+        : t('分词器计数', 'Token count');
+    final measured = tokenCount(used);
+    final input = tokenCount(available);
+    final limit = tokenCount(budget.effectiveLimit);
+    final output = tokenCount(budget.reservedOutput);
+    final canCount =
+        widget.preview &&
+        model.usesOpenAiEndpoint &&
+        c.isLoggedIn &&
+        widget.assembled.promptText.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.elevatedBg,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: palette.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '$label $measured / $input tokens',
+            style: theme.textTheme.labelMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 7),
+          LinearProgressIndicator(
+            value: fraction,
+            semanticsLabel: t('上下文输入占用', 'Input context used'),
+            color: left < 0 ? theme.colorScheme.error : null,
+            borderRadius: BorderRadius.circular(3),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            t(
+              '有效上限 $limit · 预留续写 $output',
+              'Limit $limit · Output reserve $output',
+            ),
+            style: subtle,
+          ),
+          if (left < 0 || available == 0)
+            Text(
+              t(
+                '超出输入预算，请缩短上下文或减少续写篇幅。',
+                'Over budget. Shorten the context or reduce output length.',
+              ),
+              style: subtle?.copyWith(color: theme.colorScheme.error),
+            )
+          else
+            Text(
+              t(
+                '占用 $percent · 剩余 ${tokenCount(left)} tokens',
+                '$percent used · ${tokenCount(left)} tokens left',
+              ),
+              style: subtle,
+            ),
+          if (widget.assembled.trimmedPrefix)
+            Text(
+              t(
+                '已裁剪部分上下文，原文保留。',
+                'Some context was trimmed. The manuscript is unchanged.',
+              ),
+              key: const ValueKey('story-context-trimmed'),
+              style: subtle?.copyWith(color: theme.colorScheme.primary),
+            ),
+          if (widget.preview &&
+              c.storyScripts.any((s) => s.appliesTo(c.activeStory.id)))
+            Text(
+              t('此处为运行写作脚本前的预览。', 'Preview before writing scripts run.'),
+              style: subtle,
+            ),
+          if (canCount && _count == null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('story-count-tokens'),
+                icon: const Icon(Icons.calculate_outlined, size: 16),
+                onPressed: _busy ? null : _countPreview,
+                label: Text(
+                  _busy
+                      ? t('计数中…', 'Counting…')
+                      : t(
+                          '发送预览到文本接口并计数',
+                          'Send preview to text API to count tokens',
+                        ),
+                ),
+              ),
+            ),
+          if (_failed)
+            Text(
+              t(
+                '分词器不可用，仍显示本地估算。',
+                'Tokenizer unavailable. Showing the local estimate.',
+              ),
+              style: subtle,
+            ),
+        ],
+      ),
+    );
+  }
+}

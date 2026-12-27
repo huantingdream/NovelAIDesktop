@@ -75,6 +75,61 @@ void main() {
   tearDown(() => controller.dispose());
 
   testWidgets(
+    'Returning from billing refreshes once, even when the desktop never hid',
+    (tester) async {
+      await controller.loginWithToken('fixture');
+      controller.selectDestination(AppDestination.account);
+      api.complete(1);
+      await tester.pump();
+      expect(api.subscriptions, 1);
+      controller.setBillingVisitPending(true);
+      api.reading = const AccountSubscription(
+        tier: SubscriptionTier.paper,
+        active: false,
+        fixedAnlas: 0,
+        purchasedAnlas: 21,
+      );
+      controller.setSubscriptionPollingPaused(false);
+      await tester.pump();
+      expect(controller.subscription?.totalAnlas, 21);
+      expect(api.subscriptions, 2);
+      expect(api.profiles, hasLength(2));
+      api.complete(7);
+      await tester.pump();
+      expect(controller.accountInformation?.trialImagesLeft, 7);
+      controller.setSubscriptionPollingPaused(false);
+      controller
+        ..setBillingVisitPending(true)
+        ..setBillingVisitPending(false)
+        ..setSubscriptionPollingPaused(true)
+        ..setSubscriptionPollingPaused(false);
+      await tester.pump();
+      expect(api.subscriptions, 2);
+      controller
+        ..setBillingVisitPending(true)
+        ..setSubscriptionPollingPaused(true)
+        ..setSubscriptionPollingPaused(false);
+      await tester.pump();
+      expect(api.subscriptions, 3);
+      api.complete(8);
+      await tester.pump();
+      expect(controller.accountInformation?.trialImagesLeft, 8);
+    },
+  );
+
+  testWidgets('A pending website visit never refreshes a different login', (
+    tester,
+  ) async {
+    await controller.loginWithToken('first');
+    controller.setBillingVisitPending(true);
+    await controller.logout();
+    await controller.loginWithToken('second');
+    controller.setSubscriptionPollingPaused(false);
+    await tester.pump();
+    expect(api.subscriptions, 2);
+  });
+
+  testWidgets(
     'details are lazy, shared across quick visits and independent of balance',
     (tester) async {
       await controller.loginWithToken('fixture');

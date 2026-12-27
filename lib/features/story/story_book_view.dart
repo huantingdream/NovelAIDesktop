@@ -82,6 +82,41 @@ extension _BookView on StoryStudioPageState {
     c.selectChapter(id);
   }
 
+  void _nextChapter() {
+    _flushPendingEdits();
+    final c = widget.controller;
+    final book = c.activeStory.book;
+    final index = book.chapters.indexWhere(
+      (chapter) => chapter.id == c.activeChapterId,
+    );
+    if (c.isGeneratingStory || index < 0) return;
+    if (index + 1 < book.chapters.length) {
+      _chooseChapter(book.chapters[index + 1].id);
+      return;
+    }
+    _rememberPosition();
+    final id = const Uuid().v4();
+    final number = index + 2;
+    final title = c.strings.t('第 $number 章', 'Chapter $number');
+    var draft = book;
+    var volumeId = book.chapters.last.volumeId;
+    if (book.chapters.last.closesVolume) {
+      final nextVolume = book.volumes.indexWhere((v) => v.id == volumeId) + 1;
+      if (nextVolume < book.volumes.length) {
+        // Use an existing empty volume before creating another one.
+        volumeId = book.volumes[nextVolume].id;
+      } else {
+        volumeId = const Uuid().v4();
+        final n = book.volumes.length + 1;
+        draft = StoryBookActions(book)
+            .addVolume(volumeId, c.strings.t('第 $n 卷', 'Volume $n'));
+      }
+    }
+    final next = StoryBookActions(draft)
+        .addChapter(id, title, volumeId: volumeId);
+    c.changeBook(next, id);
+  }
+
   void _splitChapter() {
     _flushPendingEdits();
     final c = widget.controller;

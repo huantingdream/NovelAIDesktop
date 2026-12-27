@@ -76,6 +76,20 @@ class NovelAiImageService {
   final VibeCache vibeCache;
   final String imageBaseUrl;
   final Random _random = Random.secure();
+  int _generationRequests = 0;
+
+  /// Includes paid encodings and image tools, even if the response is lost.
+  int get generationRequests => _generationRequests;
+
+  Future<http.Response> _postGeneration(
+    Uri uri, {
+    required Map<String, String> headers,
+    required String body,
+  }) {
+    final pending = _client.post(uri, headers: headers, body: body);
+    _generationRequests++;
+    return pending;
+  }
 
   /// Builds the NovelAI `/ai/generate-image` JSON payload, supporting V3, V4,
   /// V4.5, and V5 models along with multi-character coordinates.
@@ -255,17 +269,15 @@ class NovelAiImageService {
 
     final http.Response response;
     try {
-      response = await _client
-          .post(
-            uri,
-            headers: {
-              'Authorization': 'Bearer $cleanToken',
-              'Content-Type': 'application/json',
-              'Accept': '*/*',
-            },
-            body: jsonEncode(payload),
-          )
-          .timeout(const Duration(seconds: 120));
+      response = await _postGeneration(
+        uri,
+        headers: {
+          'Authorization': 'Bearer $cleanToken',
+          'Content-Type': 'application/json',
+          'Accept': '*/*',
+        },
+        body: jsonEncode(payload),
+      ).timeout(const Duration(seconds: 120));
     } on TimeoutException {
       throw NovelAiApiException(
         zh
@@ -343,21 +355,19 @@ class NovelAiImageService {
     String token,
   ) async {
     final base = imageBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final response = await _client
-        .post(
-          Uri.parse('$base/ai/encode-vibe'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json',
-            'Accept': 'application/binary',
-          },
-          body: jsonEncode({
-            'model': model.id,
-            'image': base64Encode(item.bytes),
-            'information_extracted': item.information,
-          }),
-        )
-        .timeout(const Duration(seconds: 120));
+    final response = await _postGeneration(
+      Uri.parse('$base/ai/encode-vibe'),
+      headers: {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+        'Accept': 'application/binary',
+      },
+      body: jsonEncode({
+        'model': model.id,
+        'image': base64Encode(item.bytes),
+        'information_extracted': item.information,
+      }),
+    ).timeout(const Duration(seconds: 120));
     final type = response.headers['content-type'] ?? '';
     if (response.statusCode < 200 ||
         response.statusCode >= 300 ||

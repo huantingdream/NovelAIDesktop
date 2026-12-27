@@ -99,11 +99,17 @@ class StoryChapter {
     required this.text,
     this.volumeId = '',
     this.summary = '',
+    this.closesVolume = false,
+    this.targetChars,
     this.memory,
     this.authorsNote,
     this.updatedAtMs = 0,
   });
   final String id, title, text, volumeId, summary;
+  final bool closesVolume;
+
+  /// Null inherits the default. Zero explicitly disables the target.
+  final int? targetChars;
   // Null inherits the book setting. An empty string intentionally disables it.
   final String? memory, authorsNote;
   final int updatedAtMs;
@@ -114,6 +120,8 @@ class StoryChapter {
     String? text,
     String? volumeId,
     String? summary,
+    bool? closesVolume,
+    Object? targetChars = _unchanged,
     Object? memory = _unchanged,
     Object? authorsNote = _unchanged,
     int? updatedAtMs,
@@ -123,6 +131,10 @@ class StoryChapter {
     text: text ?? this.text,
     volumeId: volumeId ?? this.volumeId,
     summary: summary ?? this.summary,
+    closesVolume: closesVolume ?? this.closesVolume,
+    targetChars: identical(targetChars, _unchanged)
+        ? this.targetChars
+        : targetChars as int?,
     memory: identical(memory, _unchanged) ? this.memory : memory as String?,
     authorsNote: identical(authorsNote, _unchanged)
         ? this.authorsNote
@@ -159,6 +171,8 @@ class StoryChapter {
     if (summary.isNotEmpty) 'summary': summary,
     if (memory != null) 'memory': memory,
     if (authorsNote != null) 'authorsNote': authorsNote,
+    if (closesVolume) 'closesVolume': true,
+    if (targetChars != null) 'targetChars': targetChars,
     'updatedAtMs': updatedAtMs,
   };
 
@@ -170,6 +184,10 @@ class StoryChapter {
     summary: _str(json['summary']),
     memory: json['memory'] is String ? json['memory'] : null,
     authorsNote: json['authorsNote'] is String ? json['authorsNote'] : null,
+    closesVolume: json['closesVolume'] == true,
+    targetChars: json['targetChars'] is int
+        ? (json['targetChars'] as int).clamp(0, 100000)
+        : null,
     updatedAtMs: _time(json['updatedAtMs']),
   );
 }
@@ -184,6 +202,10 @@ final _chapter = RegExp(
   caseSensitive: false,
 );
 final _markdown = RegExp(r'^(#{1,3})[ \t]+(.+?)(?:\s+#+)?$');
+final _generationNote = RegExp(
+  r"^(?:创作说明|创作思路|作者的话|写作说明|author['’]s notes?|writing notes?)\s*(?:[:：]|$)",
+  caseSensitive: false,
+);
 
 Iterable<_Heading> _headings(String text) sync* {
   String? fence;
@@ -364,6 +386,59 @@ class StoryBook {
     chapters: [for (final c in chapters) c.id == next.id ? next : c],
   );
 
+  /// Only inspect new, complete headings once the stream has finished.
+  /// Never reparse manual chapter boundaries or touch later chapters.
+  StoryBook splitContinuation(StoryChapter original, int from, int now) {
+    final index = chapters.indexWhere((c) => c.id == original.id);
+    if (index < 0) return this;
+    final current = chapters[index];
+    final text = current.text;
+    final starts = <_Heading>[];
+    for (final h in _headings(text)) {
+      if (h.start < from ||
+          h.volume ||
+          h.title.length > 90 ||
+          _generationNote.hasMatch(h.title)) {
+        continue;
+      }
+      final plain = _chapter.firstMatch(h.title);
+      if (h.depth != 2 && plain == null) continue;
+      // “第二章的线索……” is prose. A plain heading needs a separator
+      // after its number. Do not count ordinary dialogue or scene breaks.
+      if (h.depth == 0 &&
+          plain != null &&
+          plain.end < h.title.length &&
+          !RegExp(r'[\s:：·.、—\-（(]').hasMatch(h.title[plain.end])) {
+        continue;
+      }
+      if (h.depth == 0 && RegExp(r'[。！？!?；;，,]').hasMatch(h.title)) continue;
+      if (starts.isEmpty && text.substring(0, h.start).trim().isEmpty) continue;
+      starts.add(h);
+    }
+    if (starts.isEmpty) return this;
+    final stamp = _next(current.updatedAtMs, now);
+    final first = text.substring(0, starts.first.start);
+    return copyWith(
+      orderUpdatedAtMs: _next(orderUpdatedAtMs, now),
+      chapters: [
+        ...chapters.take(index),
+        original.copyWith(text: first, updatedAtMs: stamp),
+        for (final (i, h) in starts.indexed)
+          StoryChapter(
+            id: _uuid.v4(),
+            title: h.title,
+            volumeId: original.volumeId,
+            text: text.substring(
+              h.start,
+              i + 1 < starts.length ? starts[i + 1].start : text.length,
+            ),
+            updatedAtMs: stamp,
+          ),
+        ...chapters.skip(index + 1),
+      ],
+    );
+  }
+
   StoryBook split(String id, int offset, int now) {
     final i = chapters.indexWhere((c) => c.id == id);
     if (i < 0) return this;
@@ -380,7 +455,11 @@ class StoryBook {
     return copyWith(
       chapters: [
         ...chapters.take(i),
-        old.copyWith(text: old.text.substring(0, offset), updatedAtMs: stamp),
+        old.copyWith(
+          text: old.text.substring(0, offset),
+          closesVolume: false,
+          updatedAtMs: stamp,
+        ),
         StoryChapter(
           id: _uuid.v4(),
           title: heading?.start == 0 ? heading!.title : '',
@@ -388,6 +467,7 @@ class StoryBook {
           volumeId: old.volumeId,
           memory: old.memory,
           authorsNote: old.authorsNote,
+          closesVolume: old.closesVolume,
           updatedAtMs: stamp,
         ),
         ...chapters.skip(i + 1),
@@ -411,7 +491,9 @@ class StoryBook {
     final original = heading(c.text);
     final updateTitle =
         h != null &&
-        (h.start == 0 || original?.title == c.title || c.title.isEmpty);
+        (h.start == 0 ||
+            original?.title == c.title ||
+            (c.title.isEmpty && text.substring(0, h.start).trim().isEmpty));
     return c.copyWith(
       text: text,
       title: updateTitle ? h.title : null,

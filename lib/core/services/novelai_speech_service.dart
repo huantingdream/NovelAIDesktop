@@ -15,6 +15,9 @@ class NovelAiSpeechService {
   static const channel = MethodChannel('novelai_desktop/speech');
   final String textBaseUrl;
   final http.Client _client;
+  int _generationRequests = 0;
+
+  int get generationRequests => _generationRequests;
 
   /// Each part is submitted separately by the user. Keep paragraph boundaries
   /// where possible and never split surrogate pairs.
@@ -58,25 +61,25 @@ class NovelAiSpeechService {
       );
     }
     final base = textBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final response = await _client
-        .post(
-          Uri.parse('$base/ai/generate-voice'),
-          headers: {
-            'Authorization': 'Bearer ${token.trim()}',
-            'Content-Type': 'application/json',
-            'Accept': 'audio/mpeg',
-          },
-          body: utf8.encode(
-            jsonEncode({
-              'text': text,
-              'voice': -1,
-              'seed': seed.trim(),
-              'version': version,
-              'opus': false,
-            }),
-          ),
-        )
-        .timeout(const Duration(seconds: 60));
+    final pending = _client.post(
+      Uri.parse('$base/ai/generate-voice'),
+      headers: {
+        'Authorization': 'Bearer ${token.trim()}',
+        'Content-Type': 'application/json',
+        'Accept': 'audio/mpeg',
+      },
+      body: utf8.encode(
+        jsonEncode({
+          'text': text,
+          'voice': -1,
+          'seed': seed.trim(),
+          'version': version,
+          'opus': false,
+        }),
+      ),
+    );
+    _generationRequests++;
+    final response = await pending.timeout(const Duration(seconds: 60));
     final code = response.statusCode;
     if (code != 200) {
       final message = switch (code) {

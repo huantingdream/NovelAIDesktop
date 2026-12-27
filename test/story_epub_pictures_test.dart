@@ -14,6 +14,20 @@ final _gif = base64Decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
 final _webp = base64Decode(
   'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
 );
+final _jpeg = base64Decode(
+  '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDA'
+  'sKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQU'
+  'FBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAABAA'
+  'EDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIE'
+  'AwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJi'
+  'coKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWW'
+  'l5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09f'
+  'b3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQA'
+  'AQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKj'
+  'U2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJma'
+  'oqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9'
+  'oADAMBAAIRAxEAPwD8qqKKKAP/2Q==',
+);
 
 Uint8List _book({
   String meta = '',
@@ -23,6 +37,7 @@ Uint8List _book({
   String? second,
   String guide = '',
   String? svg,
+  Uint8List? broken,
 }) {
   final data = Archive();
   void add(String name, String raw) =>
@@ -57,13 +72,180 @@ Uint8List _book({
   data.addFile(
     ArchiveFile.bytes(
       'OEBPS/images/broken.png',
-      utf8.encode('<svg><script>ignored</script></svg>'),
+      broken ?? utf8.encode('<svg><script>ignored</script></svg>'),
     ),
   );
   return ZipEncoder().encodeBytes(data);
 }
 
 void main() {
+  test('Only complete image streams accept trailing bytes', () {
+    for (final (ext, bytes) in [
+      ('jpg', _jpeg),
+      ('gif', _gif),
+      ('png', _png),
+      ('webp', _webp),
+    ]) {
+      final padded = Uint8List.fromList([42, ...bytes, ...'XMP'.codeUnits]);
+      expect(BookPicture.validate(Uint8List.sublistView(padded, 1)), ext);
+      for (var end = 0; end < bytes.length; end++) {
+        expect(
+          () => BookPicture.validate(Uint8List.sublistView(bytes, 0, end)),
+          throwsFormatException,
+          reason: '$ext truncated to $end bytes',
+        );
+      }
+    }
+  });
+
+  test(
+    'JPEG requires frame, nonempty scan and an EOI outside segment data',
+    () {
+      final scan = _jpeg.lastIndexOf(0xda) - 1;
+      final scanData =
+          scan + 2 + ByteData.sublistView(_jpeg).getUint16(scan + 2);
+      final prefix = _jpeg.sublist(0, scanData);
+      const eoi = [0xff, 0xd9];
+      // Marker stuffing, restart markers and additional scans remain legal.
+      final scans = Uint8List.fromList([
+        ...prefix,
+        42,
+        0xff,
+        0x00,
+        0xd9,
+        0xff,
+        0xd0,
+        42,
+        ..._jpeg.sublist(scan, scanData),
+        42,
+        ...eoi,
+      ]);
+      expect(BookPicture.validate(scans), 'jpg');
+      for (final invalid in [
+        [..._jpeg.sublist(0, scan), ...eoi],
+        [...prefix, ...eoi],
+        [...prefix, 42, 0xff, 0x00, 0xd9],
+        [...prefix, 42, 0xff, 0xfe, 0, 4, ...eoi],
+        [...prefix, 42, 0xff, 0xe1, 255, 255, ...eoi],
+      ]) {
+        expect(
+          () => BookPicture.validate(Uint8List.fromList(invalid)),
+          throwsFormatException,
+        );
+      }
+    },
+  );
+
+  test('GIF skips palettes, comment and frame sub-blocks before a trailer', () {
+    final header = _gif.sublist(0, 19);
+    final frame = _gif.sublist(19, _gif.length - 1);
+    const comment = [0x21, 0xfe, 1, 0x3b, 0];
+    final animation = Uint8List.fromList([
+      ...header,
+      ...frame,
+      ...comment,
+      ...frame,
+      0x3b,
+      0,
+    ]);
+    expect(BookPicture.validate(animation), 'gif');
+    for (final invalid in [
+      [...header, ...comment, 0x3b], // no frame
+      [...header, ...frame, ...comment], // no trailer
+      [...header, ...frame.sublist(0, frame.length - 2), 0x3b, 0], // LZW data
+      [...header, ...frame, 0x21, 0xfe, 8, 0x3b], // cut extension
+      [...header, ...frame, 0x2c, 0x3b], // cut descriptor
+    ]) {
+      expect(
+        () => BookPicture.validate(Uint8List.fromList(invalid)),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test(
+    'PNG requires actual image data, critical checksums and complete chunks',
+    () {
+      final noPixels = Uint8List.fromList([
+        ..._png.sublist(0, 33),
+        ..._png.sublist(_png.length - 12),
+      ]);
+      final badCrc = Uint8List.fromList(_png)..[43] ^= 1;
+      final oversized = Uint8List.fromList(_png)..[33] = 255;
+      for (final invalid in [noPixels, badCrc, oversized]) {
+        expect(() => BookPicture.validate(invalid), throwsFormatException);
+      }
+    },
+  );
+
+  test('WebP confines image and animation payloads to their RIFF chunks', () {
+    List<int> chunk(String tag, List<int> data) => [
+      ...tag.codeUnits,
+      data.length,
+      0,
+      0,
+      0,
+      ...data,
+      if (data.length.isOdd) 0,
+    ];
+    Uint8List riff(List<int> chunks) => Uint8List.fromList([
+      ...'RIFF'.codeUnits,
+      chunks.length + 4,
+      0,
+      0,
+      0,
+      ...'WEBP'.codeUnits,
+      ...chunks,
+    ]);
+    final pixels = _webp.sublist(12);
+    final canvas = chunk('VP8X', List.filled(10, 0));
+    final animation = [
+      ...chunk('VP8X', [2, ...List.filled(9, 0)]),
+      ...chunk('ANIM', List.filled(6, 0)),
+    ];
+    final frame = chunk('ANMF', [...List.filled(16, 0), ...pixels]);
+    expect(BookPicture.validate(riff([...canvas, ...pixels])), 'webp');
+    expect(
+      BookPicture.validate(riff([...animation, ...frame, ...frame])),
+      'webp',
+    );
+    for (final invalid in [
+      Uint8List.fromList(_webp)..[4] = 4,
+      Uint8List.fromList(_webp)..[16] = 0,
+      riff(canvas),
+      riff([...canvas, ...pixels, ...'EXIF'.codeUnits, 20, 0, 0, 0]),
+      riff(chunk('VP8L', [0x2f, 0, 0, 0, 0])),
+      riff(chunk('VP8 ', _webp.sublist(20, 30))),
+      riff([...animation, ...chunk('ANMF', List.filled(16, 0))]),
+      riff([...animation, ...frame.sublist(0, frame.length - 1)]),
+    ]) {
+      expect(() => BookPicture.validate(invalid), throwsFormatException);
+    }
+  });
+
+  test(
+    'EPUB skips broken images with a warning while preserving readable text',
+    () {
+      for (final image in [_jpeg, _gif, _png, _webp]) {
+        final bytes = _book(
+          body: '<p>正文<img src="../images/broken.png"/></p>',
+          broken: image.sublist(0, image.length - 1),
+        );
+        final pictures = <BookPicture>[];
+        final warnings = <String>[];
+        final result = StoryBookFiles.decode(
+          bytes,
+          'book.epub',
+          pictures: pictures,
+          warnings: warnings,
+        );
+        expect(result.book.content.trim(), '正文');
+        expect(warnings, ['unsupported']);
+        expect(pictures, isEmpty);
+      }
+    },
+  );
+
   test('Each placement keeps its own layout in XHTML and on reimport', () {
     final book = StoryBook.fromText('雪落在檐上');
     final source = [

@@ -10,15 +10,18 @@ class OfficialAccountLinks extends StatelessWidget {
     super.key,
     required this.zh,
     required this.signedIn,
+    this.onBillingVisit,
   });
 
   final bool zh;
   final bool signedIn;
+  final ValueChanged<bool>? onBillingVisit;
 
   Future<void> _open(
     BuildContext context,
     String path, {
     bool changeLogin = false,
+    bool billing = false,
   }) async {
     if (path == 'reset' || changeLogin) {
       final proceed = await showDialog<bool>(
@@ -53,11 +56,13 @@ class OfficialAccountLinks extends StatelessWidget {
       );
       if (proceed != true || !context.mounted) return;
     }
+    if (billing) onBillingVisit?.call(true);
     try {
       if (await PlatformOpener.openUrl('https://novelai.net/$path')) return;
     } catch (_) {
       // Keep OS errors and potentially identifying paths out of the UI.
     }
+    if (billing) onBillingVisit?.call(false);
     if (context.mounted) {
       showStudioFeedback(
         context,
@@ -68,12 +73,17 @@ class OfficialAccountLinks extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget link(String label, String path, {bool changeLogin = false}) =>
-        TextButton.icon(
-          onPressed: () => _open(context, path, changeLogin: changeLogin),
-          icon: const Icon(Icons.open_in_new_rounded, size: 14),
-          label: Text(label),
-        );
+    Widget link(
+      String label,
+      String path, {
+      bool changeLogin = false,
+      bool billing = false,
+    }) => TextButton.icon(
+      onPressed: () =>
+          _open(context, path, changeLogin: changeLogin, billing: billing),
+      icon: const Icon(Icons.open_in_new_rounded, size: 14),
+      label: Text(label),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -81,8 +91,12 @@ class OfficialAccountLinks extends StatelessWidget {
           spacing: 6,
           children: [
             if (signedIn) ...[
-              link(zh ? '管理订阅' : 'Manage subscription', 'stories'),
-              link(zh ? '购买 Anlas' : 'Buy Anlas', 'image'),
+              link(
+                zh ? '管理订阅' : 'Manage subscription',
+                'stories',
+                billing: true,
+              ),
+              link(zh ? '购买 Anlas' : 'Buy Anlas', 'image', billing: true),
               link(
                 zh ? '修改邮箱或密码' : 'Change email or password',
                 'stories',

@@ -1,3 +1,4 @@
+import 'account_models.dart';
 import 'story_book.dart';
 export 'story_book.dart';
 
@@ -121,9 +122,9 @@ enum NaiTextModel {
     id: 'glm-4-6',
     zhLabel: 'GLM-4.6（多语言）',
     enLabel: 'GLM-4.6 (Multilingual)',
-    zhDesc: '支持中英文叙事与长上下文（需 Opus 订阅）',
-    enDesc: 'Multilingual writing with long context (Opus)',
-    tierHint: 'Opus',
+    zhDesc: '支持中英文叙事与长上下文，Tablet / Scroll / Opus 订阅均可使用',
+    enDesc: 'Multilingual writing with long context (Tablet / Scroll / Opus)',
+    tierHint: 'Tablet+',
     usesOpenAiEndpoint: true,
     maxContextChars: 24000,
   ),
@@ -182,6 +183,73 @@ enum NaiTextModel {
       (m) => m.id == id,
       orElse: () => NaiTextModel.kayra,
     );
+  }
+}
+
+/// One built-in generation request. NovelAI's web rollover window is not
+/// available as extra space in a fresh completion prompt.
+class StoryContextBudget {
+  const StoryContextBudget._({
+    required this.modelLimit,
+    required this.subscriptionLimit,
+    required this.userLimit,
+    required this.effectiveLimit,
+    required this.reservedOutput,
+    required this.inputLimit,
+  });
+
+  final int modelLimit;
+  final int? subscriptionLimit;
+  final int userLimit;
+  final int effectiveLimit;
+  final int reservedOutput;
+  final int inputLimit;
+
+  factory StoryContextBudget.forConfig(
+    StoryGenerationConfig config, {
+    int? subscriptionLimit,
+  }) {
+    final model = config.model;
+    final user = config.modelOptions.limitFor(model);
+    final plan = subscriptionLimit != null && subscriptionLimit > 0
+        ? subscriptionLimit
+        : null;
+    final effective = plan != null && plan < user ? plan : user;
+    final output = config.maxLength.clamp(16, 512);
+    return StoryContextBudget._(
+      modelLimit: model.maxContextTokens,
+      subscriptionLimit: plan,
+      userLimit: user,
+      effectiveLimit: effective,
+      reservedOutput: output,
+      inputLimit: (effective - output).clamp(0, effective),
+    );
+  }
+
+  /// Prefer a reported positive limit. Only infer a missing allowance for a
+  /// known active paid tier and a model available on that tier.
+  static int? planLimit(NaiTextModel model, AccountSubscription? subscription) {
+    final reported = subscription?.perks?.contextTokens;
+    if (reported != null && reported > 0) return reported;
+    if (subscription == null ||
+        !subscription.active ||
+        subscription.tier == SubscriptionTier.paper) {
+      return null;
+    }
+    return switch (subscription.tier) {
+      SubscriptionTier.opus => model.maxContextTokens,
+      SubscriptionTier.scroll => switch (model) {
+        NaiTextModel.glm46 => 12288,
+        NaiTextModel.kayra => 8192,
+        _ => null,
+      },
+      SubscriptionTier.tablet => switch (model) {
+        NaiTextModel.glm46 => 8192,
+        NaiTextModel.kayra => 4096,
+        _ => null,
+      },
+      SubscriptionTier.paper => null,
+    };
   }
 }
 
@@ -403,6 +471,8 @@ class StoryGenerationConfig {
     this.repetitionPenalty = 2.2,
     this.tailFreeSampling = 0.95,
     this.generateUntilSentence = true,
+    this.splitGeneratedHeadings = true,
+    this.chapterTarget = 0,
     this.fontPreset = StoryFontPreset.systemSans,
     this.editorFontSize = 16.0,
     this.editorLineHeight = 1.85,
@@ -424,6 +494,10 @@ class StoryGenerationConfig {
   final double repetitionPenalty;
   final double tailFreeSampling;
   final bool generateUntilSentence;
+  final bool splitGeneratedHeadings;
+
+  /// Soft goal in non-whitespace characters. Zero disables the reminder.
+  final int chapterTarget;
   final StoryFontPreset fontPreset;
   final double editorFontSize;
   final double editorLineHeight;
@@ -454,6 +528,8 @@ class StoryGenerationConfig {
     double? repetitionPenalty,
     double? tailFreeSampling,
     bool? generateUntilSentence,
+    bool? splitGeneratedHeadings,
+    int? chapterTarget,
     StoryFontPreset? fontPreset,
     double? editorFontSize,
     double? editorLineHeight,
@@ -474,6 +550,9 @@ class StoryGenerationConfig {
       tailFreeSampling: tailFreeSampling ?? this.tailFreeSampling,
       generateUntilSentence:
           generateUntilSentence ?? this.generateUntilSentence,
+      splitGeneratedHeadings:
+          splitGeneratedHeadings ?? this.splitGeneratedHeadings,
+      chapterTarget: chapterTarget ?? this.chapterTarget,
       fontPreset: fontPreset ?? this.fontPreset,
       editorFontSize: editorFontSize ?? this.editorFontSize,
       editorLineHeight: editorLineHeight ?? this.editorLineHeight,
@@ -499,6 +578,8 @@ class StoryGenerationConfig {
     'repetitionPenalty': repetitionPenalty,
     'tailFreeSampling': tailFreeSampling,
     'generateUntilSentence': generateUntilSentence,
+    'splitGeneratedHeadings': splitGeneratedHeadings,
+    'chapterTarget': chapterTarget,
     'fontPreset': fontPreset.name,
     'editorFontSize': editorFontSize,
     'editorLineHeight': editorLineHeight,
@@ -528,6 +609,9 @@ class StoryGenerationConfig {
       repetitionPenalty: (json['repetitionPenalty'] as num?)?.toDouble() ?? 2.2,
       tailFreeSampling: (json['tailFreeSampling'] as num?)?.toDouble() ?? 0.95,
       generateUntilSentence: json['generateUntilSentence'] != false,
+      splitGeneratedHeadings: json['splitGeneratedHeadings'] != false,
+      chapterTarget:
+          (json['chapterTarget'] as num?)?.toInt().clamp(0, 100000) ?? 0,
       fontPreset: StoryFontPreset.fromString(json['fontPreset']?.toString()),
       editorFontSize: ((json['editorFontSize'] as num?)?.toDouble() ?? 16.0)
           .clamp(13.0, 24.0),
@@ -616,6 +700,7 @@ class StoryIllustration {
     this.imagePath = '',
     this.cloudFileId = '',
     this.assetHash = '',
+    this.loreEntryId = '',
     this.chapterId = '',
     this.offset = -1,
     this.coverOnly = false,
@@ -636,6 +721,10 @@ class StoryIllustration {
   final String imagePath;
   final String cloudFileId;
   final String assetHash;
+
+  /// An attachment to a lore entry is independent of any chapter or cover.
+  final String loreEntryId;
+  bool get isPortrait => loreEntryId.isNotEmpty;
   final String chapterId;
 
   /// UTF-16 index in the chapter, or -1 to follow the chapter end.
@@ -658,6 +747,7 @@ class StoryIllustration {
     String? imagePath,
     String? cloudFileId,
     String? assetHash,
+    String? loreEntryId,
     String? chapterId,
     int? offset,
     bool? coverOnly,
@@ -673,6 +763,7 @@ class StoryIllustration {
       imagePath: imagePath ?? this.imagePath,
       cloudFileId: cloudFileId ?? this.cloudFileId,
       assetHash: assetHash ?? this.assetHash,
+      loreEntryId: loreEntryId ?? this.loreEntryId,
       chapterId: chapterId ?? this.chapterId,
       offset: offset ?? this.offset,
       coverOnly: coverOnly ?? this.coverOnly,
@@ -693,6 +784,7 @@ class StoryIllustration {
     if (excerpt.isNotEmpty) 'excerpt': excerpt,
     'createdAtMs': createdAtMs,
     if (assetHash.isNotEmpty) 'assetHash': assetHash,
+    if (isPortrait) 'loreEntryId': loreEntryId,
     if (chapterId.isNotEmpty) 'chapterId': chapterId,
     if (offset >= 0) 'offset': offset,
     if (coverOnly) 'coverOnly': true,
@@ -707,6 +799,7 @@ class StoryIllustration {
       imagePath: (json['imagePath'] ?? '').toString(),
       cloudFileId: (json['cloudFileId'] ?? '').toString(),
       assetHash: (json['assetHash'] ?? '').toString(),
+      loreEntryId: (json['loreEntryId'] ?? '').toString(),
       chapterId: (json['chapterId'] ?? '').toString(),
       offset: (json['offset'] as num?)?.toInt() ?? -1,
       coverOnly: json['coverOnly'] == true,
@@ -847,6 +940,8 @@ class ActiveStoryIllustrationTask {
     required this.storyTitle,
     required this.excerpt,
     this.setAsCover = false,
+    this.loreEntryId = '',
+    this.loreName = '',
     this.chapterId,
     this.offset,
   });
@@ -855,9 +950,21 @@ class ActiveStoryIllustrationTask {
   final String storyTitle;
   final String excerpt;
   final bool setAsCover;
+  final String loreEntryId;
+  final String loreName;
+  bool get isPortrait => loreEntryId.isNotEmpty;
   final String? chapterId;
   final int? offset;
 }
+
+/// Ephemeral input for a generation request. Never persisted or synchronized.
+typedef StoryContinuity = ({
+  List<StoryChapter> previous,
+  String title,
+  String outline,
+  bool zh,
+  bool selected,
+});
 
 class StoryDocument {
   const StoryDocument({
@@ -865,6 +972,7 @@ class StoryDocument {
     required this.title,
     this._content = '',
     this._book,
+    this.continuity,
     this.memory = '',
     this.authorsNote = '',
     this.lorebook = const [],
@@ -885,6 +993,7 @@ class StoryDocument {
   final String title;
   final String _content;
   final StoryBook? _book;
+  final StoryContinuity? continuity;
   bool get hasExplicitBook => _book != null;
   String get content => _book?.content ?? _content;
   static final _migrated = Expando<StoryBook>();
@@ -904,9 +1013,15 @@ class StoryDocument {
   final String coverIllustrationId;
   final int coverUpdatedAtMs;
   final Map<String, int> deletedIllustrations;
-  bool isCover(StoryIllustration image) => coverIllustrationId.isNotEmpty
-      ? image.id == coverIllustrationId
-      : coverImagePath.isNotEmpty && image.imagePath == coverImagePath;
+  bool isCover(StoryIllustration image) =>
+      !image.isPortrait &&
+      (coverIllustrationId.isNotEmpty
+          ? image.id == coverIllustrationId
+          : coverImagePath.isNotEmpty && image.imagePath == coverImagePath);
+  Iterable<StoryIllustration> portraitsFor(String entryId) =>
+      illustrations.where((i) => i.isPortrait && i.loreEntryId == entryId);
+  Iterable<StoryIllustration> get bookImages =>
+      illustrations.where((i) => !i.isPortrait);
   StoryIllustration? get coverIllustration =>
       illustrations.where(isCover).firstOrNull;
   final List<StoryIllustration> illustrations;
@@ -919,6 +1034,7 @@ class StoryDocument {
     String? title,
     String? content,
     StoryBook? book,
+    StoryContinuity? continuity,
     String? memory,
     String? authorsNote,
     List<LorebookEntry>? lorebook,
@@ -953,6 +1069,7 @@ class StoryDocument {
       id: id ?? this.id,
       title: title ?? this.title,
       book: structure,
+      continuity: continuity ?? this.continuity,
       memory: memory ?? this.memory,
       authorsNote: authorsNote ?? this.authorsNote,
       lorebook: lorebook ?? this.lorebook,

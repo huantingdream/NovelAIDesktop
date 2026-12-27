@@ -61,7 +61,10 @@ class _BookSide {
         image.updatedAtMs > 0 ? image.updatedAtMs : image.createdAtMs,
       ),
   };
-  late final coverId = driveCoverId(story);
+  // A legacy or invalid reference to a portrait must never win over an
+  // actual cover, nor supply a character's caption to the cover preview.
+  late final invalidCover = _portraitAsCover(story);
+  late final coverId = invalidCover ? '' : driveCoverId(story);
   Map<String, dynamic> get coverPreview {
     final image = images[coverId];
     return {
@@ -85,7 +88,9 @@ class _BookSide {
 
   late final cover = _BookRevision(
     {'coverIllustrationId': coverId},
-    story.coverUpdatedAtMs > 0
+    invalidCover
+        ? 0
+        : story.coverUpdatedAtMs > 0
         ? story.coverUpdatedAtMs
         : (coverId.isEmpty ? 0 : illustrations[coverId]?.time ?? 0),
   );
@@ -112,6 +117,20 @@ class _BookSide {
   };
 }
 
+bool _portraitAsCover(StoryDocument story) {
+  if (story.coverIllustrationId.isNotEmpty) {
+    return story.illustrations.any(
+      (i) => i.isPortrait && i.id == story.coverIllustrationId,
+    );
+  }
+  // A legitimate illustration can share its local file with a portrait.
+  return story.coverImagePath.isNotEmpty &&
+      story.coverIllustration == null &&
+      story.illustrations.any(
+        (i) => i.isPortrait && i.imagePath == story.coverImagePath,
+      );
+}
+
 /// First fold all peer snapshots by the clocks of the individual records.
 /// Then compare this projection with the local book and its last synced
 /// digests. No extra Drive files or copies of the prose are needed.
@@ -130,6 +149,33 @@ class _BookMerge {
   final bool useBaseline;
   final _BookConflict? conflict;
   late int latest = math.max(a.story.updatedAtMs, b.story.updatedAtMs);
+
+  // Only the final lorebook determines which bindings still exist. An
+  // intermediate merge may be missing a role restored by another peer.
+  static StoryDocument validatePortraits(StoryDocument story) {
+    if (!story.illustrations.any((i) => i.isPortrait)) return story;
+    final entries = {for (final entry in story.lorebook) entry.id};
+    final stale = {
+      for (final image in story.illustrations)
+        if (image.isPortrait && !entries.contains(image.loreEntryId))
+          image.id: math.max(
+            story.book.metadataUpdatedAtMs,
+            math.max(image.updatedAtMs, image.createdAtMs) + 1,
+          ),
+    };
+    final invalidCover = _portraitAsCover(story);
+    if (stale.isEmpty && !invalidCover) return story;
+    return story.copyWith(
+      illustrations: story.illustrations
+          .where((i) => !stale.containsKey(i.id))
+          .toList(),
+      deletedIllustrations: {...story.deletedIllustrations, ...stale},
+      updatedAtMs: stale.values.fold<int>(story.updatedAtMs, math.max),
+      coverIllustrationId: invalidCover ? '' : null,
+      coverImagePath: invalidCover ? '' : null,
+      coverUpdatedAtMs: invalidCover ? 0 : null,
+    );
+  }
 
   static StoryDocument aggregate(List<StoryDocument> peers) {
     if (peers.length == 1) return peers.single;
@@ -610,7 +656,9 @@ class _BookMerge {
             showRight: b.coverPreview,
           );
     final selected = cover.fields!['coverIllustrationId'] as String;
-    final live = kept.where((i) => i.id == selected).firstOrNull;
+    final live = kept
+        .where((i) => i.id == selected && !i.isPortrait)
+        .firstOrNull;
     final stamp = math.max(cover.time, deleted[selected] ?? 0);
     latest = math.max(latest, stamp);
     return story.copyWith(
@@ -619,7 +667,10 @@ class _BookMerge {
       coverIllustrationId: live?.id ?? '',
       coverImagePath:
           live?.imagePath ??
-          (selected.isEmpty && stamp == 0 && a.coverId.isEmpty
+          (selected.isEmpty &&
+                  stamp == 0 &&
+                  a.coverId.isEmpty &&
+                  !a.invalidCover
               ? a.story.coverImagePath
               : ''),
       coverUpdatedAtMs: stamp,

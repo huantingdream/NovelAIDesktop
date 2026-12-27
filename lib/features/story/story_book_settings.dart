@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -16,6 +17,121 @@ Future<StoryBook?> showStoryBookSettings(
   context: context,
   builder: (_) => _BookSettings(app, doc, id),
 );
+
+class ChapterTargetField extends StatelessWidget {
+  const ChapterTargetField({
+    super.key,
+    required this.app,
+    required this.value,
+    required this.onChanged,
+    this.allowInheritance = false,
+  });
+  final AppController app;
+  final int? value;
+  final ValueChanged<int?> onChanged;
+  final bool allowInheritance;
+  @override
+  Widget build(BuildContext context) {
+    final t = app.strings.t;
+    final sizes = {0, 1000, 2000, 3000, 5000, 8000, 10000, ?value}.toList()
+      ..sort();
+    final inherited = app.storyConfig.chapterTarget;
+    String label(int n) =>
+        n == 0 ? t('不限制', 'Off') : t('约 $n 字', 'About $n characters');
+    final title = allowInheritance
+        ? t('本章目标字数', 'Target for this chapter')
+        : t('每章目标字数', 'Chapter length target');
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: title,
+        helperText: allowInheritance
+            ? null
+            : t(
+                '分章续写临近目标时引导模型留悬念，达到目标后提醒开新章。',
+                'In chapter mode, prompt the model to leave a thread open and show a reminder at the target.',
+              ),
+        helperMaxLines: 3,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int>(
+          isDense: true,
+          isExpanded: true,
+          value: value ?? -2,
+          items: [
+            if (allowInheritance)
+              DropdownMenuItem(
+                value: -2,
+                child: Text(
+                  t('默认（${label(inherited)}）', 'Default (${label(inherited)})'),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            for (final n in sizes)
+              DropdownMenuItem(value: n, child: Text(label(n))),
+            DropdownMenuItem(value: -1, child: Text(t('自定义…', 'Custom…'))),
+          ],
+          onChanged: (n) async {
+            if (n == null) return;
+            if (n != -1) {
+              onChanged(n == -2 ? null : n);
+              return;
+            }
+            final initial = value ?? inherited;
+            final field = GlobalKey<FormFieldState<String>>();
+            final result = await showDialog<int>(
+              context: context,
+              builder: (ctx) {
+                void save() {
+                  final state = field.currentState!;
+                  if (state.validate()) {
+                    Navigator.pop(ctx, int.parse(state.value!));
+                  }
+                }
+
+                return AlertDialog(
+                  title: Text(title),
+                  content: TextFormField(
+                    key: field,
+                    validator: (s) {
+                      final value = int.tryParse(s ?? '');
+                      return value == null || value < 1 || value > 100000
+                          ? t(
+                              '请输入 1 到 100000 之间的整数。',
+                              'Enter a number from 1 to 100000.',
+                            )
+                          : null;
+                    },
+                    initialValue: initial == 0 ? '' : '$initial',
+                    autofocus: true,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
+                    decoration: InputDecoration(
+                      hintText: '3000',
+                      suffixText: t('字', 'characters'),
+                    ),
+                    onFieldSubmitted: (_) => save(),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text(t('取消', 'Cancel')),
+                    ),
+                    FilledButton(onPressed: save, child: Text(t('确定', 'OK'))),
+                  ],
+                );
+              },
+            );
+
+            if (context.mounted && result != null) onChanged(result);
+          },
+        ),
+      ),
+    );
+  }
+}
 
 class _BookSettings extends StatefulWidget {
   const _BookSettings(this.app, this.doc, this.id);
@@ -40,6 +156,8 @@ class _BookSettingsState extends State<_BookSettings> {
   );
   late bool ownMemory = chapter?.memory != null;
   late bool ownNote = chapter?.authorsNote != null;
+  late bool closesVolume = chapter?.closesVolume ?? false;
+  late int? targetChars = chapter?.targetChars;
   bool busy = false;
   String? error;
   String? suggestion;
@@ -98,7 +216,11 @@ class _BookSettingsState extends State<_BookSettings> {
     }
     final m = ownMemory ? memory.text : null;
     final n = ownNote ? note.text : null;
-    if (c.summary == summary.text && c.memory == m && c.authorsNote == n) {
+    if (c.summary == summary.text &&
+        c.memory == m &&
+        c.authorsNote == n &&
+        c.closesVolume == closesVolume &&
+        c.targetChars == targetChars) {
       Navigator.pop(context);
       return;
     }
@@ -109,6 +231,8 @@ class _BookSettingsState extends State<_BookSettings> {
           summary: summary.text,
           memory: m,
           authorsNote: n,
+          closesVolume: closesVolume,
+          targetChars: targetChars,
           updatedAtMs: math.max(c.updatedAtMs + 1, now),
         ),
       ),
@@ -171,8 +295,8 @@ class _BookSettingsState extends State<_BookSettings> {
             ] else ...[
               Text(
                 t(
-                  '续写后续章节时会引用最近四章的可用摘要。留空时，下一章会参考本章末尾。',
-                  'Later chapters use up to four recent summaries. If blank, the next chapter uses this chapter’s ending.',
+                  '新章会参考上章结尾，并按上下文容量选取之前各章的摘要或正文节选。',
+                  'Chapter mode uses the previous ending and as many earlier summaries or excerpts as fit.',
                 ),
                 style: muted,
               ),
@@ -271,6 +395,23 @@ class _BookSettingsState extends State<_BookSettings> {
                     ],
                   ),
                 ),
+              ChapterTargetField(
+                key: const ValueKey('chapter-target-override'),
+                app: widget.app,
+                value: targetChars,
+                allowInheritance: true,
+                onChanged: (n) => setState(() => targetChars = n),
+              ),
+              StudioSwitchRow(
+                key: const ValueKey('chapter-closes-volume'),
+                value: closesVolume,
+                label: t('本章收卷', 'Volume finale'),
+                subtitle: t(
+                  '本章收束当前主线，给下一卷留下伏笔。普通章节保留悬念，交给下一章接续。',
+                  'Resolve this arc and leave a thread for the next volume. Ordinary chapters keep the scene open.',
+                ),
+                onChanged: (v) => setState(() => closesVolume = v),
+              ),
               const Divider(height: 1),
               Text(
                 t(

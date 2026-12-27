@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:http/http.dart' as http;
 
@@ -7,16 +8,20 @@ import '../constants/app_constants.dart';
 import '../models/ai_models.dart';
 import '../models/story_models.dart';
 
+part 'novelai_text_response.dart';
+
 class NovelAiTextException implements Exception {
   const NovelAiTextException(
     this.message, {
     this.statusCode,
     this.needsSubscription = false,
+    this.stoppedBeforeText = false,
   });
 
   final String message;
   final int? statusCode;
   final bool needsSubscription;
+  final bool stoppedBeforeText;
 
   @override
   String toString() => message;
@@ -28,12 +33,46 @@ class AssembledStoryContext {
     required this.triggeredLorebook,
     required this.estimatedTokens,
     required this.trimmedPrefix,
+    this.includesGuidance = false,
+    this._inputLimit,
+    this._prefill = '',
   });
 
   final String promptText;
   final List<LorebookEntry> triggeredLorebook;
   final int estimatedTokens;
   final bool trimmedPrefix;
+  final bool includesGuidance;
+  final int? _inputLimit;
+  final String _prefill;
+
+  /// Scripts can expand a completed prompt. Preserve the model's opening
+  /// template when it is still present and keep the newest part of the edit.
+  AssembledStoryContext withScriptText(String text) {
+    if (text == promptText || _inputLimit == 0) return this;
+    final limit = _inputLimit;
+    final prefill = text.startsWith(_prefill) ? _prefill : '';
+    var tokens = StoryContextBuilder.estimateTokens(text);
+    final clip = limit != null && tokens > limit;
+    if (clip) {
+      final tail = StoryContextBuilder._fit(
+        text.substring(prefill.length),
+        limit - StoryContextBuilder.estimateTokens(prefill),
+        tail: true,
+      );
+      text = '$prefill$tail';
+      tokens = StoryContextBuilder.estimateTokens(text);
+    }
+    return AssembledStoryContext(
+      promptText: text,
+      triggeredLorebook: triggeredLorebook,
+      estimatedTokens: tokens,
+      trimmedPrefix: trimmedPrefix || clip,
+      includesGuidance: includesGuidance,
+      inputLimit: limit,
+      prefill: prefill,
+    );
+  }
 }
 
 /// Builds a NovelAI-style story context combining Memory, keyword-triggered
@@ -44,11 +83,17 @@ abstract final class StoryContextBuilder {
     StoryDocument doc, {
     String extraScanText = '',
     int scanChars = 2000,
+    String? chapterContext,
   }) {
     final fullTail = doc.content.length > scanChars
         ? doc.content.substring(doc.content.length - scanChars)
         : doc.content;
-    final scanText = '$fullTail\n$extraScanText';
+    final history =
+        chapterContext ??
+        (doc.continuity == null
+            ? ''
+            : _references(doc, 2048, byChars: false).scan);
+    final scanText = '$fullTail\n$extraScanText\n$history';
     return doc.lorebook.where((e) => e.matchesText(scanText)).toList();
   }
 
@@ -68,14 +113,21 @@ abstract final class StoryContextBuilder {
   }
 
   /// Fit a prefix or suffix without splitting a UTF-16 surrogate pair.
-  static String _fit(String source, int budget, {bool tail = false}) {
+  static String _fit(
+    String source,
+    int budget, {
+    bool tail = false,
+    bool byChars = false,
+  }) {
     if (budget <= 0) return '';
-    var lo = 0;
+    var lo = byChars ? math.min(source.length, budget) : 0;
     var hi = source.length.clamp(0, budget * 4);
     String slice(int n) =>
         tail ? source.substring(source.length - n) : source.substring(0, n);
-    if (hi == source.length && estimateTokens(source) <= budget) return source;
-    while (lo < hi) {
+    if (!byChars && hi == source.length && estimateTokens(source) <= budget) {
+      return source;
+    }
+    while (!byChars && lo < hi) {
       final mid = (lo + hi + 1) ~/ 2;
       if (estimateTokens(slice(mid)) <= budget) {
         lo = mid;
@@ -90,6 +142,299 @@ abstract final class StoryContextBuilder {
     return slice(lo);
   }
 
+  // A chapter containing just its heading isn't an ending. Skip those rows
+  // when the user creates several chapters before drafting their contents.
+  static final _heading = RegExp(r'^#{1,3}\s+');
+  static int _proseStart(StoryChapter chapter) {
+    final text = chapter.text;
+    final title = chapter.title.trim();
+    var start = 0;
+    while (start < text.length) {
+      final newline = text.indexOf('\n', start);
+      final end = newline < 0 ? text.length : newline;
+      if (end - start > 180) return start;
+      final line = text.substring(start, end).trim();
+      if (line.isNotEmpty && line != title && !_heading.hasMatch(line)) {
+        return start;
+      }
+      start = end + 1;
+    }
+    return text.length;
+  }
+
+  /// Allocate the previous ending before memory, outline and older chapter
+  /// material. The returned blocks are prompt-only, never editable story text.
+  static ({String opening, String bridge, String scan, bool trimmed})
+  _references(StoryDocument doc, int budget, {required bool byChars}) {
+    int cost(String text) => byChars ? text.length : estimateTokens(text);
+    var remaining = math.max(0, budget);
+    var trimmed = false;
+    String fit(String text, int limit, {bool tail = false}) {
+      final value = _fit(text, limit, tail: tail, byChars: byChars);
+      if (value.length != text.length) trimmed = true;
+      return value;
+    }
+
+    // Return the user's text separately so labels cannot trigger lore keys.
+    (String, String) block(
+      String label,
+      String text,
+      int limit, {
+      bool tail = false,
+    }) {
+      if (text.isEmpty) return ('', '');
+      final prefix = label.isEmpty ? '' : '[$label]\n';
+      final value = fit(
+        text,
+        math.min(remaining, limit) - cost(prefix) - 1,
+        tail: tail,
+      );
+      if (value.isEmpty) return ('', '');
+      final result = '$prefix$value\n';
+      remaining -= cost(result);
+      return (result, value);
+    }
+
+    final source = doc.continuity;
+    final zh = source?.zh ?? false;
+    final selected = source?.selected ?? false;
+    final earlier = source?.previous ?? const <StoryChapter>[];
+    StoryChapter? prior;
+    var prose = '';
+    if (selected) {
+      for (final chapter in earlier.reversed) {
+        prose = chapter.text.substring(_proseStart(chapter)).trim();
+        if (prose.isNotEmpty) {
+          prior = chapter;
+          break;
+        }
+      }
+    }
+    final (ending, included) = block(
+      zh ? '上章结尾' : 'Previous ending',
+      prose,
+      math.min(byChars ? 2200 : 1000, math.max(24, remaining ~/ 3)),
+      tail: true,
+    );
+    var name = selected ? source!.title.trim() : '';
+    if (selected && name.isEmpty && doc.content.trim().isEmpty) {
+      name = zh ? '第${earlier.length + 1}章' : 'Chapter ${earlier.length + 1}';
+    }
+    final (title, titleText) = block(
+      zh ? '当前章节' : 'Current chapter',
+      name,
+      math.min(byChars ? 180 : 72, remaining ~/ 4),
+    );
+
+    // Full-manuscript mode already supplies the earlier prose. Do not attach
+    // second copies of its excerpts, or repeat a short previous chapter.
+    final chapters = <StoryChapter>[];
+    for (final chapter in earlier) {
+      final summary = chapter.summary.trim();
+      if (summary.isNotEmpty) {
+        if (chapter == prior && included.contains(summary)) continue;
+        if (!selected && summary == chapter.text.trim()) continue;
+      } else if (!selected ||
+          (chapter == prior && included.length == prose.length) ||
+          _proseStart(chapter) == chapter.text.length) {
+        continue;
+      }
+      chapters.add(chapter);
+    }
+    final outlineText = source?.outline.trim() ?? '';
+    final (memory, _) = block(
+      '',
+      doc.memory.trim(),
+      remaining ~/
+          (1 + (outlineText.isEmpty ? 0 : 1) + (chapters.isEmpty ? 0 : 1)),
+    );
+    final (outline, outlineValue) = block(
+      zh ? '全书大纲' : 'Outline',
+      outlineText,
+      chapters.isEmpty ? remaining : remaining ~/ 2,
+    );
+    final recap = StringBuffer();
+    final label = zh ? '[前文摘要与节选]\n' : '[Previous chapters]\n';
+    if (chapters.isNotEmpty) {
+      remaining -= cost(label);
+      // Sample the whole timeline if even compact entries wouldn't all fit.
+      // Keep both the beginning of the story and its most recent chapters.
+      final count = (remaining ~/ (byChars ? 60 : 24)).clamp(
+        1,
+        chapters.length,
+      );
+      if (count < chapters.length) trimmed = true;
+      for (var i = 0; i < count; i++) {
+        final at = count == 1
+            ? chapters.length - 1
+            : (i * (chapters.length - 1) / (count - 1)).round();
+        final chapter = chapters[at];
+        final summary = chapter.summary.trim();
+        final text = summary.isNotEmpty
+            ? summary
+            : chapter == prior
+            ? prose.substring(0, prose.length - included.length).trimRight()
+            : chapter.text.substring(_proseStart(chapter)).trim();
+        if (text.isEmpty) continue;
+        final share = remaining ~/ (count - i) - 1;
+        final name = fit(chapter.title.trim(), share ~/ 4);
+        final prefix = name.isEmpty ? '' : '$name · ';
+        final space = share - cost(prefix);
+        if (space <= 0) {
+          trimmed = true;
+          continue;
+        }
+        var snippet = fit(text, space);
+        if (snippet.length < text.length && space >= 6) {
+          final half = (space - 1) ~/ 2;
+          snippet =
+              '${fit(text, half)}…${fit(text, space - 1 - half, tail: true)}';
+        }
+        if (snippet.isEmpty) continue;
+        final line = '$prefix$snippet\n';
+        recap.write(line);
+        remaining -= cost(line);
+      }
+    }
+    return (
+      opening: recap.isEmpty
+          ? '$memory$outline'
+          : '$memory$outline$label$recap',
+      bridge: '$ending$title',
+      scan: '$outlineValue\n$recap\n$included\n$titleText',
+      trimmed: trimmed,
+    );
+  }
+
+  static String _chapterReminder(
+    StoryDocument doc,
+    int globalTarget, {
+    required String guidance,
+    required bool resumeXialong,
+  }) {
+    final source = doc.continuity;
+    if (source == null ||
+        !source.selected ||
+        doc.adventureMode ||
+        guidance.trim().isNotEmpty ||
+        resumeXialong) {
+      return '';
+    }
+    // Selected projections contain this chapter only. Never inspect future
+    // chapters to infer a volume ending or uncover upcoming plot details.
+    final current = doc.book.chapters.first;
+    final target = current.targetChars ?? globalTarget;
+    final previousVolume = source.previous.lastOrNull?.volumeId ?? '';
+    final newVolume =
+        current.volumeId.isNotEmpty &&
+        previousVolume.isNotEmpty &&
+        previousVolume != current.volumeId;
+    final zh = source.zh;
+    final note = StringBuffer();
+    if (newVolume) {
+      note.write(
+        zh ? '本章开启新卷，承接上卷线索。' : 'This chapter opens a new volume. Carry forward threads from the previous volume. ',
+      );
+    }
+    if (current.closesVolume) {
+      note.write(
+        zh
+            ? '本章是卷末章，故事仍将继续。'
+            : 'This chapter closes a volume of an ongoing serial. ',
+      );
+    }
+    if (target <= 0) {
+      note.write(
+        current.closesVolume
+            ? zh
+                  ? '卷末只收束本卷主线，给后续留伏笔，不完结全书。'
+                  : 'At the volume break, resolve only the current arc and leave a thread open for later.'
+            : zh
+            ? '这是连载小说。章末留下待解的线索，交给下章接续，不完结全书。'
+            : 'This is a serial. At a chapter break, leave a thread for the next chapter without ending the story.',
+      );
+      return '[$note]\n';
+    }
+    // Count the editor's text, never script additions or the clipped prompt.
+    final written = StoryTextMetrics.analyze(doc.content).effectiveChars;
+    final nearEnd = written * 10 >= target * 9;
+    note.write(
+      zh
+          ? '本章目标 $target 字，已写 $written 字。'
+          : 'Chapter target $target characters, $written written. ',
+    );
+    if (!nearEnd) {
+      note.write(
+        zh ? '按正常节奏推进本章，保持故事连载，不完结全书。' : 'Continue this chapter at its natural pace without ending the serial.',
+      );
+    } else {
+      if (current.closesVolume) {
+        note.write(
+          zh ? '只收束本卷的阶段性情节，留好伏笔。' : 'Resolve only this volume’s immediate arc and plant a clue for later. ',
+        );
+      }
+      note.write(
+        zh ? '自然停在悬念、待回应的动作或未解问题处，留待下章。不总结，不完结全书，不另起标题。' : 'Pause naturally on suspense, a pending reaction or an open question for the next chapter. Do not summarize, conclude the book or add a heading.',
+      );
+    }
+    return '[$note]\n';
+  }
+
+  static ({String text, List<LorebookEntry> entries, bool trimmed}) _header(
+    StoryDocument doc,
+    int budget,
+    String guidance, {
+    required int scanChars,
+    required bool byChars,
+    required String chapterReminder,
+  }) {
+    int cost(String text) => byChars ? text.length : estimateTokens(text);
+    // Keep a complete instruction or omit it in exceptionally small contexts.
+    // Synthetic reminders must not match lore keys or displace the ending.
+    final reminderCost = cost(chapterReminder);
+    final omitReminder = reminderCost > budget ~/ 2;
+    if (!omitReminder) budget -= reminderCost;
+    // Scan the available history first. Unmatched keys should not consume
+    // context, even if a script has inspected the active entries.
+    var parts = _references(doc, budget, byChars: byChars);
+    final matches = findTriggeredEntries(
+      doc,
+      extraScanText: guidance,
+      scanChars: scanChars,
+      chapterContext: parts.scan,
+    );
+    final reserveLimit = math.min(byChars ? 2000 : 750, budget ~/ 5);
+    var reserve = 0;
+    for (final entry in matches) {
+      reserve += cost(entry.content.trim()) + 1;
+      if (reserve >= reserveLimit) {
+        reserve = reserveLimit;
+        break;
+      }
+    }
+    if (cost(parts.opening) + cost(parts.bridge) + reserve > budget) {
+      parts = _references(doc, budget - reserve, byChars: byChars);
+    }
+    var remaining = budget - cost(parts.opening) - cost(parts.bridge);
+    final header = StringBuffer(parts.opening);
+    final used = <LorebookEntry>[];
+    var trimmed = parts.trimmed || omitReminder;
+    for (final entry in matches) {
+      final text = entry.content.trim();
+      final size = cost(text) + 1;
+      if (size > remaining) {
+        trimmed = true;
+        continue;
+      }
+      header.writeln(text);
+      used.add(entry);
+      remaining -= size;
+    }
+    if (!omitReminder) header.write(chapterReminder);
+    header.write(parts.bridge);
+    return (text: header.toString(), entries: used, trimmed: trimmed);
+  }
+
   /// The preview and the request share the same context and token estimate.
   /// Preserve the newest prose even if the memory or lore is very large.
   static AssembledStoryContext forGeneration(
@@ -97,27 +442,31 @@ abstract final class StoryContextBuilder {
     StoryGenerationConfig config, {
     String guidance = '',
     int? subscriptionLimit,
+    bool resumeXialong = false,
+    StoryDocument? beforeScripts,
   }) {
+    final reminder = _chapterReminder(
+      beforeScripts ?? doc,
+      config.chapterTarget,
+      guidance: guidance,
+      resumeXialong: resumeXialong,
+    );
     if (config.backend == StoryEngineBackend.customAi) {
       return assemble(
         doc,
         guidance: guidance,
         maxChars: config.model.maxContextChars,
+        scanChars: config.modelOptions.scanChars,
+        chapterReminder: reminder,
       );
     }
     final model = config.model;
     final options = config.modelOptions;
-    var limit = options.limitFor(model);
-    if (subscriptionLimit != null &&
-        subscriptionLimit > 0 &&
-        subscriptionLimit < limit) {
-      limit = subscriptionLimit;
-    }
-    final budget = (limit - config.maxLength.clamp(16, 512)).clamp(
-      128,
-      limit.clamp(128, 28672),
-    );
-    var remaining = budget - 12;
+    final budget = StoryContextBudget.forConfig(
+      config,
+      subscriptionLimit: subscriptionLimit,
+    ).inputLimit;
+    var remaining = budget - (budget ~/ 2).clamp(0, 12);
     var trimmed = false;
     String take(String text, int allowance, {bool tail = false}) {
       final value = _fit(text, allowance, tail: tail);
@@ -127,12 +476,29 @@ abstract final class StoryContextBuilder {
     }
 
     final xialong = model == NaiTextModel.xialong;
+    // A completion on an already finished scene can immediately emit EOS.
+    // Start a fresh turn only on an explicit subsequent Continue action.
+    var turn = '';
+    if (xialong && resumeXialong) {
+      final chinese = RegExp(
+        r'[\u3400-\u9fff]',
+      ).hasMatch(doc.content.substring(math.max(0, doc.content.length - 1000)));
+      final instruction = chinese
+          ? '这是连载小说。请从最后一个故事场景继续，忽略文末可能的完结标记或创作说明。只写下一段正文，保持原语言、视角和文风，不重复上文，不要总结、解释或结束故事。'
+          : 'Continue this serial from the last scene. Ignore any ending markers and writing notes. Write only the next passage in the same language, viewpoint and style. Do not repeat, summarize, explain or end the story.';
+      turn =
+          '\n<|user|>\n$instruction/nothink\n<|assistant|>\n<think></think>\n';
+      if (estimateTokens(turn) > remaining ~/ 3) {
+        turn = '\n<|user|>\nContinue the last scene./nothink\n<|assistant|>\n<think></think>\n';
+      }
+      remaining -= estimateTokens(turn) + 1;
+    }
     var prefix = '';
     if (model.usesOpenAiEndpoint) {
       final system = options.systemPrompt.trim().isNotEmpty
           ? options.systemPrompt.trim()
           : xialong
-          ? 'Continue the fiction in its original language, style and voice.'
+          ? 'Continue this serial in its original language, style and voice. Write only the next scene, without closing the story, summarizing or adding author commentary.'
           : '紧接下文续写同语言、同风格的故事正文，不重复前文，不输出构思、分析或提纲。';
       final systemText = take(system, remaining ~/ 3);
       final instruction = xialong
@@ -144,6 +510,17 @@ abstract final class StoryContextBuilder {
           '${xialong ? '[gMASK]<sop>' : ''}<|system|>\n$systemText\n'
           '<|user|>\n$instruction\n<|assistant|>\n<think></think>\n';
       remaining -= estimateTokens(prefix) - estimateTokens(systemText);
+    }
+    // Never invent a minimum context or send a truncated role marker when a
+    // subscription or a script leaves no room for the story.
+    if (remaining <= 0) {
+      return const AssembledStoryContext(
+        promptText: '',
+        triggeredLorebook: [],
+        estimatedTokens: 0,
+        trimmedPrefix: true,
+        inputLimit: 0,
+      );
     }
     final clean = guidance.trim();
     final direction = clean.isEmpty
@@ -158,26 +535,15 @@ abstract final class StoryContextBuilder {
     final proseReserve = doc.content.length > remaining * 2
         ? remaining ~/ 2
         : estimateTokens(doc.content).clamp(0, remaining ~/ 2);
-    final memory = take(doc.memory.trim(), remaining - proseReserve);
-    final header = StringBuffer();
-    if (memory.isNotEmpty) header.writeln(memory);
-    final used = <LorebookEntry>[];
-    for (final entry in findTriggeredEntries(
+    final header = _header(
       doc,
-      extraScanText: clean,
+      remaining - proseReserve,
+      direction,
       scanChars: options.scanChars,
-    )) {
-      final text = entry.content.trim();
-      if (text.isEmpty) continue;
-      final cost = estimateTokens(text) + 1;
-      if (cost > remaining - proseReserve) {
-        trimmed = true;
-        continue;
-      }
-      header.writeln(text);
-      used.add(entry);
-      remaining -= cost;
-    }
+      byChars: false,
+      chapterReminder: reminder,
+    );
+    remaining -= estimateTokens(header.text);
     var source = doc.content;
     if (xialong && doc.adventureMode) {
       source = source.replaceAllMapped(
@@ -194,12 +560,15 @@ abstract final class StoryContextBuilder {
       );
       body = lines.join('\n');
     }
-    final prompt = '$prefix$header$body$suffix';
+    final prompt = '$prefix${header.text}$body$suffix$turn';
     return AssembledStoryContext(
       promptText: prompt,
-      triggeredLorebook: used,
+      triggeredLorebook: header.entries,
       estimatedTokens: estimateTokens(prompt),
-      trimmedPrefix: trimmed,
+      trimmedPrefix: trimmed || header.trimmed,
+      includesGuidance: clean.isNotEmpty,
+      inputLimit: budget,
+      prefill: prefix,
     );
   }
 
@@ -207,41 +576,44 @@ abstract final class StoryContextBuilder {
     StoryDocument doc, {
     String guidance = '',
     int maxChars = 14000,
+    int scanChars = 2000,
+    String chapterReminder = '',
   }) {
-    final triggered = findTriggeredEntries(doc, extraScanText: guidance);
-
-    final prefixParts = <String>[];
-    if (doc.memory.trim().isNotEmpty) {
-      prefixParts.add(doc.memory.trim());
-    }
-    for (final entry in triggered) {
-      prefixParts.add(entry.content.trim());
-    }
-    final header = prefixParts.isEmpty ? '' : '${prefixParts.join('\n')}\n';
-
-    final note = doc.authorsNote.trim();
     final cleanGuidance = guidance.trim();
-    final guidanceSuffix = cleanGuidance.isEmpty
+    final direction = _fit(
+      cleanGuidance,
+      math.min(maxChars ~/ 3, maxChars - (doc.adventureMode ? 4 : 6)),
+      byChars: true,
+      tail: true,
+    );
+    final guidanceSuffix = direction.isEmpty
         ? ''
-        : (doc.adventureMode
-              ? '\n> $cleanGuidance\n'
-              : '\n{ $cleanGuidance }\n');
-
-    final overhead =
-        header.length +
-        (note.isEmpty ? 0 : note.length + 2) +
-        guidanceSuffix.length;
-    final bodyBudget = (maxChars - overhead).clamp(400, maxChars);
-
-    var body = doc.content;
-    var trimmed = false;
-    if (body.length > bodyBudget) {
-      body = body.substring(body.length - bodyBudget);
+        : (doc.adventureMode ? '\n> $direction\n' : '\n{ $direction }\n');
+    final note = _fit(
+      doc.authorsNote.trim(),
+      math.min(maxChars ~/ 4, maxChars - guidanceSuffix.length - 1),
+      byChars: true,
+    );
+    final available = math.max(
+      0,
+      maxChars - guidanceSuffix.length - (note.isEmpty ? 0 : note.length + 1),
+    );
+    final header = _header(
+      doc,
+      available - math.min(available ~/ 2, doc.content.length),
+      direction,
+      scanChars: scanChars,
+      byChars: true,
+      chapterReminder: chapterReminder,
+    );
+    final bodyBudget = available - header.text.length;
+    var body = _fit(doc.content, bodyBudget, tail: true, byChars: true);
+    final clipped = body.length < doc.content.length;
+    if (clipped) {
       final nl = body.indexOf('\n');
       if (nl > 0 && nl < body.length ~/ 3) {
         body = body.substring(nl + 1);
       }
-      trimmed = true;
     }
 
     // Inject Author's Note near the tail (3 lines from bottom), matching
@@ -258,12 +630,17 @@ abstract final class StoryContextBuilder {
       }
     }
 
-    final promptText = '$header$bodyWithNote$guidanceSuffix';
+    final promptText = '${header.text}$bodyWithNote$guidanceSuffix';
     return AssembledStoryContext(
       promptText: promptText,
-      triggeredLorebook: triggered,
+      triggeredLorebook: header.entries,
       estimatedTokens: estimateTokens(promptText),
-      trimmedPrefix: trimmed,
+      trimmedPrefix:
+          clipped ||
+          header.trimmed ||
+          note.length != doc.authorsNote.trim().length ||
+          direction.length != cleanGuidance.length,
+      includesGuidance: cleanGuidance.isNotEmpty,
     );
   }
 
@@ -344,6 +721,10 @@ class NovelAiTextService {
   final http.Client _client;
   final String textBaseUrl;
   final bool zh;
+  int _generationRequests = 0;
+
+  /// Native continuations only. Tokenization and custom AI are independent.
+  int get generationRequests => _generationRequests;
 
   /// Only the OpenAI-compatible text models expose this tokenizer.
   Future<List<int>> encodeText({
@@ -444,7 +825,9 @@ class NovelAiTextService {
       if (config.topK > 0) 'top_k': config.topK.clamp(0, 200),
       if (biases.isNotEmpty) 'logit_bias': biases,
       'stream': stream,
-      'stop': const ['<|user|>', '<|endoftext|>', '<|observation|>', '<think>'],
+      // Stopping on a thinking opener would discard the prose following it.
+      // The stream sanitizer removes reasoning locally, including split tags.
+      'stop': const ['<|user|>', '<|endoftext|>', '<|observation|>'],
     };
   }
 
@@ -489,37 +872,16 @@ class NovelAiTextService {
       })
       ..body = jsonEncode(payload);
 
-    final response = await _client
-        .send(req)
-        .timeout(const Duration(seconds: 45));
+    final pending = _client.send(req);
+    _generationRequests++;
+    final response = await pending.timeout(const Duration(seconds: 45));
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       await response.stream.drain<void>();
       _throwForStatus(response.statusCode, config.model);
     }
 
-    final contentType = (response.headers['content-type'] ?? '').toLowerCase();
-    if (contentType.contains('application/json') &&
-        !contentType.contains('text/event-stream')) {
-      final raw = await response.stream.bytesToString();
-      final text = extractJsonText(raw);
-      if (text.isNotEmpty) yield text;
-      return;
-    }
-
-    final lines = response.stream
-        .transform(utf8.decoder)
-        .transform(const LineSplitter());
-    await for (final line in lines) {
-      final trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      final data = trimmed.substring(5).trim();
-      if (data.isEmpty || data == '[DONE]') continue;
-      final chunk = extractSseChunk(data);
-      if (chunk.isNotEmpty) {
-        yield chunk;
-      }
-    }
+    yield* _NativeTextResponse(config.model.enLabel, zh).read(response.stream);
   }
 
   /// Streams continuation text from any user-configured AI provider (OpenAI /
@@ -552,7 +914,7 @@ class NovelAiTextService {
       ..writeln('请直接输出紧接最后一句的小说正文续写，不要重复最后一句，不要输出任何构思、大纲、解释或分析：')
       ..writeln()
       ..write(context.promptText);
-    if (guidance.trim().isNotEmpty) {
+    if (!context.includesGuidance && guidance.trim().isNotEmpty) {
       userPrompt
         ..writeln()
         ..writeln('（本次剧情引导：${guidance.trim()}）');
@@ -771,10 +1133,16 @@ class NovelAiTextService {
         'Rewrite ONLY the provided excerpt according to the user instruction, preserving the story language, point of view, character voices, and continuity. '
         'Output ONLY the rewritten prose. Do NOT output explanations, analysis, titles, quotes around the whole answer, or meta commentary.';
     final userPrompt = StringBuffer();
-    if (doc.memory.trim().isNotEmpty) {
+    final background = StoryContextBuilder._references(
+      doc,
+      6000,
+      byChars: true,
+    );
+    final memory = '${background.opening}${background.bridge}'.trim();
+    if (memory.isNotEmpty) {
       userPrompt
         ..writeln('【故事背景与核心记忆】')
-        ..writeln(doc.memory.trim())
+        ..writeln(memory)
         ..writeln();
     }
     if (doc.authorsNote.trim().isNotEmpty) {
@@ -1083,48 +1451,13 @@ class NovelAiTextService {
 
   static String extractSseChunk(String rawJson) {
     try {
-      final decoded = jsonDecode(rawJson);
-      if (decoded is! Map) return '';
-      if (decoded['output'] is String) {
-        return decoded['output'] as String;
-      }
-      if (decoded['token'] is String) {
-        return decoded['token'] as String;
-      }
-      final choices = decoded['choices'];
-      if (choices is List && choices.isNotEmpty && choices.first is Map) {
-        final first = choices.first as Map;
-        if (first['text'] is String) return first['text'] as String;
-        final delta = first['delta'];
-        if (delta is Map && delta['content'] is String) {
-          return delta['content'] as String;
-        }
-      }
-      return '';
-    } catch (_) {
+      return _completionText(jsonDecode(rawJson));
+    } on FormatException {
       return '';
     }
   }
 
-  static String extractJsonText(String rawJson) {
-    try {
-      final decoded = jsonDecode(rawJson);
-      if (decoded is! Map) return '';
-      if (decoded['output'] is String) return decoded['output'] as String;
-      final choices = decoded['choices'];
-      if (choices is List && choices.isNotEmpty && choices.first is Map) {
-        final first = choices.first as Map;
-        if (first['text'] is String) return first['text'] as String;
-        final msg = first['message'];
-        if (msg is Map && msg['content'] is String) {
-          return msg['content'] as String;
-        }
-      }
-      return '';
-    } catch (_) {
-      return '';
-    }
-  }
+  static String extractJsonText(String rawJson) => extractSseChunk(rawJson);
 
   Never _throwForStatus(int code, NaiTextModel model) {
     if (code == 401) {
@@ -1204,6 +1537,8 @@ class StoryStreamSanitizer {
   String _pending = '';
   String? _activeCloseTag;
   bool _dedupDone = false;
+  bool _removedEcho = false;
+  bool get removedEcho => _removedEcho;
   String _dedupBuffer = '';
   bool _sawThinking = false;
   bool _suppressTrailingMeta = false;
@@ -1349,6 +1684,7 @@ class StoryStreamSanitizer {
     }
 
     if (trimmedLeft.startsWith(_tailLine)) {
+      _removedEcho = true;
       _dedupDone = true;
       final rest = trimmedLeft
           .substring(_tailLine.length)

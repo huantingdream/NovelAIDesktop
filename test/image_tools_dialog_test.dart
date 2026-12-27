@@ -1,4 +1,5 @@
-import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,12 +9,14 @@ import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
 import 'package:novel_ai_desktop/core/models/generation_models.dart';
 import 'package:novel_ai_desktop/core/models/image_tools.dart';
 import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
+import 'package:novel_ai_desktop/core/services/inpaint_codec.dart';
 import 'package:novel_ai_desktop/core/services/novelai_api.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 import 'package:novel_ai_desktop/features/studio/image_tools_dialog.dart';
 import 'package:novel_ai_desktop/features/studio/inpaint_editor.dart';
 import 'package:novel_ai_desktop/shared/widgets/studio_controls.dart';
+import 'package:path/path.dart' as p;
 
 class _Storage extends StorageService {
   @override
@@ -46,6 +49,34 @@ class _Controller extends AppController {
   }
 }
 
+const _platforms = TargetPlatformVariant({
+  TargetPlatform.windows,
+  TargetPlatform.macOS,
+  TargetPlatform.android,
+  TargetPlatform.iOS,
+});
+
+Future<void> _waitFor(WidgetTester tester, bool Function() ready) async {
+  for (var i = 0; i < 100 && !ready(); i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+  expect(ready(), isTrue);
+  expect(tester.takeException(), isNull);
+}
+
+Future<void> _ready(WidgetTester tester) => _waitFor(
+  tester,
+  () =>
+      tester
+          .widget<InpaintEditor>(find.byType(InpaintEditor))
+          .controller
+          .requestSize !=
+      null,
+);
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
@@ -55,63 +86,60 @@ void main() {
       )..addFont(rootBundle.load('assets/fonts/$font-Regular.ttf'))).load();
     }
   });
-  final png = base64Decode(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-  );
+  final png = File(
+    p.join(
+      'macos',
+      'Runner',
+      'Assets.xcassets',
+      'AppIcon.appiconset',
+      'app_icon_128.png',
+    ),
+  ).readAsBytesSync();
+
+  Future<_Controller> open(WidgetTester tester, Size size) async {
+    final zh = DesktopPlatform.isWindows || DesktopPlatform.isAndroid;
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final c = _Controller();
+    addTearDown(c.dispose);
+    c.setLanguage(zh ? AppLanguage.zh : AppLanguage.en);
+    c.updateConfig(
+      const GenerationConfig(prompt: 'sky', model: NaiModel.v5Curated),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(AppThemePreset.obsidian),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog<bool>(
+                context: context,
+                builder: (_) => ImageToolsDialog(controller: c, bytes: png),
+              ),
+              child: const Text('start'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('start'));
+    await tester.pump();
+    await _ready(tester);
+    await tester.pump(const Duration(milliseconds: 300));
+    return c;
+  }
+
   testWidgets(
     'All tools preserve the Studio draft and only submit on explicit action',
     (tester) async {
       final mobile = DesktopPlatform.isMobile;
       final zh = DesktopPlatform.isWindows || DesktopPlatform.isAndroid;
-      tester.view.physicalSize = mobile
-          ? const Size(360, 640)
-          : const Size(960, 640);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final c = _Controller();
-      addTearDown(c.dispose);
-      c.setLanguage(zh ? AppLanguage.zh : AppLanguage.en);
-      c.updateConfig(
-        const GenerationConfig(prompt: 'sky', model: NaiModel.v5Curated),
+      final c = await open(
+        tester,
+        mobile ? const Size(360, 640) : const Size(960, 640),
       );
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.build(AppThemePreset.obsidian),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) => TextButton(
-                onPressed: () => showDialog<bool>(
-                  context: context,
-                  builder: (_) => ImageToolsDialog(controller: c, bytes: png),
-                ),
-                child: const Text('start'),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.tap(find.text('start'));
-      await tester.pump();
-      Future<void> ready() async {
-        for (var i = 0; i < 60; i++) {
-          if (tester
-                  .widget<InpaintEditor>(find.byType(InpaintEditor))
-                  .controller
-                  .requestSize !=
-              null) {
-            break;
-          }
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 5)),
-          );
-          await tester.pump();
-        }
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(tester.takeException(), isNull);
-      }
-
-      await ready();
       Future<void> choose(Finder finder) async {
         await tester.ensureVisible(finder);
         await tester.pump();
@@ -127,7 +155,7 @@ void main() {
         expect(find.textContaining('V4.5 Curated'), findsWidgets);
       }
       await choose(find.text(zh ? '扩图' : 'Outpaint'));
-      await ready();
+      await _ready(tester);
       expect(find.byKey(const ValueKey('expand-0')), findsOneWidget);
       await choose(find.text(zh ? '增强' : 'Enhance'));
       if (mobile) await choose(find.text(zh ? '工具参数' : 'Settings'));
@@ -159,11 +187,95 @@ void main() {
       expect(c.config.prompt, 'sky');
       expect(find.byType(ImageToolsDialog), findsNothing);
     },
-    variant: const TargetPlatformVariant({
-      TargetPlatform.windows,
-      TargetPlatform.macOS,
-      TargetPlatform.android,
-      TargetPlatform.iOS,
-    }),
+    variant: _platforms,
   );
+
+  for (final tool in [ImageTool.inpaint, ImageTool.outpaint]) {
+    testWidgets(
+      'Compact settings submit the original ${tool.name} edits after switching tools',
+      (tester) async {
+        final mobile = DesktopPlatform.isMobile;
+        final c = await open(
+          tester,
+          mobile ? const Size(320, 640) : const Size(960, 470),
+        );
+        c.signedIn = true;
+        final t = c.strings.t;
+        final outpaint = tool == ImageTool.outpaint;
+        Future<void> tap(Finder finder) async {
+          await tester.tap(finder);
+          await tester.pump();
+        }
+
+        final settings = find.text(t('工具参数', 'Settings'));
+        final preview = find.text(t('画布预览', 'Canvas')).last;
+        final inpaintTool = find.text(t('局部重绘', 'Inpaint'));
+        final outpaintTool = find.text(t('扩图', 'Outpaint'));
+        await tap(find.byKey(const ValueKey('inpaint-canvas')));
+        await tap(outpaintTool);
+        await _ready(tester);
+        await tap(find.byKey(const ValueKey('expand-1')));
+        await tap(find.byType(Slider).last);
+        expect(find.text(t('上 +512', 'Top +512')), findsOneWidget);
+
+        await tap(settings);
+        await tester.enterText(find.byType(EditableText).first, 'blue sky');
+        await tap(find.text(t('增强', 'Enhance')));
+        await tap(inpaintTool);
+        await tap(preview);
+        expect(find.text('128 × 128'), findsNWidgets(2));
+        await tap(find.byTooltip(t('撤销', 'Undo')));
+        expect(
+          find.text(t('涂抹或框选要重绘的区域', 'Paint or draw a rectangle')),
+          findsOneWidget,
+        );
+        await tap(find.byTooltip(t('重做', 'Redo')));
+        await tap(outpaintTool);
+        expect(find.text(t('上 +512', 'Top +512')), findsOneWidget);
+        if (!outpaint) await tap(inpaintTool);
+        await tap(settings);
+        if (mobile) {
+          addTearDown(tester.view.resetViewInsets);
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          await tester.pumpAndSettle();
+          await tap(preview);
+          tester.view.resetViewInsets();
+          await tester.pumpAndSettle();
+          await tap(settings);
+          tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+          await tester.pumpAndSettle();
+        }
+        expect(c.requests, isEmpty);
+        await tap(find.byType(StudioGenerateButton));
+        await _waitFor(tester, () => c.requests.isNotEmpty);
+        await tester.pumpAndSettle();
+        expect(find.byType(ImageToolsDialog), findsNothing);
+        final request = c.requests.single;
+        expect(request.tool, tool);
+        expect(request.config.prompt, 'blue sky');
+        expect(c.config.prompt, 'sky');
+        final canvas = request.canvas!;
+        expect((
+          canvas.width,
+          canvas.height,
+        ), outpaint ? (256, 640) : (128, 128));
+        await tester.runAsync(() async {
+          final image = await InpaintCodec.decode(canvas.mask);
+          try {
+            final data = await image.toByteData(
+              format: ui.ImageByteFormat.rawRgba,
+            );
+            int pixel(int x, int y) =>
+                data!.getUint32((y * image.width + x) * 4);
+            expect(pixel(64, 64), 0xffffffff);
+            expect(pixel(64, outpaint ? 576 : 8), 0x000000ff);
+            if (outpaint) expect(pixel(192, 576), 0xffffffff);
+          } finally {
+            image.dispose();
+          }
+        });
+      },
+      variant: _platforms,
+    );
+  }
 }

@@ -3,6 +3,30 @@ part of 'app_controller.dart';
 /// Chapter selection and reading positions stay local. Only edits to the
 /// underlying manuscript produce a new Drive revision.
 extension StoryWorkspace on AppController {
+  bool canUseStoryModel(NaiTextModel model) {
+    if (model == NaiTextModel.glm46 &&
+        (accountInformation?.trialActionsLeft ?? 0) > 0) {
+      return true;
+    }
+    final sub = subscription;
+    if (sub == null || !sub.active) return false;
+    return switch (model) {
+      NaiTextModel.xialong ||
+      NaiTextModel.erato => sub.tier == SubscriptionTier.opus,
+      NaiTextModel.glm46 ||
+      NaiTextModel.kayra => sub.tier != SubscriptionTier.paper,
+    };
+  }
+
+  StoryContextBudget storyContextBudget(StoryGenerationConfig config) =>
+      StoryContextBudget.forConfig(
+        config,
+        subscriptionLimit: StoryContextBudget.planLimit(
+          config.model,
+          subscription,
+        ),
+      );
+
   StoryProgress get storyProgress =>
       _storyProgress[activeStory.id] ?? const StoryProgress();
   String get activeChapterId {
@@ -115,55 +139,30 @@ extension StoryWorkspace on AppController {
       return doc;
     }
     final current = selected ?? book.chapters.last;
-    final zh = strings.zh;
-    final earlier = book.chapters.takeWhile((e) => e.id != current.id).toList();
-    final memories = <String>[];
-    final original = current.memory ?? doc.memory;
-    if (original.trim().isNotEmpty) memories.add(original);
-    if (book.outline.trim().isNotEmpty) {
-      memories.add('[${zh ? "全书大纲" : "Outline"}]\n${book.outline.trim()}');
-    }
-    final recent = earlier.reversed
-        .where((e) => e.summary.trim().isNotEmpty)
-        .take(4)
-        .toList()
-        .reversed;
-    if (recent.isNotEmpty) {
-      memories.add(
-        '[${zh ? "前文摘要" : "Previous chapters"}]\n${recent.map((e) => [e.title, e.summary.trim()].where((s) => s.isNotEmpty).join(" · ")).join("\n")}',
-      );
-    }
-    if (selected != null &&
-        earlier.isNotEmpty &&
-        earlier.last.summary.trim().isEmpty) {
-      final prev = earlier.last.text;
-      var start = max(0, prev.length - 800);
-      if (start > 0 &&
-          prev.codeUnitAt(start) >= 0xdc00 &&
-          prev.codeUnitAt(start) <= 0xdfff) {
-        start++;
-      }
-      memories.add(
-        '[${zh ? "上章结尾" : "Previous ending"}]\n${prev.substring(start)}',
-      );
-    }
-    final history = memories.skip(original.trim().isEmpty ? 0 : 1).join('\n');
     return doc.copyWith(
       book: selected == null
           ? book
           : StoryBook(
               chapters: [current.copyWith(text: book.editorText(current.id))],
             ),
-      memory: memories.join('\n\n'),
+      // Keep the editable text separate from the source material. The
+      // generation budget and script hooks are applied later, on each run.
+      continuity: (
+        previous: List<StoryChapter>.unmodifiable(
+          book.chapters.takeWhile((e) => e.id != current.id),
+        ),
+        title: current.title,
+        outline: book.outline,
+        zh: strings.zh,
+        selected: selected != null,
+      ),
+      memory: current.memory ?? doc.memory,
       authorsNote: current.authorsNote ?? doc.authorsNote,
-      lorebook: history.isEmpty
-          ? doc.lorebook
-          : [
-              for (final entry in doc.lorebook)
-                entry.matchesText(history)
-                    ? entry.copyWith(alwaysActive: true)
-                    : entry,
-            ],
+      snapshots: selected == null ? null : const [],
+      illustrations: selected == null ? null : const [],
+      coverImagePath: selected == null ? null : '',
+      coverIllustrationId: selected == null ? null : '',
+      deletedIllustrations: selected == null ? null : const {},
     );
   }
 

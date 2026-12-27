@@ -560,12 +560,17 @@ class _BookPanelState extends State<StoryBookPanel> {
     final marked =
         chapter != null &&
         (chapter.summary.isNotEmpty ||
+            chapter.targetChars != null ||
             chapter.memory != null ||
             chapter.authorsNote != null);
     final caption = chapter == null
         ? _total(siblingCount, chars)
         : t('$chars 字', '$chars chars') +
-              (marked ? t(' · 有章节设置', ' · Customized') : '');
+              (chapter.closesVolume
+                  ? t(' · 卷末', ' · Volume finale')
+                  : marked
+                  ? t(' · 有章节设置', ' · Customized')
+                  : '');
     final handle = (
       storyId: widget.story.id,
       volume: chapter == null,

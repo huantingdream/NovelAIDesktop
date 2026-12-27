@@ -102,12 +102,13 @@ StoryArtAnchor storyArtAnchor(
 }
 
 List<StoryIllustration> storyStripImages(StoryDocument doc, String chapterId) =>
-    chapterId.isEmpty
-    ? doc.illustrations
-    : [
-        for (final image in doc.illustrations)
-          if (image.chapterId.isEmpty || image.chapterId == chapterId) image,
-      ];
+    [
+      for (final image in doc.bookImages)
+        if (chapterId.isEmpty ||
+            image.chapterId.isEmpty ||
+            image.chapterId == chapterId)
+          image,
+    ];
 
 /// Convert chapter anchors to offsets in the current view in a single pass.
 /// Story-level legacy images have no chapter. Show them once in the full book
@@ -162,7 +163,7 @@ List<StoryArtPosition> storyArtPositions(StoryDocument doc, String chapterId) {
       );
     }
   }
-  for (final image in doc.illustrations) {
+  for (final image in doc.bookImages) {
     if (image.coverOnly) continue;
     final chapter = starts[image.chapterId];
     if (chapter != null) {
@@ -353,18 +354,28 @@ Future<void> showStoryArtwork(
                     ),
                   ),
                   if (image.id.isNotEmpty) ...[
-                    IconButton(
-                      key: const ValueKey('story-art-dialog-edit'),
-                      icon: const Icon(Icons.tune_rounded, size: 19),
-                      tooltip: zh ? '编辑插图' : 'Edit illustration',
-                      onPressed: () => act('edit'),
-                    ),
+                    if (image.isPortrait)
+                      IconButton(
+                        icon: const Icon(
+                          Icons.person_search_outlined,
+                          size: 19,
+                        ),
+                        tooltip: zh ? '用于生图参考' : 'Use for generation',
+                        onPressed: () => act('reference'),
+                      )
+                    else
+                      IconButton(
+                        key: const ValueKey('story-art-dialog-edit'),
+                        icon: const Icon(Icons.tune_rounded, size: 19),
+                        tooltip: zh ? '编辑插图' : 'Edit illustration',
+                        onPressed: () => act('edit'),
+                      ),
                     IconButton(
                       icon: const Icon(Icons.copy_rounded, size: 18),
                       tooltip: zh ? '复制图片' : 'Copy image',
                       onPressed: () => act('copy'),
                     ),
-                    if (!isCover)
+                    if (!isCover && !image.isPortrait)
                       IconButton(
                         icon: const Icon(Icons.book_outlined, size: 19),
                         tooltip: zh ? '设为封面' : 'Set Cover',

@@ -6,10 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/story_models.dart';
+import 'package:novel_ai_desktop/core/services/drive_sync.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:novel_ai_desktop/core/services/story_assets.dart';
 import 'package:novel_ai_desktop/core/services/story_book_actions.dart';
 import 'package:novel_ai_desktop/core/services/story_book_files.dart';
+import 'package:novel_ai_desktop/features/story/story_illustrations.dart'
+    show storyArtPositions, storyStripImages;
 import 'package:path/path.dart' as p;
 
 import 'sync_dedup_gallery_unification_test.dart' show FakeSharedDriveService;
@@ -81,6 +84,17 @@ void main() {
   final disks = <_Disk>[];
   final cover = _png(16), art = _png(32);
   final source = (title: '晴天', book: _book);
+  const firstRole = LorebookEntry(
+    id: 'role/1',
+    name: '阿月',
+    keys: ['水手'],
+    content: '蓝衣水手',
+  );
+  final secondRole = firstRole.copyWith(
+    id: 'role/2',
+    keys: ['画师'],
+    content: '红衣画师',
+  );
   final pictures = [
     BookPicture(bytes: cover, cover: true, coverOnly: true, caption: '封面'),
     BookPicture(bytes: art, chapterId: 'one', offset: 3, caption: '雨后'),
@@ -153,6 +167,341 @@ void main() {
       isTrue,
     );
   }
+
+  test(
+    'Portraits follow the lore ID through duplicate names, renames and removal',
+    () async {
+      final app = await open('A');
+      app.importStoryBook(source.title, source.book);
+      final id = app.activeStory.id;
+      app.upsertLorebookEntry(firstRole);
+      app.upsertLorebookEntry(secondRole);
+      final file = await File(p.join(root.path, '角色 立绘.png')).writeAsBytes(art);
+      final portrait = (await app.attachLorePortrait(
+        storyId: id,
+        entryId: firstRole.id,
+        imagePath: file.path,
+      ))!;
+      expect(portrait.isPortrait, isTrue);
+      expect(portrait.loreEntryId, firstRole.id);
+      expect(portrait.imagePath, isNot(file.path));
+      await file.delete();
+      expect(await File(portrait.imagePath).readAsBytes(), art);
+      final sameRole = await app.attachLorePortrait(
+        storyId: id,
+        entryId: firstRole.id,
+        bytes: Uint8List.fromList(art),
+      );
+      expect(sameRole?.id, portrait.id);
+      final differentRole = (await app.attachLorePortrait(
+        storyId: id,
+        entryId: secondRole.id,
+        bytes: art,
+      ))!;
+      expect(differentRole.id, isNot(portrait.id));
+      expect(differentRole.imagePath, portrait.imagePath);
+      app.upsertLorebookEntry(firstRole.copyWith(name: '阿月船长'));
+      final story = app.activeStory;
+      expect(story.portraitsFor(firstRole.id).single.id, portrait.id);
+      expect(story.portraitsFor(secondRole.id).single.id, differentRole.id);
+      expect(story.portraitsFor(''), isEmpty);
+      expect(story.bookImages, isEmpty);
+      app.setStoryCoverIllustration(id, portrait.id);
+      expect(app.activeStory.coverIllustration, isNull);
+      expect(app.activeStory.coverImagePath, isEmpty);
+      expect(
+        app.updateStoryIllustration(
+          id,
+          portrait.id,
+          chapterId: 'one',
+          offset: 2,
+        ),
+        isFalse,
+      );
+      for (final chapter in ['', 'one', 'two']) {
+        expect(storyStripImages(app.activeStory, chapter), isEmpty);
+        expect(storyArtPositions(app.activeStory, chapter), isEmpty);
+      }
+      // A stale row from a menu must resolve against the renamed entry.
+      app.sendLorebookEntryToImageStudio(firstRole);
+      final task = app.pendingStoryIllustration!;
+      expect(task.isPortrait, isTrue);
+      expect(task.storyId, id);
+      expect(task.loreEntryId, firstRole.id);
+      expect(task.loreName, '阿月船长');
+      expect(task.excerpt, contains(firstRole.content));
+      expect(task.excerpt, isNot(contains(secondRole.content)));
+      expect(task.setAsCover, isFalse);
+      app.deleteLorebookEntry(secondRole.id);
+      expect(app.pendingStoryIllustration, same(task));
+      expect(app.activeStory.illustrations.single.id, portrait.id);
+      expect(app.activeStory.deletedIllustrations, contains(differentRole.id));
+      app.deleteLorebookEntry(firstRole.id);
+      expect(app.pendingStoryIllustration, isNull);
+      expect(app.activeStory.illustrations, isEmpty);
+      expect(app.activeStory.content, source.book.content);
+      app.sendLorebookEntryToImageStudio(firstRole);
+      expect(app.pendingStoryIllustration, isNull);
+      app.sendStoryExcerptToImageStudio('雨后');
+      expect(app.pendingStoryIllustration?.isPortrait, isFalse);
+    },
+  );
+
+  test(
+    'A portrait uses the original book and cannot revive a stale target',
+    () async {
+      final app = await open('A');
+      app.importStoryBook(source.title, source.book);
+      app.upsertLorebookEntry(firstRole);
+      final id = app.activeStory.id;
+      app.duplicateStory(id);
+      final copy = app.activeStory;
+      expect(copy.lorebook.single.id, firstRole.id);
+      final linked = await app.attachLorePortrait(
+        storyId: id,
+        entryId: firstRole.id,
+        bytes: art,
+      );
+      expect(linked, isNotNull);
+      expect(app.activeStory.id, copy.id);
+      expect(app.activeStory.illustrations, isEmpty);
+      final pending = app.attachLorePortrait(
+        storyId: copy.id,
+        entryId: firstRole.id,
+        bytes: cover,
+      );
+      app.deleteLorebookEntry(firstRole.id);
+      expect(await pending, isNull);
+      expect(
+        await app.attachLorePortrait(
+          storyId: copy.id,
+          entryId: firstRole.id,
+          bytes: art,
+        ),
+        isNull,
+      );
+      expect(app.activeStory.illustrations, isEmpty);
+      app.selectStory(id);
+      expect(app.activeStory.portraitsFor(firstRole.id).single.id, linked!.id);
+      await expectLater(
+        app.attachLorePortrait(
+          storyId: id,
+          entryId: firstRole.id,
+          bytes: Uint8List(10),
+        ),
+        throwsFormatException,
+      );
+      expect(app.activeStory.illustrations.single.id, linked.id);
+    },
+  );
+
+  test('Drive syncs original portraits and bindings but never attaches them to prose, covers or EPUB', () async {
+    final a = await open('A'), b = await open('B');
+    expect(await a.importBookWithPictures(source, [pictures.first]), isTrue);
+    final id = a.activeStory.id;
+    final coverId = a.activeStory.coverIllustrationId;
+    a.upsertLorebookEntry(firstRole);
+    a.upsertLorebookEntry(secondRole);
+    final portrait = (await a.attachLorePortrait(
+      storyId: id,
+      entryId: firstRole.id,
+      bytes: art,
+    ))!;
+    final shared = (await a.attachLorePortrait(
+      storyId: id,
+      entryId: secondRole.id,
+      bytes: art,
+    ))!;
+    final remote = _png(64);
+    drive.originals['gallery-file'] = remote;
+    final cloud = (await a.attachLorePortrait(
+      storyId: id,
+      entryId: firstRole.id,
+      cloudFileId: 'gallery-file',
+    ))!;
+    expect(await File(cloud.imagePath).readAsBytes(), remote);
+    expect(drive.downloads, 1);
+    await sync(a);
+    expect(drive.uploads, 2); // Cover and one shared original.
+    final snapshot = drive.snapshotsByFileName.values.single;
+    expect(snapshot, contains('loreEntryId'));
+    expect(snapshot, isNot(contains('imagePath')));
+    expect(snapshot, isNot(contains(base64Encode(art))));
+    await sync(b);
+    b.selectStory(id);
+    expect(drive.downloads, 4); // Three distinct originals on device B.
+    final target = b.activeStory;
+    expect(target.bookImages.single.id, coverId);
+    expect(target.coverIllustration?.id, coverId);
+    final roles = target.portraitsFor(firstRole.id);
+    expect(roles.map((i) => i.id), unorderedEquals([portrait.id, cloud.id]));
+    final local = roles.singleWhere((i) => i.id == portrait.id);
+    final other = target.portraitsFor(secondRole.id).single;
+    expect(other.id, shared.id);
+    expect(local.imagePath, isNot(portrait.imagePath));
+    expect(other.imagePath, local.imagePath);
+    expect(other.cloudFileId, local.cloudFileId);
+    expect(await File(local.imagePath).readAsBytes(), art);
+    expect(
+      await File(roles.singleWhere((i) => i.id == cloud.id).imagePath)
+          .readAsBytes(),
+      remote,
+    );
+    for (final scope in [null, 'one']) {
+      final result = await b.picturesForExport(target, chapterId: scope);
+      expect(result.missing, 0);
+      expect(result.pictures.single.bytes, cover);
+      final epub = StoryBookFiles.encode(
+        target.title,
+        target.book,
+        BookFileFormat.epub,
+        chapterId: scope,
+        pictures: result.pictures,
+      );
+      final out = <BookPicture>[];
+      StoryBookFiles.decode(epub, 'check.epub', pictures: out);
+      expect(out.single.coverOnly, isTrue);
+      expect(out.single.bytes, cover);
+    }
+    b.upsertLorebookEntry(firstRole.copyWith(name: '月船长'));
+    b.removeStoryIllustration(id, coverId);
+    expect(b.activeStory.coverIllustration, isNull);
+    expect(b.activeStory.coverImagePath, isEmpty);
+    expect(storyArtPositions(b.activeStory, ''), isEmpty);
+    expect((await b.picturesForExport(b.activeStory)).pictures, isEmpty);
+    b.removeStoryIllustration(id, portrait.id);
+    expect(b.activeStory.lorebook, hasLength(2));
+    expect(b.activeStory.portraitsFor(firstRole.id).single.id, cloud.id);
+    expect(b.activeStory.portraitsFor(secondRole.id).single.id, shared.id);
+    await sync(b);
+    await sync(a);
+    final reopened = await open('A', reopen: true);
+    reopened.selectStory(id);
+    for (final app in [a, reopened]) {
+      final doc = app.activeStory;
+      expect(doc.lorebook.singleWhere((e) => e.id == firstRole.id).name, '月船长');
+      expect(doc.portraitsFor(firstRole.id).single.id, cloud.id);
+      expect(doc.portraitsFor(secondRole.id).single.id, shared.id);
+      expect(doc.deletedIllustrations, contains(portrait.id));
+      expect(doc.bookImages, isEmpty);
+      expect(doc.coverIllustration, isNull);
+      expect(doc.coverImagePath, isEmpty);
+    }
+    reopened.deleteLorebookEntry(firstRole.id);
+    await sync(reopened);
+    await sync(b);
+    expect(b.activeStory.lorebook.single.id, secondRole.id);
+    expect(b.activeStory.illustrations.single.id, shared.id);
+    expect(b.activeStory.deletedIllustrations, contains(cloud.id));
+    expect(await File(other.imagePath).readAsBytes(), art);
+    expect(drive.originals['gallery-file'], remote);
+    expect(drive.uploads, 2);
+  });
+
+  test('An offline portrait cannot become attached to a deleted lore entry on sync', () async {
+    final a = await open('A'), b = await open('B');
+    a.importStoryBook(source.title, source.book);
+    final id = a.activeStory.id;
+    a.upsertLorebookEntry(firstRole);
+    await sync(a);
+    await sync(b);
+    b.selectStory(id);
+    await sync(a);
+    final latePortrait = (await b.attachLorePortrait(
+      storyId: id,
+      entryId: firstRole.id,
+      bytes: art,
+    ))!;
+    a.deleteLorebookEntry(firstRole.id);
+    await sync(a);
+    await sync(b);
+    await sync(a);
+    for (final app in [a, b]) {
+      expect(app.activeStory.lorebook, isEmpty);
+      expect(app.activeStory.bookImages, isEmpty);
+      expect(app.activeStory.coverIllustration, isNull);
+      expect((await app.picturesForExport(app.activeStory)).pictures, isEmpty);
+      expect(app.activeStory.portraitsFor(firstRole.id), isEmpty);
+      expect(
+        app.activeStory.deletedIllustrations[latePortrait.id],
+        greaterThan(latePortrait.updatedAtMs),
+      );
+    }
+    expect(await File(latePortrait.imagePath).readAsBytes(), art);
+    expect(drive.uploads, 0);
+  });
+
+  test('Portrait references cannot displace a valid cover or overwrite its caption during peer merges', () {
+    const real = StoryIllustration(
+      id: 'cover',
+      cloudFileId: 'file1',
+      caption: '书封',
+      updatedAtMs: 10,
+    );
+    const portrait = StoryIllustration(
+      id: 'portrait',
+      loreEntryId: 'role/1',
+      cloudFileId: 'file2',
+      caption: '甲板上的水手',
+      updatedAtMs: 10,
+    );
+    const valid = StoryDocument(
+      id: 's',
+      title: '海上',
+      book: _book,
+      lorebook: [firstRole],
+      illustrations: [real, portrait],
+      coverIllustrationId: 'cover',
+      coverUpdatedAtMs: 10,
+      updatedAtMs: 10,
+    );
+    final stale = valid.copyWith(
+      coverIllustrationId: portrait.id,
+      coverUpdatedAtMs: 50,
+      updatedAtMs: 50,
+    );
+    final storage = StorageService();
+    AppPersistedState state(List<StoryDocument> docs) => AppPersistedState(
+      drive: const GoogleDriveConfig(syncConfig: true),
+      stories: docs,
+    );
+    StoryDocument resolve(
+      List<StoryDocument> local,
+      List<StoryDocument> peers,
+    ) {
+      final plan = DriveSyncPlan(storage, [
+        for (final peer in peers)
+          storage.buildPortableBackupJson(state([peer])),
+      ]);
+      final result = plan.resolve(state(local), DriveConflictPolicy.ask);
+      expect(result.conflicts, 0);
+      return result.state.stories.single;
+    }
+
+    final single = resolve([], [stale]);
+    expect(single.coverIllustrationId, isEmpty);
+    expect(single.bookImages.single.caption, real.caption);
+    final removed = valid.copyWith(
+      lorebook: [],
+      illustrations: [real],
+      updatedAtMs: 60,
+    );
+    final restored = valid.copyWith(
+      lorebook: [firstRole.copyWith(name: '船长')],
+      illustrations: [real],
+      updatedAtMs: 70,
+    );
+    for (final doc in [
+      resolve([valid], [stale]),
+      resolve([stale], [valid]),
+      resolve([], [stale, removed, restored]),
+      resolve([], [restored, removed, stale]),
+    ]) {
+      expect(doc.coverIllustrationId, real.id);
+      expect(doc.coverIllustration?.caption, real.caption);
+      expect(doc.portraitsFor(firstRole.id).single.caption, portrait.caption);
+    }
+  });
 
   test('Repeated local art keeps per-placement layout through Drive and EPUB without reuploading', () async {
     final a = await open('A'), b = await open('B');

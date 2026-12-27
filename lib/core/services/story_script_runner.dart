@@ -240,6 +240,7 @@ class StoryScriptRunner {
     StoryGenerationConfig config, {
     required String guidance,
     int? subscriptionLimit,
+    bool resumeXialong = false,
   }) async {
     if (!_registered.contains('onDocumentConvertedToText') &&
         !_registered.contains('onBeforeContextBuild')) {
@@ -248,6 +249,7 @@ class StoryScriptRunner {
           doc,
           config,
           guidance: guidance,
+          resumeXialong: resumeXialong,
           subscriptionLimit: subscriptionLimit,
         ),
       );
@@ -270,11 +272,14 @@ class StoryScriptRunner {
       content: sections.map((s) => s['text']).join('\n'),
     );
     final options = config.modelOptions;
-    final active = StoryContextBuilder.findTriggeredEntries(
+    final active = StoryContextBuilder.forGeneration(
       story,
-      extraScanText: guidance,
-      scanChars: options.scanChars,
-    ).map((e) => e.id).toSet();
+      config,
+      guidance: guidance,
+      beforeScripts: doc,
+      resumeXialong: resumeXialong,
+      subscriptionLimit: subscriptionLimit,
+    ).triggeredLorebook.map((e) => e.id).toSet();
     final entries = {
       for (final e in story.lorebook)
         e.id: e.copyWith(enabled: active.contains(e.id), alwaysActive: true),
@@ -324,7 +329,9 @@ class StoryScriptRunner {
       );
       system = apply('systemPrompt', system);
       final limit = changes['contextLimitReduction'];
-      if (limit is int && limit > 0) reduction += limit.clamp(0, 28672);
+      if (limit is int && limit > 0) {
+        reduction += limit.clamp(0, config.model.maxContextTokens);
+      }
       for (final key in [
         'lorebookEntries',
         'temporaryLorebookEntries',
@@ -385,25 +392,27 @@ class StoryScriptRunner {
         ),
       },
     );
-    final limit = options.limitFor(config.model);
-    final budget =
-        subscriptionLimit != null &&
-            subscriptionLimit > 0 &&
-            subscriptionLimit < limit
-        ? subscriptionLimit
-        : limit;
+    final budget = StoryContextBudget.forConfig(
+      tempConfig,
+      subscriptionLimit: subscriptionLimit,
+    ).effectiveLimit;
     return context(
       StoryContextBuilder.forGeneration(
         story.copyWith(lorebook: [for (final id in order) entries[id]!]),
         tempConfig,
         guidance: guidance,
+        beforeScripts: doc,
         subscriptionLimit: (budget - reduction).clamp(1, budget),
+        resumeXialong: resumeXialong,
       ),
     );
   }
 
   Future<AssembledStoryContext> context(AssembledStoryContext source) async {
-    if (!_registered.contains('onContextBuilt')) return source;
+    if (!_registered.contains('onContextBuilt') ||
+        (source.trimmedPrefix && source.promptText.isEmpty)) {
+      return source;
+    }
     final out = await _dispatch('onContextBuilt', {
       'dryRun': false,
       'messages': [
@@ -418,12 +427,7 @@ class StoryScriptRunner {
     }
     final text = messages.map((m) => m['content']).join('\n');
     if (text.length > _maxText || text.trim().isEmpty) throw _error;
-    return AssembledStoryContext(
-      promptText: text,
-      triggeredLorebook: source.triggeredLorebook,
-      estimatedTokens: StoryContextBuilder.estimateTokens(text),
-      trimmedPrefix: source.trimmedPrefix,
-    );
+    return source.withScriptText(text);
   }
 
   Future<String> _response(String text, bool finalChunk) async {

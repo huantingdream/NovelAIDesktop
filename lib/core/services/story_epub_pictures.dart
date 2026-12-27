@@ -21,14 +21,14 @@ String _checkRaster(Uint8List bytes) {
       data.getUint32(4) == 0x0d0a1a0a &&
       data.getUint32(8) == 13 &&
       data.getUint32(12) == 0x49484452 &&
-      _hasPngIend(bytes, data)) {
+      _completePng(bytes, data)) {
     return accept('png', data.getUint32(16), data.getUint32(20));
   }
   if (bytes.length >= 25 &&
       data.getUint32(0) == 0x47494638 &&
       (bytes[4] == 0x37 || bytes[4] == 0x39) &&
       bytes[5] == 0x61 &&
-      _hasGifTrailer(bytes)) {
+      _completeGif(bytes, data)) {
     return accept(
       'gif',
       data.getUint16(6, Endian.little),
@@ -38,98 +38,206 @@ String _checkRaster(Uint8List bytes) {
   if (bytes.length >= 25 &&
       data.getUint32(0) == 0x52494646 &&
       data.getUint32(4, Endian.little) <= bytes.length - 8 &&
-      data.getUint32(8) == 0x57454250 &&
-      data.getUint32(16, Endian.little) <= bytes.length - 20) {
-    final tag = data.getUint32(12);
-    if (tag == 0x5650384c && bytes[20] == 0x2f) {
-      // VP8L
-      final size = data.getUint32(21, Endian.little);
-      return accept('webp', (size & 0x3fff) + 1, ((size >> 14) & 0x3fff) + 1);
-    }
-    if (bytes.length >= 30 &&
-        tag == 0x56503820 &&
-        bytes[23] == 0x9d &&
-        bytes[24] == 1 &&
-        bytes[25] == 0x2a) {
-      // VP8
-      return accept(
-        'webp',
-        data.getUint16(26, Endian.little) & 0x3fff,
-        data.getUint16(28, Endian.little) & 0x3fff,
-      );
-    }
-    if (bytes.length >= 30 && tag == 0x56503858) {
-      // VP8X
-      int dimension(int at) =>
-          1 + data.getUint16(at, Endian.little) + (bytes[at + 2] << 16);
-      return accept('webp', dimension(24), dimension(27));
-    }
+      data.getUint32(8) == 0x57454250) {
+    final end = data.getUint32(4, Endian.little) + 8;
+    final size = _webpSize(bytes, data, 12, end);
+    if (size != null) return accept('webp', size.$1, size.$2);
   }
   if (data.getUint16(0) == 0xffd8) {
     var pos = 2;
     int? width;
     int? height;
-    var hasSos = false;
-    while (pos < bytes.length && bytes[pos] == 0xff) {
+    var inScan = false, hasData = false, completeScan = false;
+    while (pos < bytes.length) {
+      if (bytes[pos] != 0xff) {
+        if (!inScan) break;
+        hasData = true;
+        pos = bytes.indexOf(0xff, pos);
+        if (pos < 0) break;
+      }
       while (pos < bytes.length && bytes[pos] == 0xff) {
         pos++;
       }
       if (pos >= bytes.length) break;
       final tag = bytes[pos++];
-      if (tag == 0xd9) break;
-      if (tag == 0x01 || (tag >= 0xd0 && tag <= 0xd7)) continue;
+      // A stuffed FF byte or restart marker belongs to the current scan.
+      // Other markers end it. Progressive JPEGs can have several scans.
+      if (inScan) {
+        if (tag == 0) {
+          hasData = true;
+          continue;
+        }
+        if (tag >= 0xd0 && tag <= 0xd7) continue;
+        if (!hasData) break;
+        inScan = false;
+        completeScan = true;
+      }
+      if (tag == 0xd9) {
+        if (completeScan && width != null && height != null) {
+          return accept('jpg', width, height);
+        }
+        break;
+      }
+      if (tag == 0x01) continue;
+      if (tag < 0xc0 || (tag >= 0xd0 && tag <= 0xd8)) break;
       if (pos + 2 > bytes.length) break;
       final size = data.getUint16(pos);
       if (size < 2 || pos + size > bytes.length) break;
       if (tag == 0xda) {
-        hasSos = true;
-        break;
-      }
-      if (size >= 8 &&
-          tag >= 0xc0 &&
-          tag <= 0xcf &&
-          !const {0xc4, 0xc8, 0xcc}.contains(tag)) {
+        if (width == null || size < 8 || size != 6 + 2 * bytes[pos + 2]) {
+          break;
+        }
+        inScan = true;
+        hasData = false;
+      } else if (tag <= 0xcf && !const {0xc4, 0xc8, 0xcc}.contains(tag)) {
+        if (width != null || size < 11 || size != 8 + 3 * bytes[pos + 7]) {
+          break;
+        }
         height = data.getUint16(pos + 3);
         width = data.getUint16(pos + 5);
       }
       pos += size;
     }
-    if (width != null &&
-        height != null &&
-        (hasSos || _hasJpegEoi(bytes, pos))) {
-      return accept('jpg', width, height);
-    }
   }
   throw const FormatException('Unsupported image format');
 }
 
-bool _hasPngIend(Uint8List bytes, ByteData data) {
+// Check container structure without decoding pixels. The end marker belongs
+// to the image stream and need not be the last byte of a photo file.
+bool _completePng(Uint8List bytes, ByteData data) {
   var pos = 8;
+  var payload = 0;
   while (pos + 12 <= bytes.length) {
     final len = data.getUint32(pos);
     final type = data.getUint32(pos + 4);
-    if (type == 0x49454e44) {
-      return len == 0 && pos + 12 <= bytes.length;
-    }
     if (len > bytes.length - pos - 12) return false;
+    // Check critical chunks only. Damaged ancillary metadata should not
+    // prevent a complete image from loading.
+    if (bytes[pos + 4] & 0x20 == 0 &&
+        getCrc32(Uint8List.sublistView(bytes, pos + 4, pos + 8 + len)) !=
+            data.getUint32(pos + 8 + len)) {
+      return false;
+    }
+    if (type == 0x49444154) payload += len; // IDAT
+    // IEND must follow at least a zlib header, deflate data and checksum.
+    if (type == 0x49454e44) return len == 0 && payload >= 8;
     pos += 12 + len;
   }
   return false;
 }
 
-bool _hasGifTrailer(Uint8List bytes) {
-  if (bytes.last == 0x3b) return true;
-  for (var i = bytes.length - 1; i >= 14; i--) {
-    if (bytes[i] == 0x3b) return true;
+bool _completeGif(Uint8List bytes, ByteData data) {
+  int tableSize(int packed) => packed & 0x80 == 0 ? 0 : 3 * (2 << (packed & 7));
+  final width = data.getUint16(6, Endian.little);
+  final height = data.getUint16(8, Endian.little);
+  var pos = 13 + tableSize(bytes[10]);
+  var hasImage = false;
+  while (pos < bytes.length) {
+    final tag = bytes[pos++];
+    if (tag == 0x3b) return hasImage;
+    if (tag == 0x21) {
+      pos++; // Extension label.
+    } else if (tag == 0x2c) {
+      if (pos + 9 > bytes.length) return false;
+      final w = data.getUint16(pos + 4, Endian.little);
+      final h = data.getUint16(pos + 6, Endian.little);
+      if (w == 0 ||
+          h == 0 ||
+          data.getUint16(pos, Endian.little) + w > width ||
+          data.getUint16(pos + 2, Endian.little) + h > height) {
+        return false;
+      }
+      pos += 9 + tableSize(bytes[pos + 8]);
+      if (pos + 2 > bytes.length ||
+          bytes[pos] < 1 ||
+          bytes[pos] > 8 ||
+          bytes[pos + 1] == 0) {
+        return false;
+      }
+      pos++; // LZW minimum code size.
+      hasImage = true;
+    } else {
+      return false;
+    }
+    // Both image data and extensions end at a zero-length sub-block.
+    // A 3B inside a palette, comment or compressed pixels is not a trailer.
+    while (true) {
+      if (pos >= bytes.length) return false;
+      final size = bytes[pos++];
+      if (size == 0) break;
+      pos += size;
+    }
   }
   return false;
 }
 
-bool _hasJpegEoi(Uint8List bytes, int from) {
-  for (var i = bytes.length - 2; i >= from; i--) {
-    if (bytes[i] == 0xff && bytes[i + 1] == 0xd9) return true;
+// RIFF size excludes trailing file metadata. Every chunk, including its
+// even-byte padding, must fit inside that boundary. VP8X is only a canvas.
+(int, int)? _webpSize(
+  Uint8List bytes,
+  ByteData data,
+  int pos,
+  int end, {
+  bool frame = false,
+}) {
+  int uint24(int at) =>
+      data.getUint16(at, Endian.little) + (bytes[at + 2] << 16);
+  (int, int)? canvas;
+  var hasPixels = false, animated = false, hasAnimationHeader = false;
+  while (pos + 8 <= end) {
+    final tag = data.getUint32(pos);
+    final size = data.getUint32(pos + 4, Endian.little);
+    final start = pos + 8;
+    pos = start + size + (size & 1);
+    if (pos > end) return null;
+    (int, int) pixels;
+    switch (tag) {
+      case 0x56503858: // VP8X
+        if (frame || canvas != null || size != 10) return null;
+        canvas = (1 + uint24(start + 4), 1 + uint24(start + 7));
+        animated = bytes[start] & 2 != 0;
+        continue;
+      case 0x414e494d: // ANIM
+        if (!animated || size != 6) return null;
+        hasAnimationHeader = true;
+        continue;
+      case 0x414e4d46: // ANMF
+        if (!hasAnimationHeader || canvas == null || size < 16) return null;
+        final w = 1 + uint24(start + 6), h = 1 + uint24(start + 9);
+        if (2 * uint24(start) + w > canvas.$1 ||
+            2 * uint24(start + 3) + h > canvas.$2 ||
+            _webpSize(bytes, data, start + 16, start + size, frame: true) !=
+                (w, h)) {
+          return null;
+        }
+        hasPixels = true;
+        continue;
+      case 0x5650384c: // VP8L
+        if (size <= 5 || bytes[start] != 0x2f) return null;
+        final bits = data.getUint32(start + 1, Endian.little);
+        if (bits >> 29 != 0) return null;
+        pixels = ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
+      case 0x56503820: // VP8 key frame
+        if (size <= 10 ||
+            bytes[start] & 1 != 0 ||
+            uint24(start + 3) != 0x2a019d ||
+            (uint24(start) >> 5) > size - 10) {
+          return null;
+        }
+        pixels = (
+          data.getUint16(start + 6, Endian.little) & 0x3fff,
+          data.getUint16(start + 8, Endian.little) & 0x3fff,
+        );
+      default:
+        continue;
+    }
+    if (animated || hasPixels || canvas != null && canvas != pixels) {
+      return null;
+    }
+    canvas = pixels;
+    hasPixels = true;
   }
-  return false;
+  return pos == end && hasPixels ? canvas : null;
 }
 
 class _Raster {

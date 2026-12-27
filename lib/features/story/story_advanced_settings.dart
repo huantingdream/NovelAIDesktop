@@ -5,6 +5,7 @@ import '../../core/models/story_models.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'story_context_meter.dart';
 
 class StoryAdvancedSettings extends StatefulWidget {
   const StoryAdvancedSettings({super.key, required this.controller});
@@ -72,7 +73,23 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
   @override
   Widget build(BuildContext context) {
     final zh = c.strings.zh;
-    final tier = c.subscription?.perks?.contextTokens;
+    final tier = StoryContextBudget.planLimit(_model, c.subscription);
+    final reported = (c.subscription?.perks?.contextTokens ?? 0) > 0;
+    final budget = StoryContextBudget.forConfig(
+      c.storyConfig.copyWith(
+        model: _model,
+        optionsByModel: {_model: StoryModelOptions(contextTokens: _limit)},
+      ),
+      subscriptionLimit: tier,
+    );
+    final plan = tier == null
+        ? c.strings.t('账号上限未知', 'Account limit unknown')
+        : reported
+        ? c.strings.t('账号 ${tokenCount(tier)}', 'Account ${tokenCount(tier)}')
+        : c.strings.t(
+            '按订阅估算 ${tokenCount(tier)}',
+            'Plan estimate ${tokenCount(tier)}',
+          );
     final oa = _model.usesOpenAiEndpoint;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -91,7 +108,7 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
             ),
             StudioParamSlider(
               label: zh ? '上下文上限（含续写）' : 'Context limit including output',
-              valueText: '$_limit tokens',
+              valueText: '${tokenCount(_limit)} tokens',
               value: _limit.toDouble(),
               min: 1024,
               max: _model.maxContextTokens.toDouble(),
@@ -99,10 +116,18 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
               onChanged: (v) => setState(() => _limit = v.round()),
             ),
             Text(
+              key: const ValueKey('story-context-limits'),
               zh
-                  ? '按本地估算裁剪，优先保留最近正文。${tier == null ? '实际上限依订阅而定。' : '账号上限为 $tier tokens。'}'
-                  : 'Estimated locally. Recent prose is kept first. ${tier == null ? 'Your plan can limit context.' : 'Plan limit is $tier tokens.'}',
+                  ? '模型 ${tokenCount(budget.modelLimit)} · $plan\n有效上限 ${tokenCount(budget.effectiveLimit)} tokens，预留续写 ${tokenCount(budget.reservedOutput)}，输入最多 ${tokenCount(budget.inputLimit)}。'
+                  : 'Model ${tokenCount(budget.modelLimit)} · $plan\nEffective limit ${tokenCount(budget.effectiveLimit)} tokens, with ${tokenCount(budget.reservedOutput)} reserved for output and ${tokenCount(budget.inputLimit)} for input.',
               style: Theme.of(context).textTheme.bodySmall,
+            ),
+            Text(
+              zh
+                  ? '取模型、账号和自定上限中的最小值。正文、记忆、设定和提示共用输入空间。${oa ? "网页的额外滚动窗口不计入固定上限。" : ""}'
+                  : 'The lowest model, account or manual limit applies. Prose, memory, lore and instructions share the input. ${oa ? "The web editor’s temporary rollover is excluded." : ""}',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: StudioPalette.of(context).mutedText),
             ),
             StudioParamSlider(
               label: zh ? '作者注距末尾的行数' : 'Author’s note depth in lines',

@@ -84,7 +84,11 @@ class _AccountDetailsState extends State<AccountDetails> {
           ],
         ),
         if (_expanded) _buildGroups(context),
-        OfficialAccountLinks(zh: c.strings.zh, signedIn: true),
+        OfficialAccountLinks(
+          zh: c.strings.zh,
+          signedIn: true,
+          onBillingVisit: c.setBillingVisitPending,
+        ),
       ],
     );
   }

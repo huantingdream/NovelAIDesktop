@@ -59,17 +59,15 @@ extension ImageToolsApi on NovelAiImageService {
     final endpoint = upscale ? 'upscale' : 'augment-image';
     final http.Response response;
     try {
-      response = await _client
-          .post(
-            Uri.parse('$base/ai/$endpoint'),
-            headers: {
-              'Authorization': 'Bearer $auth',
-              'Content-Type': 'application/json',
-              'Accept': 'application/zip',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 120));
+      response = await _postGeneration(
+        Uri.parse('$base/ai/$endpoint'),
+        headers: {
+          'Authorization': 'Bearer $auth',
+          'Content-Type': 'application/json',
+          'Accept': 'application/zip',
+        },
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 120));
     } on TimeoutException {
       throw NovelAiApiException(
         t(

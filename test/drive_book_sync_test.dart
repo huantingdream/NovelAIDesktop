@@ -80,6 +80,93 @@ void main() {
   ], baseline: previous ?? baseline);
 
   test(
+    'Chapter targets and volume endings round-trip locally and through Drive',
+    () async {
+      final root = await Directory.systemTemp.createTemp('chapter_settings_');
+      addTearDown(() => root.delete(recursive: true));
+      final path = p.join(root.path, 'book.json');
+      final book = _book.copyWith(
+        chapters: [
+          _a.copyWith(targetChars: 2400, closesVolume: true),
+          _b.copyWith(targetChars: 0),
+          _c,
+        ],
+      );
+      await StorageService(customFilePath: path)
+          .save(_state(_initial.copyWith(book: book)));
+      final reopened = await StorageService(customFilePath: path).load();
+      final payload = save(reopened);
+      final received = DriveSyncPlan(disk, [
+        payload,
+      ]).resolve(const AppPersistedState(drive: _config), _ask);
+      for (final state in [
+        reopened,
+        received.state,
+        restoreDriveConfiguration(local, payload, disk),
+      ]) {
+        final story = state.stories.single;
+        expect(story.content, _initial.content);
+        expect(
+          story.book.chapters.map((c) => (c.targetChars, c.closesVolume)),
+          [(2400, true), (0, false), (null, false)],
+        );
+        expect(story.book.chapters.first.volumeId, _v.id);
+      }
+    },
+  );
+
+  test('Independent chapter settings merge both ways and clearing an override syncs', () {
+    final first = _initial.copyWith(
+      book: _book.copyWith(
+        chapters: [_a.copyWith(closesVolume: true, updatedAtMs: 20), _b, _c],
+      ),
+      updatedAtMs: 20,
+    );
+    final second = _initial.copyWith(
+      book: _book.copyWith(
+        chapters: [_a, _b.copyWith(targetChars: 1800, updatedAtMs: 30), _c],
+      ),
+      updatedAtMs: 30,
+    );
+    for (final (mine, peer) in [(first, second), (second, first)]) {
+      final result = plan([peer]).resolve(_state(mine), _ask);
+      expect(result.conflicts, 0);
+      final merged = result.state.stories.single;
+      expect(merged.content, _initial.content);
+      expect(merged.book.chapter('a')!.closesVolume, isTrue);
+      expect(merged.book.chapter('b')!.targetChars, 1800);
+      expect(merged.book.chapter('c')!.updatedAtMs, _c.updatedAtMs);
+      final previous = DriveSyncPlan(
+        disk,
+        const [],
+      ).syncedRevisionDigests(result.state);
+      final cleared = merged.copyWith(
+        book: merged.book.copyWith(
+          chapters: [
+            merged.book
+                .chapter('a')!
+                .copyWith(closesVolume: false, updatedAtMs: 40),
+            merged.book
+                .chapter('b')!
+                .copyWith(targetChars: null, updatedAtMs: 40),
+            _c,
+          ],
+        ),
+        updatedAtMs: 40,
+      );
+      final next = plan([
+        cleared,
+      ], previous: previous).resolve(result.state, _ask);
+      expect(next.conflicts, 0);
+      expect(
+        next.state.stories.single.book.chapter('a')!.closesVolume,
+        isFalse,
+      );
+      expect(next.state.stories.single.book.chapter('b')!.targetChars, isNull);
+    }
+  });
+
+  test(
     'A pre-chapter baseline recognizes one-sided edits and whole-book deletion',
     () {
       final original = _initial.toJson()

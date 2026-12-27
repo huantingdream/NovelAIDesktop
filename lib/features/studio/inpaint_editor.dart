@@ -604,7 +604,11 @@ class _InpaintEditorState extends State<InpaintEditor> {
             builder: (context, box) => SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: SizedBox(
-                width: math.max(288, box.maxWidth),
+                // Keep the divider and its margins inside the scroll extent.
+                width: math.max(
+                  (widget.outpaint ? 7 : 8) * 36.0 + 13,
+                  box.maxWidth,
+                ),
                 child: _tools(),
               ),
             ),

@@ -8,10 +8,10 @@ import 'package:file_selector/file_selector.dart'
     show XFile, XTypeGroup, openFiles;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
-import '../../core/models/account_models.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/models/shortcut_bindings.dart';
 import '../../core/models/story_models.dart';
@@ -19,6 +19,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/image_clipboard.dart';
+import '../../core/services/story_book_actions.dart';
 import '../../core/services/story_book_files.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -26,9 +27,11 @@ import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
+import '../../shared/widgets/studio_image_picker.dart';
 import 'story_advanced_settings.dart';
 import 'story_book_panel.dart';
 import 'story_book_settings.dart';
+import 'story_context_meter.dart';
 import 'story_file_transfer.dart';
 import 'story_illustrations.dart';
 import 'story_scripts_dialog.dart';
@@ -38,6 +41,7 @@ import 'story_speech_dialog.dart';
 part 'story_book_view.dart';
 part 'story_art_tools.dart';
 part 'story_art_layout.dart';
+part 'story_portraits.dart';
 
 class StoryStudioPage extends StatefulWidget {
   const StoryStudioPage({super.key, required this.controller});
@@ -85,6 +89,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   bool _syncingControllers = false;
   bool _hasUncommittedEdits = false;
   Timer? _editDebounceTimer;
+  Timer? _guidanceDebounceTimer;
   String _selectedPreviewText = '';
   bool _extractingLore = false;
 
@@ -96,6 +101,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   void initState() {
     super.initState();
     widget.controller.flushStoryEdits = _flushPendingEdits;
+    _guidanceCtrl.addListener(_updateGuidanceEstimate);
     _contentCtrl.addListener(_rememberPosition);
     _editorScrollCtrl.addListener(_rememberPosition);
     _previewScrollCtrl.addListener(_rememberPosition);
@@ -110,6 +116,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     }
     _rememberPosition();
     _editDebounceTimer?.cancel();
+    _guidanceDebounceTimer?.cancel();
     if (_hasUncommittedEdits) {
       _commitStoryEdits(notify: false, immediatePersist: true);
     }
@@ -280,20 +287,33 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  void _updateGuidanceEstimate() {
+    _guidanceDebounceTimer?.cancel();
+    _guidanceDebounceTimer = Timer(const Duration(milliseconds: 280), () {
+      if (mounted) setState(() {});
+    });
+  }
+
   AssembledStoryContext _resolveAssembled(AppController c, StoryDocument doc) {
+    final guidance = c.continuationGuidance(_guidanceCtrl.text);
+    final planLimit = StoryContextBudget.planLimit(
+      c.storyConfig.model,
+      c.subscription,
+    );
     final key =
-        '${doc.id}|${c.activeChapterId}|${doc.updatedAtMs}|${doc.book.length}|${doc.memory.length}|'
+        '${c.strings.zh}|${c.canResumeXialong}|${doc.id}|${c.activeChapterId}|${doc.updatedAtMs}|${doc.book.length}|${doc.memory.length}|'
         '${doc.authorsNote.length}|${doc.lorebook.length}|${doc.adventureMode}|'
         '${c.storyConfig.model.id}|${identityHashCode(c.storyConfig)}|'
-        '${c.subscription?.perks?.contextTokens}|${_guidanceCtrl.text}';
+        '$planLimit|$guidance';
     if (_cachedAssembled != null && _cachedAssembleKey == key) {
       return _cachedAssembled!;
     }
     final built = StoryContextBuilder.forGeneration(
       c.storyForModel(doc),
       c.storyConfig,
-      guidance: _guidanceCtrl.text,
-      subscriptionLimit: c.subscription?.perks?.contextTokens,
+      guidance: guidance,
+      resumeXialong: c.canResumeXialong,
+      subscriptionLimit: planLimit,
     );
     _cachedAssembleKey = key;
     _cachedAssembled = built;
@@ -310,7 +330,23 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     if (guidance.isNotEmpty) {
       _guidanceCtrl.clear();
     }
+    final storyId = c.activeStory.id;
+    final chapter = c.activeChapterId;
+    final count = c.activeStory.book.chapters.length;
     await c.continueStory(guidance: guidance);
+    if (mounted &&
+        c.activeStory.id == storyId &&
+        chapter.isNotEmpty &&
+        c.activeChapterId != chapter &&
+        c.activeStory.book.chapters.length > count) {
+      final name = c.activeStory.book.chapter(c.activeChapterId)?.title;
+      if (name != null) {
+        showStudioFeedback(
+          context,
+          c.strings.t('已分章，正在编辑「$name」', 'Chapter created. Editing “$name”'),
+        );
+      }
+    }
   }
 
   void _applyMarkdownFormat({
@@ -1092,7 +1128,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     }
   }
 
-  Future<void> _openAttachGalleryImageDialog() async {
+  Future<void> _openAttachGalleryImageDialog({LorebookEntry? portrait}) async {
     _flushPendingEdits();
     final c = widget.controller;
     final storyId = c.activeStory.id;
@@ -1115,7 +1151,13 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(zh ? '从画廊选择故事插图 / 封面' : 'Pick Story Illustration'),
+        title: Text(
+          portrait == null
+              ? (zh ? '从画廊选择故事插图 / 封面' : 'Pick Story Illustration')
+              : (zh
+                    ? '为「${portrait.name}」选择立绘'
+                    : 'Portrait for ${portrait.name}'),
+        ),
         content: SizedBox(
           width: 560,
           height: 380,
@@ -1126,11 +1168,23 @@ class StoryStudioPageState extends State<StoryStudioPage> {
               crossAxisSpacing: 8,
               childAspectRatio: 0.8,
             ),
-            itemCount: items.take(60).length,
+            itemCount: items.length,
             itemBuilder: (ctx, i) {
               final item = items[i];
               return GestureDetector(
                 onTap: () {
+                  if (portrait != null) {
+                    Navigator.pop(ctx);
+                    unawaited(
+                      _attachPortrait(
+                        storyId,
+                        portrait,
+                        'gallery',
+                        path: item.path,
+                      ),
+                    );
+                    return;
+                  }
                   if (!_isCurrentStory(c, storyId, originalText: text) ||
                       scope != c.activeChapterId) {
                     Navigator.pop(ctx);
@@ -1340,43 +1394,59 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     _flushPendingEdits();
     final c = widget.controller;
     final assembled = _resolveAssembled(c, c.activeStory);
+    final config = c.storyConfig;
     final palette = StudioPalette.of(context);
     final fg = Theme.of(context).colorScheme.onSurface;
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+        scrollable: true,
         title: Text(zh ? '发给 AI 的完整上下文预览' : 'Assembled Context Preview'),
         content: SizedBox(
           width: 640,
-          height: 460,
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                zh
-                    ? '约 ${assembled.estimatedTokens} tokens · 已自动触发 ${assembled.triggeredLorebook.length} 条设定集词条${assembled.trimmedPrefix ? "（已自动裁剪较早段落以适配上下文窗口）" : ""}'
-                    : '~${assembled.estimatedTokens} tokens · ${assembled.triggeredLorebook.length} Lorebook entries active',
-                style: Theme.of(ctx).textTheme.bodySmall
-                    ?.copyWith(color: palette.mutedText),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: palette.elevatedBg,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: palette.hairline),
+              if (config.backend == StoryEngineBackend.novelAi) ...[
+                StoryContextMeter(
+                  key: const ValueKey('story-context-preview-meter'),
+                  controller: c,
+                  assembled: assembled,
+                  config: config,
+                  preview: true,
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  c.strings.t(
+                    '触发 ${assembled.triggeredLorebook.length} 条设定',
+                    '${assembled.triggeredLorebook.length} lore entries active',
                   ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      assembled.promptText,
-                      style: StudioFonts.monoStyle(
-                        size: 12.5,
-                        height: 1.55,
-                        color: fg,
-                      ),
-                    ),
+                  style: Theme.of(ctx).textTheme.bodySmall,
+                ),
+              ] else
+                Text(
+                  zh
+                      ? '约 ${assembled.estimatedTokens} tokens · 已自动触发 ${assembled.triggeredLorebook.length} 条设定集词条${assembled.trimmedPrefix ? "（已自动裁剪较早段落以适配上下文窗口）" : ""}'
+                      : '~${assembled.estimatedTokens} tokens · ${assembled.triggeredLorebook.length} Lorebook entries active',
+                  style: Theme.of(ctx).textTheme.bodySmall
+                      ?.copyWith(color: palette.mutedText),
+                ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: SelectableText(
+                  assembled.promptText,
+                  style: StudioFonts.monoStyle(
+                    size: 12.5,
+                    height: 1.55,
+                    color: fg,
                   ),
                 ),
               ),
@@ -1948,6 +2018,15 @@ class StoryStudioPageState extends State<StoryStudioPage> {
         .firstOrNull;
     if (image == null) return;
     switch (action) {
+      case 'reference':
+        if (!image.isPortrait) return;
+        unawaited(
+          chooseStudioImageUse(
+            context,
+            c,
+            () => c.readPortrait(storyId, image.id),
+          ),
+        );
       case 'edit':
         unawaited(_editArt(image));
       case 'move':
@@ -1993,6 +2072,16 @@ class StoryStudioPageState extends State<StoryStudioPage> {
         : cfg.viewMode;
     final showBeginnerGuide = _showBeginnerGuideOverride ?? !compact;
     final metrics = StoryTextMetrics.analyze(c.activeStoryText);
+    final selectedChapter = doc.book.chapter(c.activeChapterId);
+    final target = selectedChapter?.targetChars ?? cfg.chapterTarget;
+    final hasGoal = target > 0 && selectedChapter != null && !doc.adventureMode;
+    final goalReached = hasGoal && metrics.effectiveChars >= target;
+    final progress = hasGoal
+        ? '${metrics.effectiveChars} / $target'
+        : '${metrics.effectiveChars}';
+    final tok = cfg.backend == StoryEngineBackend.novelAi
+        ? '${tokenCount(assembled.estimatedTokens)} / ${tokenCount(c.storyContextBudget(cfg).inputLimit)}'
+        : '${assembled.estimatedTokens}';
     final images = storyStripImages(doc, c.activeChapterId);
 
     return Container(
@@ -2384,8 +2473,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                   ),
                 Text(
                   zh
-                      ? '${metrics.effectiveChars} 字 · ${metrics.paragraphs} 段 · 约 ${assembled.estimatedTokens} tok · 触发 ${assembled.triggeredLorebook.length} 设定'
-                      : '${metrics.effectiveChars} chars · ${metrics.paragraphs} paras · ~${assembled.estimatedTokens} tok · ${assembled.triggeredLorebook.length} lore',
+                      ? '$progress 字 · ${metrics.paragraphs} 段 · 约 $tok tok · 触发 ${assembled.triggeredLorebook.length} 设定'
+                      : '$progress chars · ${metrics.paragraphs} paras · ~$tok tok · ${assembled.triggeredLorebook.length} lore',
                   style: StudioFonts.monoStyle(
                     size: 10.8,
                     color: palette.mutedText,
@@ -2764,10 +2853,49 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                     height: 26,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
-                      itemCount: kStoryQuickSteeringChips.length,
+                      itemCount:
+                          kStoryQuickSteeringChips.length +
+                          (goalReached ? 1 : 0),
                       separatorBuilder: (_, _) => const SizedBox(width: 6),
                       itemBuilder: (ctx, i) {
-                        final chip = kStoryQuickSteeringChips[i];
+                        if (goalReached && i == 0) {
+                          final last =
+                              doc.book.chapters.last.id == c.activeChapterId;
+                          return TextButton.icon(
+                            key: const ValueKey('chapter-target-next'),
+                            onPressed: _nextChapter,
+                            icon: Icon(
+                              last
+                                  ? Icons.post_add_rounded
+                                  : Icons.navigate_next_rounded,
+                              size: 14,
+                            ),
+                            label: Text(
+                              last && doc.book.chapters.last.closesVolume
+                                  ? c.strings.t(
+                                      '已达目标 · 开下一卷',
+                                      'Goal reached · New volume',
+                                    )
+                                  : last
+                                  ? c.strings.t(
+                                      '已达目标 · 开新章',
+                                      'Goal reached · New chapter',
+                                    )
+                                  : c.strings.t(
+                                      '已达目标 · 前往下一章',
+                                      'Goal reached · Next chapter',
+                                    ),
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                            ),
+                          );
+                        }
+                        final chip =
+                            kStoryQuickSteeringChips[i - (goalReached ? 1 : 0)];
                         return GestureDetector(
                           onTap: () {
                             _guidanceCtrl.text = chip.guidance;
@@ -2925,7 +3053,9 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         onPressed: () => unawaited(_triggerContinue()),
                         icon: const Icon(Icons.auto_awesome_rounded, size: 16),
                         label: Text(
-                          compact
+                          c.canResumeXialong
+                              ? (zh ? '接着写' : 'Resume')
+                              : compact
                               ? (doc.adventureMode
                                     ? (zh ? '执行行动' : 'Act')
                                     : (zh ? '续写故事' : 'Continue'))
@@ -3096,7 +3226,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   }) {
     final triggeredIds = assembled.triggeredLorebook.map((e) => e.id).toSet();
 
-    return Container(
+    return Material(
       color: palette.panelBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3136,7 +3266,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                 zh,
                 palette,
               ),
-              _ => _buildModelParamsTab(context, c, zh, palette),
+              _ => _buildModelParamsTab(context, c, assembled, zh, palette),
             },
           ),
         ],
@@ -3388,6 +3518,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       case 'delete':
         c.deleteLorebookEntry(entry.id);
       case 'illustrate':
+        _flushPendingEdits();
         final route = ModalRoute.of(inspector);
         if (route is ModalBottomSheetRoute && route.isCurrent) {
           Navigator.of(inspector).pop();
@@ -3491,6 +3622,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                   separatorBuilder: (_, _) => const SizedBox(height: 8),
                   itemBuilder: (ctx, i) {
                     final entry = doc.lorebook[i];
+                    final portraits = doc.portraitsFor(entry.id).toList();
                     final active = triggeredIds.contains(entry.id);
                     void act(String action) =>
                         _runLoreAction(context, c, doc.id, entry.id, action);
@@ -3580,6 +3712,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(height: 1.45),
                           ),
+                          if (portraits.isNotEmpty)
+                            _portraitStrip(c, doc, entry, portraits),
                           const SizedBox(height: 7),
                           Wrap(
                             spacing: 6,
@@ -3597,6 +3731,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                                 ),
                                 onPressed: () => act('illustrate'),
                               ),
+                              _portraitMenu(c, doc.id, entry),
                               ActionChip(
                                 visualDensity: VisualDensity.compact,
                                 avatar: const Icon(
@@ -3655,21 +3790,14 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   Widget _buildModelParamsTab(
     BuildContext context,
     AppController c,
+    AssembledStoryContext assembled,
     bool zh,
     StudioPalette palette,
   ) {
     final cfg = c.storyConfig;
     final primary = Theme.of(context).colorScheme.primary;
     final activeProfile = c.activeAiProfile;
-    final sub = c.subscription;
-
-    bool isModelUnlocked(NaiTextModel model) {
-      if (sub == null || !sub.active) return false;
-      if (model.tierHint == 'Opus') {
-        return sub.tier == SubscriptionTier.opus;
-      }
-      return sub.tier != SubscriptionTier.paper;
-    }
+    final isModelUnlocked = c.canUseStoryModel;
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -3704,6 +3832,13 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                 ?.copyWith(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
+          StoryContextMeter(
+            key: const ValueKey('story-context-meter'),
+            controller: c,
+            assembled: assembled,
+            config: cfg,
+          ),
+          const SizedBox(height: 8),
           for (final model in NaiTextModel.values)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
@@ -3767,7 +3902,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         ),
                         const SizedBox(height: 3),
                         Text(
-                          model.desc(zh),
+                          '${model.desc(zh)}\n${zh ? "模型上限" : "Model limit"} ${tokenCount(model.maxContextTokens)} tokens',
                           style: Theme.of(context).textTheme.labelSmall
                               ?.copyWith(
                                 color: palette.mutedText,
@@ -3928,6 +4063,22 @@ class StoryStudioPageState extends State<StoryStudioPage> {
               ? 80
               : (cfg.maxLength >= 240 ? 280 : 160),
           onChanged: (v) => c.updateStoryConfig(cfg.copyWith(maxLength: v)),
+        ),
+        const SizedBox(height: 16),
+        ChapterTargetField(
+          key: const ValueKey('chapter-target-default'),
+          app: c,
+          value: cfg.chapterTarget,
+          onChanged: (n) =>
+              c.updateStoryConfig(c.storyConfig.copyWith(chapterTarget: n)),
+        ),
+        const SizedBox(height: 12),
+        StudioSwitchRow(
+          label: zh ? '按续写标题分章' : 'Split at generated headings',
+          subtitle: zh ? '分章节续写后，按独立成行的「第二章」「Chapter 2」或「## 章名」自动分章，普通换行留在本章。' : 'In chapter mode, start a new chapter at a standalone heading such as “Chapter 2” or “## Title”.',
+          value: cfg.splitGeneratedHeadings,
+          onChanged: (v) =>
+              c.updateStoryConfig(cfg.copyWith(splitGeneratedHeadings: v)),
         ),
         if (cfg.backend == StoryEngineBackend.novelAi) ...[
           const SizedBox(height: 12),
@@ -4204,6 +4355,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
         ? palette.accentSoft
         : (_hovered ? palette.hoverBg : palette.hoverBg.withValues(alpha: 0.0));
     final count = StoryTextMetrics.analyze(widget.story.content).effectiveChars;
+    final artCount = widget.story.bookImages.length;
     final cover = widget.story.coverIllustration;
     final coverPath = cover != null && cover.isLocal
         ? cover.imagePath
@@ -4328,7 +4480,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${widget.story.category.isNotEmpty ? "${widget.story.category} · " : ""}$count ${widget.zh ? "字" : "chars"} · ${widget.story.lorebook.length} ${widget.zh ? "设定" : "lore"}${widget.story.illustrations.isNotEmpty ? " · ${widget.story.illustrations.length}${widget.zh ? "图" : " art"}" : ""}',
+                        '${widget.story.category.isNotEmpty ? "${widget.story.category} · " : ""}$count ${widget.zh ? "字" : "chars"} · ${widget.story.lorebook.length} ${widget.zh ? "设定" : "lore"}${artCount > 0 ? " · $artCount${widget.zh ? "图" : " art"}" : ""}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelSmall

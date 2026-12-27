@@ -58,6 +58,7 @@ class StudioPageState extends State<StudioPage> {
   int _promptDockTab = 0; // 0: Positive, 1: Negative, 2: Multi-Character
   int _mobileSubTab = 0; // 0: Studio Canvas & Prompt, 1: Library, 2: Params
   bool _compareMode = false;
+  bool _attachingResult = false;
 
   @override
   void initState() {
@@ -232,8 +233,156 @@ class StudioPageState extends State<StudioPage> {
     );
   }
 
+  String _portraitTarget(ActiveStoryIllustrationTask task) {
+    final t = widget.controller.strings.t;
+    final name = task.loreName.trim().isEmpty
+        ? t('未命名人物', 'Unnamed character')
+        : task.loreName;
+    return t(
+      '「$name」立绘 · 《${task.storyTitle}》',
+      'Portrait of $name · “${task.storyTitle}”',
+    );
+  }
+
+  Future<void> _attachResult(
+    GeneratedImageResult selected,
+    ActiveStoryIllustrationTask? task, {
+    BuildContext? preview,
+  }) async {
+    if (!mounted || _attachingResult) return;
+    final c = widget.controller;
+    final t = c.strings.t;
+    void fail(String message) {
+      if (!mounted) return;
+      showStudioFeedback(
+        preview != null && preview.mounted ? preview : context,
+        message,
+        haptic: false,
+      );
+    }
+
+    // A preview can outlive its task. Never redirect a stale portrait button
+    // to a different entry or fall back to inserting it into the story.
+    if (!identical(task, c.pendingStoryIllustration)) {
+      fail(
+        t(
+          '关联任务已变更，请返回画布重试。',
+          'The task changed. Return to the canvas and try again.',
+        ),
+      );
+      return;
+    }
+    final storyId = task?.storyId ?? c.activeStory.id;
+    final title = task?.storyTitle ?? c.activeStory.title;
+    final String success;
+    _attachingResult = true;
+    try {
+      if (task != null && task.isPortrait) {
+        final portrait = await c.attachLorePortrait(
+          storyId: task.storyId,
+          entryId: task.loreEntryId,
+          bytes: selected.bytes,
+        );
+        if (portrait == null) {
+          fail(
+            t(
+              '找不到原故事或人物词条，请返回写文检查。',
+              'The story or character entry is no longer available.',
+            ),
+          );
+          return;
+        }
+        if (!mounted) return;
+        final target = _portraitTarget(task);
+        success = t('已关联$target', 'Attached · $target');
+      } else {
+        final image = c.attachImageToStory(
+          storyId: storyId,
+          imagePath: selected.savedPath!,
+          caption: 'Seed ${selected.seed}',
+          excerpt: task?.excerpt ?? '',
+          chapterId: task?.chapterId,
+          offset: task?.offset,
+          setAsCover: task?.setAsCover ?? false,
+        );
+        if (image == null) {
+          fail(
+            t('无法关联插图，请检查故事和图片。', 'Check the story and image, then try again.'),
+          );
+          return;
+        }
+        success = t('已将插图关联到《$title》', 'Attached to "$title"');
+      }
+    } catch (_) {
+      fail(
+        t(
+          '图片保存失败，请检查存储空间后重试。',
+          'Could not save the image. Check available storage and try again.',
+        ),
+      );
+      return;
+    } finally {
+      _attachingResult = false;
+    }
+    if (!mounted) return;
+    if (task != null && identical(task, c.pendingStoryIllustration)) {
+      c.clearPendingStoryIllustration();
+    }
+    if (preview != null &&
+        preview.mounted &&
+        ModalRoute.isCurrentOf(preview) == true) {
+      Navigator.pop(preview);
+    }
+    showStudioFeedback(
+      context,
+      success,
+      actionLabel: t('返回写文', 'Open Story'),
+      onAction: () => c.returnToStoryStudio(storyId: storyId),
+    );
+  }
+
+  Widget? _attachmentButton(
+    GeneratedImageResult? selected,
+    ActiveStoryIllustrationTask? task, {
+    BuildContext? preview,
+  }) {
+    final c = widget.controller;
+    final t = c.strings.t;
+    final portrait = task != null && task.isPortrait;
+    if (selected == null ||
+        !portrait && (selected.savedPath == null || c.stories.isEmpty)) {
+      return null;
+    }
+    final icon = portrait
+        ? Icons.portrait_outlined
+        : Icons.auto_stories_outlined;
+    final portraitLabel = t('关联立绘', 'Attach portrait');
+    void attach() => _attachResult(selected, task, preview: preview);
+    if (preview != null) {
+      return FilledButton.icon(
+        onPressed: attach,
+        icon: Icon(icon, size: 15),
+        label: Text(portrait ? portraitLabel : t('插回当前故事', 'Attach to Story')),
+      );
+    }
+    return StudioTopPill(
+      icon: icon,
+      label: portrait
+          ? portraitLabel
+          : task != null
+          ? t('插回故事', 'Attach')
+          : null,
+      tooltip: portrait
+          ? _portraitTarget(task)
+          : t('关联为当前故事插图', 'Attach to Story'),
+      accent: task != null,
+      onTap: attach,
+    );
+  }
+
   void _openCanvasZoom(GeneratedImageResult selected, bool zh) {
     final c = widget.controller;
+    final task = c.pendingStoryIllustration;
     showDialog<void>(
       context: context,
       useSafeArea: false,
@@ -341,71 +490,72 @@ class StudioPageState extends State<StudioPage> {
                   top: false,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          FilledButton.tonalIcon(
-                            onPressed: () {
-                              c.updateConfig(
-                                c.config.copyWith(seed: selected.seed),
-                              );
-                              Navigator.pop(ctx);
-                              showStudioFeedback(
-                                context,
-                                zh
-                                    ? '已锁定种子 Seed ${selected.seed}'
-                                    : 'Locked Seed ${selected.seed}',
-                              );
-                            },
-                            icon: const Icon(
-                              Icons.lock_outline_rounded,
-                              size: 15,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (task != null && task.isPortrait)
+                          Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
                             ),
-                            label: Text(zh ? '锁定此种子' : 'Lock Seed'),
-                          ),
-                          if (selected.savedPath != null &&
-                              c.stories.isNotEmpty) ...[
-                            const SizedBox(width: 8),
-                            FilledButton.icon(
-                              onPressed: () {
-                                final task = c.pendingStoryIllustration;
-                                final targetStoryId =
-                                    task?.storyId ?? c.activeStory.id;
-                                final targetTitle =
-                                    task?.storyTitle ?? c.activeStory.title;
-                                c.attachImageToStory(
-                                  storyId: targetStoryId,
-                                  imagePath: selected.savedPath!,
-                                  caption: 'Seed ${selected.seed}',
-                                  excerpt: task?.excerpt ?? '',
-                                  chapterId: task?.chapterId,
-                                  offset: task?.offset,
-                                  setAsCover: task?.setAsCover ?? false,
-                                );
-                                c.clearPendingStoryIllustration();
-                                Navigator.pop(ctx);
-                                showStudioFeedback(
-                                  context,
-                                  zh
-                                      ? '已将插图关联到《$targetTitle》'
-                                      : 'Attached to "$targetTitle"',
-                                  actionLabel: zh ? '返回写文' : 'Open Story',
-                                  onAction: () => c.returnToStoryStudio(
-                                    storyId: targetStoryId,
-                                  ),
-                                );
-                              },
-                              icon: const Icon(
-                                Icons.auto_stories_outlined,
-                                size: 15,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: .72),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              _portraitTarget(task),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
                               ),
-                              label: Text(zh ? '插回当前故事' : 'Attach to Story'),
                             ),
-                          ],
-                        ],
-                      ),
+                          ),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            spacing: 8,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (task?.isPortrait == true)
+                                ?_attachmentButton(
+                                  selected,
+                                  task,
+                                  preview: ctx,
+                                ),
+                              FilledButton.tonalIcon(
+                                onPressed: () {
+                                  c.updateConfig(
+                                    c.config.copyWith(seed: selected.seed),
+                                  );
+                                  Navigator.pop(ctx);
+                                  showStudioFeedback(
+                                    context,
+                                    zh
+                                        ? '已锁定种子 Seed ${selected.seed}'
+                                        : 'Locked Seed ${selected.seed}',
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.lock_outline_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(zh ? '锁定此种子' : 'Lock Seed'),
+                              ),
+                              if (task?.isPortrait != true)
+                                ?_attachmentButton(
+                                  selected,
+                                  task,
+                                  preview: ctx,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -433,14 +583,22 @@ class StudioPageState extends State<StudioPage> {
       ),
       child: Row(
         children: [
-          Icon(Icons.auto_stories_rounded, size: 15, color: primary),
+          Icon(
+            task.isPortrait
+                ? Icons.portrait_outlined
+                : Icons.auto_stories_rounded,
+            size: 15,
+            color: primary,
+          ),
           const SizedBox(width: 7),
           Expanded(
             child: Text(
-              zh
+              task.isPortrait
+                  ? _portraitTarget(task)
+                  : zh
                   ? '正在为故事《${task.storyTitle}》配图${task.setAsCover ? "（封面）" : ""} · 出图后点画布上方「插回故事」即可关联'
                   : 'Illustrating "${task.storyTitle}" · Tap "Attach" after generating',
-              maxLines: 1,
+              maxLines: task.isPortrait ? 2 : 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11.5,
@@ -719,6 +877,7 @@ class StudioPageState extends State<StudioPage> {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
     final selected = c.selectedResult;
+    final task = c.pendingStoryIllustration;
     final canCompare = c.sessionResults.length >= 2;
     final compactModelLabel =
         MediaQuery.sizeOf(context).width <
@@ -1021,6 +1180,8 @@ class StudioPageState extends State<StudioPage> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (task?.isPortrait == true)
+                              ?_attachmentButton(selected, task),
                             Padding(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
@@ -1073,43 +1234,8 @@ class StudioPageState extends State<StudioPage> {
                                 );
                               },
                             ),
-                            if (selected.savedPath != null &&
-                                c.stories.isNotEmpty)
-                              StudioTopPill(
-                                icon: Icons.auto_stories_outlined,
-                                label: c.pendingStoryIllustration != null
-                                    ? (zh ? '插回故事' : 'Attach')
-                                    : null,
-                                tooltip: zh ? '关联为当前故事插图' : 'Attach to Story',
-                                accent: c.pendingStoryIllustration != null,
-                                onTap: () {
-                                  final task = c.pendingStoryIllustration;
-                                  final targetStoryId =
-                                      task?.storyId ?? c.activeStory.id;
-                                  final targetTitle =
-                                      task?.storyTitle ?? c.activeStory.title;
-                                  c.attachImageToStory(
-                                    storyId: targetStoryId,
-                                    imagePath: selected.savedPath!,
-                                    caption: 'Seed ${selected.seed}',
-                                    excerpt: task?.excerpt ?? '',
-                                    chapterId: task?.chapterId,
-                                    offset: task?.offset,
-                                    setAsCover: task?.setAsCover ?? false,
-                                  );
-                                  c.clearPendingStoryIllustration();
-                                  showStudioFeedback(
-                                    context,
-                                    zh
-                                        ? '已将插图关联到《$targetTitle》'
-                                        : 'Attached to "$targetTitle"',
-                                    actionLabel: zh ? '返回写文' : 'Open Story',
-                                    onAction: () => c.returnToStoryStudio(
-                                      storyId: targetStoryId,
-                                    ),
-                                  );
-                                },
-                              ),
+                            if (task?.isPortrait != true)
+                              ?_attachmentButton(selected, task),
                             if (selected.savedPath != null &&
                                 !DesktopPlatform.isMobile)
                               StudioTopPill(

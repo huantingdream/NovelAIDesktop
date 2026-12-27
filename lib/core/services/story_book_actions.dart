@@ -228,6 +228,7 @@ class StoryBookActions {
       summary: combine(first.summary, second.summary)!,
       memory: combine(first.memory, second.memory),
       authorsNote: combine(first.authorsNote, second.authorsNote),
+      closesVolume: first.closesVolume || second.closesVolume,
       updatedAtMs: _stamp,
     );
     return book.copyWith(

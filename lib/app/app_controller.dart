@@ -53,6 +53,7 @@ import 'app_destinations.dart';
 part 'studio_draft_recovery.dart';
 part 'story_workspace.dart';
 part 'story_media.dart';
+part 'drive_task_progress.dart';
 
 typedef CloudThumbState = ({Uint8List? bytes, bool loading});
 
@@ -196,7 +197,9 @@ class AppController extends ChangeNotifier {
   Completer<void>? _subscriptionRefresh;
   bool _subscriptionRefreshFailed = false;
   bool _subscriptionPaused = false;
-  bool _refreshAfterGeneration = false;
+  bool _refreshOnBillingReturn = false;
+  bool _usageRefreshPending = false;
+  Object _accountSession = Object();
   String? _authError;
 
   // Generation studio state
@@ -291,10 +294,12 @@ class AppController extends ChangeNotifier {
   bool _cancelStoryRequested = false;
   String? _storyError;
   bool _storyNeedsSubscriptionHint = false;
+  ({String storyId, String chapterId, String text})? _stoppedStory;
   final Map<String, StoryProgress> _storyProgress = {};
   final List<_StoryEdit> _storyUndoStack = [];
   final List<_StoryEdit> _storyRedoStack = [];
   StoryBook? _lastStoryContinuationPrevContent;
+  String _lastStoryContinuationChapterId = '';
   String _lastStoryGuidance = '';
   int _storyContentVersion = 0;
   ActiveStoryIllustrationTask? _pendingStoryIllustration;
@@ -307,6 +312,7 @@ class AppController extends ChangeNotifier {
   bool _isConnectingDrive = false;
   String? _pendingDriveAuthUrl;
   bool _isSyncingDrive = false;
+  final _driveTaskProgress = ValueNotifier(const DriveTaskProgress());
   int _pendingDriveUploads = 0;
   Object _anonymousGrant = Object();
   final _removedCloudIds = <String>{};
@@ -603,6 +609,17 @@ class AppController extends ChangeNotifier {
   bool get isGeneratingStory => _isGeneratingStory;
   String? get storyError => _storyError;
   bool get storyNeedsSubscriptionHint => _storyNeedsSubscriptionHint;
+  bool get canResumeXialong =>
+      _stoppedStory != null &&
+      _storyError != null &&
+      _storyConfig.backend == StoryEngineBackend.novelAi &&
+      _storyConfig.model == NaiTextModel.xialong &&
+      _stoppedStory ==
+          (
+            storyId: activeStory.id,
+            chapterId: activeChapterId,
+            text: activeStoryText,
+          );
   bool get canUndoStory => _storyUndoStack.isNotEmpty;
   bool get canRedoStory => _storyRedoStack.isNotEmpty;
   bool get canRetryStory => _lastStoryContinuationPrevContent != null;
@@ -622,6 +639,8 @@ class AppController extends ChangeNotifier {
   bool get isConnectingDrive => _isConnectingDrive;
   String? get pendingDriveAuthUrl => _pendingDriveAuthUrl;
   bool get isSyncingDrive => _isSyncingDrive;
+  ValueListenable<DriveTaskProgress> get driveTaskProgress =>
+      _driveTaskProgress;
   int get pendingDriveUploads => _pendingDriveUploads;
   String? get driveStatusMessage => _driveStatusMessage;
   List<DriveCloudImage> get cloudImages => List.unmodifiable(_cloudImages);
@@ -765,6 +784,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _driveTaskProgress.dispose();
     _draft.dispose();
     _tagService.dispose();
     _cacheTimer?.cancel();
@@ -1046,6 +1066,7 @@ class AppController extends ChangeNotifier {
   // ---- Account & Authentication ----
 
   void _clearAccountDetails() {
+    _refreshOnBillingReturn = false;
     _accountDetailsRequest = null;
     _priorityCheckedAt = null;
     _informationCheckedAt = null;
@@ -1136,7 +1157,7 @@ class AppController extends ChangeNotifier {
     _subscriptionTimer?.cancel();
     _nextSubscriptionCheck = null;
     _subscriptionRefresh = null;
-    _refreshAfterGeneration = false;
+    _usageRefreshPending = false;
     _subscriptionRefreshFailed = false;
   }
 
@@ -1163,8 +1184,21 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void setBillingVisitPending(bool pending) {
+    _refreshOnBillingReturn = pending && !_disposed && isLoggedIn;
+  }
+
   void setSubscriptionPollingPaused(bool paused) {
-    if (_disposed || _subscriptionPaused == paused) return;
+    if (_disposed) return;
+    // On desktop a browser can take focus without hiding the app. In that
+    // case we still get resumed, but the regular polling timer was never paused.
+    if (!paused && _refreshOnBillingReturn) {
+      _refreshOnBillingReturn = false;
+      _subscriptionPaused = false;
+      refreshAccountUsage();
+      return;
+    }
+    if (_subscriptionPaused == paused) return;
     _subscriptionPaused = paused;
     _subscriptionTimer?.cancel();
     final due = _nextSubscriptionCheck;
@@ -1242,6 +1276,33 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  // A native continuation or speech request can outlive its dialog, login
+  // or endpoint. Capture only the session identity, never the token.
+  VoidCallback captureTextUsageRefresh() {
+    final session = _accountSession;
+    final endpoint = _textBaseUrl;
+    return () {
+      if (session == _accountSession && endpoint == _textBaseUrl) {
+        refreshAccountUsage();
+      }
+    };
+  }
+
+  // A request started before a charge can return an old balance or details.
+  // Keep the last confirmed values until a new reading arrives. Completions
+  // during the same in-flight request need only one follow-up.
+  void refreshAccountUsage() {
+    if (_disposed || !isLoggedIn) return;
+    _accountDetailsRequest = null;
+    _priorityCheckedAt = null;
+    _informationCheckedAt = null;
+    if (_subscriptionRefresh != null) {
+      _usageRefreshPending = true;
+    } else {
+      unawaited(refreshSubscription(silent: true));
+    }
+  }
+
   Future<void> refreshSubscription({bool silent = false}) async {
     if (_disposed || !isLoggedIn) return;
     final inFlight = _subscriptionRefresh;
@@ -1268,7 +1329,7 @@ class AppController extends ChangeNotifier {
         _novelAiToken,
         accountHint: _subscription?.accountHint,
       );
-      if (_disposed || request != _authRequest) return;
+      if (_disposed || request != _authRequest || _usageRefreshPending) return;
       // A poll with no balance or quota change should not rewrite the library.
       final changed =
           jsonEncode(_subscription?.toJson()?..remove('checkedAt')) !=
@@ -1277,7 +1338,7 @@ class AppController extends ChangeNotifier {
       _subscriptionRefreshFailed = false;
       if (changed) await _persist();
     } catch (e) {
-      if (!_disposed && request == _authRequest) {
+      if (!_disposed && request == _authRequest && !_usageRefreshPending) {
         _subscriptionRefreshFailed = true;
         if (_isAuthenticating) _authError = e.toString();
       }
@@ -1286,9 +1347,8 @@ class AppController extends ChangeNotifier {
       if (!_disposed && request == _authRequest) {
         _subscriptionRefresh = null;
         _isAuthenticating = false;
-        // A request started before generation completed can carry old usage.
-        if (_refreshAfterGeneration) {
-          _refreshAfterGeneration = false;
+        if (_usageRefreshPending) {
+          _usageRefreshPending = false;
           unawaited(refreshSubscription(silent: true));
         } else {
           _scheduleSubscriptionRefresh();
@@ -1300,11 +1360,13 @@ class AppController extends ChangeNotifier {
 
   void _prepareLogin(String token) {
     _tagService.clear();
+    _accountSession = Object();
     _novelAiToken = token;
   }
 
   Future<void> logout() async {
     _studioImages = const StudioImages();
+    _accountSession = Object();
     _authRequest++;
     _resetSubscriptionRefresh();
     _isAuthenticating = false;
@@ -1326,8 +1388,9 @@ class AppController extends ChangeNotifier {
         ? NovelAiAuthService.defaultApiBaseUrl
         : apiUrl.trim();
     if (_apiBaseUrl != previousApi) {
-      if (_subscriptionRefresh != null) {
-        // A pending quota check belongs to the previous API endpoint.
+      _accountSession = Object();
+      if (_subscriptionRefresh != null || _isAuthenticating) {
+        // A pending quota check or login belongs to the previous endpoint.
         _authRequest++;
         _resetSubscriptionRefresh();
         _isAuthenticating = false;
@@ -1680,15 +1743,50 @@ class AppController extends ChangeNotifier {
     } else {
       list.add(resolved);
     }
-    updateActiveStory(cur.copyWith(lorebook: list));
+    final oldName = idx < 0 ? null : cur.lorebook[idx].name;
+    final stamp = _nextEdit(cur.updatedAtMs);
+    updateActiveStory(
+      cur.copyWith(
+        lorebook: list,
+        updatedAtMs: stamp,
+        illustrations: oldName == null || oldName == resolved.name
+            ? null
+            : [
+                for (final i in cur.illustrations)
+                  if (i.loreEntryId == resolved.id && i.caption == oldName)
+                    i.copyWith(
+                      caption: resolved.name,
+                      updatedAtMs: max(stamp, i.updatedAtMs + 1),
+                    )
+                  else
+                    i,
+              ],
+      ),
+    );
   }
 
   void deleteLorebookEntry(String entryId) {
     final cur = activeStory;
+    final removed = cur.portraitsFor(entryId).toList();
+    final now = _nextEdit(cur.updatedAtMs);
+    if (_pendingStoryIllustration?.storyId == cur.id &&
+        _pendingStoryIllustration?.loreEntryId == entryId) {
+      _pendingStoryIllustration = null;
+    }
     updateActiveStory(
       cur.copyWith(
         lorebook: cur.lorebook.where((e) => e.id != entryId).toList(),
+        illustrations: removed.isEmpty
+            ? null
+            : cur.illustrations.where((i) => i.loreEntryId != entryId).toList(),
+        deletedIllustrations: {
+          ...cur.deletedIllustrations,
+          for (final image in removed)
+            image.id: max(now, image.updatedAtMs + 1),
+        },
+        updatedAtMs: now,
       ),
+      immediatePersist: true,
     );
   }
 
@@ -1789,6 +1887,16 @@ class AppController extends ChangeNotifier {
         _lastStoryContinuationPrevContent ??
         (_storyUndoStack.isNotEmpty ? _storyUndoStack.last.book : null);
     if (prev == null || _isGeneratingStory) return;
+    if (_lastStoryContinuationPrevContent != null) {
+      _storyProgress[activeStory.id] = storyProgress.select(
+        _lastStoryContinuationChapterId,
+      );
+      // _restoreBook advances the revision, so continueStory cannot identify
+      // the original undo point by reference after a retry.
+      if (identical(_storyUndoStack.lastOrNull?.book, prev)) {
+        _storyUndoStack.removeLast();
+      }
+    }
     updateActiveStory(
       activeStory.copyWith(book: _restoreBook(prev)),
       bumpContentVersion: true,
@@ -1796,12 +1904,27 @@ class AppController extends ChangeNotifier {
     await continueStory(guidance: _lastStoryGuidance);
   }
 
+  String continuationGuidance(String guidance) {
+    final clean = guidance.trim();
+    return canResumeXialong && clean.isEmpty && !activeStory.adventureMode
+        ? _lastStoryGuidance
+        : clean;
+  }
+
   Future<void> continueStory({String guidance = ''}) async {
     if (_isGeneratingStory) return;
+    final resumeXialong = canResumeXialong;
+    var cleanGuidance = continuationGuidance(guidance);
+    _stoppedStory = null;
     final chapterId = activeChapterId;
+    final original = activeStory.book.chapter(chapterId);
     final current = storyForModel(activeStory);
-    var cleanGuidance = guidance.trim();
-    if (current.content.trim().isEmpty && cleanGuidance.isEmpty) {
+    if (current.content.trim().isEmpty &&
+        cleanGuidance.isEmpty &&
+        !(current.continuity?.previous.any(
+              (c) => c.text.trim().isNotEmpty || c.summary.trim().isNotEmpty,
+            ) ??
+            false)) {
       _storyError = strings.zh
           ? '请先写几句故事开头，或在左侧点击一个开篇模板试试。'
           : 'Write an opening paragraph or pick a starter template first.';
@@ -1813,8 +1936,10 @@ class AppController extends ChangeNotifier {
     _cancelStoryRequested = false;
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
+    final undoBefore = _storyUndoStack.lastOrNull;
     _pushStoryUndo(activeStory.book);
     _lastStoryContinuationPrevContent = activeStory.book;
+    _lastStoryContinuationChapterId = chapterId;
     _lastStoryGuidance = cleanGuidance;
 
     final config = _storyConfig;
@@ -1832,6 +1957,8 @@ class AppController extends ChangeNotifier {
         .where((s) => s.appliesTo(workingDoc.id))
         .toList();
     final runner = scripts.isEmpty ? null : StoryScriptRunner(strings.zh);
+    VoidCallback? refreshUsage;
+    var sawResponse = false;
     try {
       if (runner != null) {
         await runner.start(
@@ -1874,21 +2001,31 @@ class AppController extends ChangeNotifier {
           ((custom && workingDoc.adventureMode) || nonActionAdventure)
           ? ''
           : cleanGuidance;
-      final limit = _subscription?.perks?.contextTokens;
+      final limit = StoryContextBudget.planLimit(config.model, _subscription);
       final assembled = runner == null
           ? StoryContextBuilder.forGeneration(
               source,
               config,
               guidance: direction,
+              resumeXialong: resumeXialong,
               subscriptionLimit: limit,
             )
           : await runner.prepare(
               source,
               config,
               guidance: direction,
+              resumeXialong: resumeXialong,
               subscriptionLimit: limit,
             );
       if (stale()) return;
+      if (!custom && assembled.promptText.trim().isEmpty) {
+        throw NovelAiTextException(
+          strings.t(
+            '没有可发送的上下文。请检查账号与模型上限，或调低续写篇幅。',
+            'No input fits. Check the account and model context limits or reduce output length.',
+          ),
+        );
+      }
       final Stream<String> stream;
       if (custom) {
         final profile = activeAiProfile;
@@ -1905,24 +2042,42 @@ class AppController extends ChangeNotifier {
           guidance: workingDoc.adventureMode ? '' : cleanGuidance,
         );
       } else {
-        stream = _textService.generateStream(
+        final service = _textService;
+        final before = service.generationRequests;
+        final refresh = captureTextUsageRefresh();
+        stream = service.generateStream(
           token: _novelAiToken,
           input: assembled.promptText,
           config: config,
         );
+        // A stopped or interrupted stream can consume quota without prose.
+        refreshUsage = () {
+          if (sawResponse || service.generationRequests > before) refresh();
+        };
       }
 
       var buffer = workingDoc.content;
       var appliedContent = buffer;
       final baseLen = workingDoc.content.length;
       var receivedAny = false;
+      var leading = '';
+      String prose(String chunk) {
+        if (receivedAny) return chunk;
+        leading += chunk;
+        if (leading.trim().isEmpty) return '';
+        final value = leading;
+        leading = '';
+        return value;
+      }
+
       var lastEmitMs = 0;
       final sanitizer = StoryStreamSanitizer(existingStory: workingDoc.content);
 
       await for (final rawChunk in runner?.filter(stream) ?? stream) {
+        sawResponse = true;
         if (_cancelStoryRequested) break;
         if (rawChunk.isEmpty) continue;
-        final clean = sanitizer.addChunk(rawChunk);
+        final clean = prose(sanitizer.addChunk(rawChunk));
         if (clean.isEmpty) continue;
         receivedAny = true;
         buffer = _appendStoryChunk(buffer, clean);
@@ -1941,7 +2096,7 @@ class AppController extends ChangeNotifier {
         }
       }
       if (!_cancelStoryRequested) {
-        final tail = sanitizer.finish();
+        final tail = prose(sanitizer.finish());
         if (tail.isNotEmpty) {
           receivedAny = true;
           buffer = _appendStoryChunk(buffer, tail);
@@ -1956,13 +2111,37 @@ class AppController extends ChangeNotifier {
         )) {
           return;
         }
+        if (original != null &&
+            config.splitGeneratedHeadings &&
+            !_cancelStoryRequested &&
+            activeChapterId == chapterId &&
+            activeStory.id == workingDoc.id &&
+            activeStoryText == buffer) {
+          final doc = activeStory;
+          final split = doc.book.splitContinuation(
+            original,
+            baseLen,
+            _nextEdit(doc.updatedAtMs),
+          );
+          if (!identical(split, doc.book)) {
+            final i = doc.book.chapters.indexWhere((c) => c.id == chapterId);
+            final added = split.chapters.length - doc.book.chapters.length;
+            _storyProgress[doc.id] = storyProgress.select(
+              split.chapters[i + added].id,
+            );
+            // All existing anchors belong to the pre-generation chapters.
+            // In particular an end-of-chapter image stays with its chapter.
+            updateActiveStory(
+              doc.copyWith(
+                book: split,
+                illustrations: List.of(doc.illustrations),
+              ),
+              bumpContentVersion: true,
+            );
+          }
+        }
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
-          if (!custom) {
-            _priorityCheckedAt = null;
-            _informationCheckedAt = null;
-            unawaited(_loadAccountDetailsIfNeeded());
-          }
           final modelLabel = custom
               ? (activeAiProfile?.model ?? 'custom-ai')
               : config.model.id;
@@ -1978,20 +2157,71 @@ class AppController extends ChangeNotifier {
           ].take(500).toList();
         }
       } else if (!_cancelStoryRequested) {
-        _storyError = strings.zh
-            ? '模型未返回新正文（若使用思考型模型，可能仅输出了思考过程，可调大续写长度或更换非思考模型重试）。'
-            : 'Model returned empty prose. Try increasing length or retrying.';
+        final label = custom ? 'AI' : config.model.enLabel;
+        if (!custom &&
+            config.model == NaiTextModel.xialong &&
+            runner == null &&
+            !stale()) {
+          _stoppedStory = (
+            storyId: current.id,
+            chapterId: chapterId,
+            text: workingDoc.content,
+          );
+        }
+        _storyError = sanitizer.removedEcho
+            ? strings.t(
+                '$label 只重复了上文末句。请补一句剧情引导后重试。',
+                '$label only repeated the ending. Add plot guidance and try again.',
+              )
+            : sanitizer.sawThinking
+            ? strings.t(
+                '$label 只返回了构思，未生成正文。请补充剧情引导或增加续写篇幅。',
+                '$label only returned planning text. Add guidance or increase continuation length.',
+              )
+            : runner != null
+            ? strings.t(
+                '写作脚本处理后没有新正文，请检查响应脚本。',
+                'No prose remained after running your scripts. Check the response hooks.',
+              )
+            : strings.t(
+                '$label 没有返回可追加的正文，请补充剧情引导后重试。',
+                '$label returned no new prose. Add guidance and try again.',
+              );
       }
       await runner?.finish(_cancelStoryRequested);
     } on NovelAiTextException catch (e) {
+      if (e.stoppedBeforeText || e.statusCode != null) sawResponse = true;
       _storyError = e.message;
       _storyNeedsSubscriptionHint = e.needsSubscription;
+      if (e.stoppedBeforeText &&
+          !custom &&
+          config.model == NaiTextModel.xialong &&
+          !stale()) {
+        _stoppedStory = (
+          storyId: current.id,
+          chapterId: chapterId,
+          text: workingDoc.content,
+        );
+        _storyError = strings.t(
+          'Xialong 已停止，未输出正文。点「接着写」从上一场景继续，也可以补充剧情引导。',
+          'Xialong stopped before writing. Tap Resume to continue from the last scene, optionally with guidance.',
+        );
+      }
     } catch (e) {
       _storyError = e.toString();
     } finally {
+      refreshUsage?.call();
       await runner?.dispose();
       _isGeneratingStory = false;
       _cancelStoryRequested = false;
+      // An empty response must not consume the next Undo action.
+      if (!_disposed &&
+          activeStory.id == current.id &&
+          _storyUndoStack.isNotEmpty &&
+          !identical(_storyUndoStack.last, undoBefore) &&
+          identical(_storyUndoStack.last.book, activeStory.book)) {
+        _storyUndoStack.removeLast();
+      }
       if (!_disposed) notifyListeners();
       _persistDebounceTimer?.cancel();
       _persistDebounceTimer = null;
@@ -2045,6 +2275,7 @@ class AppController extends ChangeNotifier {
   /// live link back to the story so generated images can attach directly.
   void sendStoryExcerptToImageStudio(
     String excerpt, {
+    LorebookEntry? portrait,
     String? chapterId,
     int? offset,
     bool setAsCover = false,
@@ -2056,6 +2287,8 @@ class AppController extends ChangeNotifier {
       storyId: cur.id,
       storyTitle: cur.title,
       excerpt: trimmed,
+      loreEntryId: portrait?.id ?? '',
+      loreName: portrait?.name ?? '',
       chapterId: chapterId ?? activeChapterId,
       offset: offset,
       setAsCover: setAsCover,
@@ -2069,9 +2302,18 @@ class AppController extends ChangeNotifier {
   }
 
   void sendLorebookEntryToImageStudio(LorebookEntry entry) {
-    final desc = '${entry.name}：${entry.content}'.trim();
-    if (desc.isEmpty) return;
-    sendStoryExcerptToImageStudio(desc);
+    final current = activeStory.lorebook
+        .where((e) => e.id == entry.id && e.id.isNotEmpty)
+        .firstOrNull;
+    if (current == null) return;
+    final desc = '${current.name}：${current.content}'.trim();
+    sendStoryExcerptToImageStudio(
+      strings.t(
+        '角色设定立绘，单人全身，简洁背景。保留设定中的外貌与服饰特征。\n$desc',
+        'Full-body solo character portrait, simple background. Follow the appearance and costume in this character brief.\n$desc',
+      ),
+      portrait: current,
+    );
   }
 
   void clearPendingStoryIllustration() {
@@ -2237,7 +2479,7 @@ class AppController extends ChangeNotifier {
       max(story.updatedAtMs, max(removed.updatedAtMs, story.coverUpdatedAtMs)),
     );
     final cover = story.isCover(removed)
-        ? remaining.firstOrNull
+        ? remaining.where((i) => !i.isPortrait).firstOrNull
         : story.coverIllustration;
     _replaceStoryArt(
       idx,
@@ -2267,7 +2509,8 @@ class AppController extends ChangeNotifier {
     final image = story.illustrations
         .where((i) => i.id == illustrationId)
         .firstOrNull;
-    if (image == null && illustrationId.isNotEmpty ||
+    if (image?.isPortrait == true ||
+        image == null && illustrationId.isNotEmpty ||
         story.coverIllustrationId == illustrationId) {
       return;
     }
@@ -2286,7 +2529,7 @@ class AppController extends ChangeNotifier {
     final story = _stories.where((s) => s.id == storyId).firstOrNull;
     if (story == null) return;
     final image = story.illustrations
-        .where((i) => i.imagePath == path)
+        .where((i) => !i.isPortrait && i.imagePath == path)
         .firstOrNull;
     if (path.isEmpty || image != null) {
       setStoryCoverIllustration(storyId, path.isEmpty ? '' : image!.id);
@@ -2812,6 +3055,11 @@ class AppController extends ChangeNotifier {
     final images = edit?.inputs ?? _studioImages;
     final service = _imageService;
     final token = _novelAiToken;
+    final beforeRequests = service.generationRequests;
+    final session = _accountSession;
+    final endpoint = _imageBaseUrl;
+    bool currentSession() =>
+        !_disposed && session == _accountSession && endpoint == _imageBaseUrl;
     final beforeEncodings = vibeCache.newEncodings;
     final usageAtStart = subscriptionStale ? null : _subscription?.usage;
     final isOpus =
@@ -2881,7 +3129,7 @@ class AppController extends ChangeNotifier {
         // Sequential client-side single-image requests so every image stays
         // Opus unlimited free (0 Anlas), showing each result live as it finishes!
         for (var i = 0; i < snapshotConfig.nSamples; i++) {
-          if (_cancelBatchRequested) break;
+          if (_cancelBatchRequested || !currentSession()) break;
           _batchProgressCurrent = i + 1;
           notifyListeners();
 
@@ -2891,7 +3139,7 @@ class AppController extends ChangeNotifier {
             clearSeed: snapshotConfig.seed == null,
           );
           final oneList = await service.generate(
-            token: _novelAiToken,
+            token: token,
             config: singleCfg,
           );
           if (oneList.isEmpty) continue;
@@ -2955,11 +3203,6 @@ class AppController extends ChangeNotifier {
           ..._usageEvents,
         ];
         await _persist();
-        if (_subscriptionRefresh != null) {
-          _refreshAfterGeneration = true;
-        } else {
-          unawaited(refreshSubscription(silent: true));
-        }
         if (_archive.autoSave) {
           unawaited(refreshGallery());
         }
@@ -3000,16 +3243,19 @@ class AppController extends ChangeNotifier {
         }
       }
       _generationError = e.toString();
-      if (vibeCache.newEncodings > beforeEncodings && token == _novelAiToken) {
-        unawaited(refreshSubscription(silent: true));
-      }
       rethrow;
     } finally {
+      if (currentSession() &&
+          (service.generationRequests > beforeRequests ||
+              finalResults.isNotEmpty ||
+              vibeCache.newEncodings > beforeEncodings)) {
+        refreshAccountUsage();
+      }
       _isGenerating = false;
       _batchProgressCurrent = 0;
       _batchProgressTotal = 0;
       _cancelBatchRequested = false;
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -5305,12 +5551,16 @@ class AppController extends ChangeNotifier {
       }
       // Count new downloads, not positions in the listing. Later runs can
       // continue past an already downloaded batch without touching its files.
-      for (final img in _cloudImages) {
+      final images = _cloudImages;
+      _reportDriveProgress(galleryTotal: images.length);
+      for (final (index, img) in images.indexed) {
         if (downloaded >= limit || _disposed || !_acceptDriveToken(start)) {
           break;
         }
         final targetFile = _cloudImageTarget(root, img);
-        if (await targetFile.exists()) continue;
+        final exists = await targetFile.exists();
+        _reportDriveProgress(galleryChecked: index + 1);
+        if (exists) continue;
 
         // Batch transfers do not need preview metadata or per-image rebuilds.
         var bytes = _cloudImageCache[img.id];
@@ -5327,6 +5577,7 @@ class AppController extends ChangeNotifier {
         if (await targetFile.exists()) continue;
         await targetFile.writeAsBytes(bytes, flush: true);
         downloaded++;
+        _reportDriveProgress(galleryDownloaded: downloaded);
       }
       if (!_disposed && _acceptDriveToken(start)) {
         _driveStatusMessage = downloaded > 0
@@ -5339,9 +5590,13 @@ class AppController extends ChangeNotifier {
       }
       return downloaded;
     } finally {
-      if (!_disposed && downloaded > 0) await refreshGallery();
-      _isSyncingCloudImages = false;
-      if (!_disposed) notifyListeners();
+      try {
+        if (!_disposed && downloaded > 0) await refreshGallery();
+      } finally {
+        _isSyncingCloudImages = false;
+        _reportDriveProgress();
+        if (!_disposed) notifyListeners();
+      }
     }
   }
 
@@ -5350,10 +5605,12 @@ class AppController extends ChangeNotifier {
     GeneratedImageResult item,
     _GeneratedCopies copies,
   ) async {
+    if (_disposed) return;
     final config = _drive;
     final bytes = item.bytes;
     _pendingDriveUploads++;
-    notifyListeners();
+    _reportDriveProgress(uploadStarted: true);
+    if (!_disposed) notifyListeners();
     try {
       final res = await _driveService.uploadPng(
         config: config,
@@ -5390,7 +5647,8 @@ class AppController extends ChangeNotifier {
       copies.uploadUnconfirmed = copies.receipt == null;
       if (copies.owner == _uploadOwner) _driveStatusMessage = 'Drive 上传失败：$e';
     } finally {
-      _pendingDriveUploads = (_pendingDriveUploads - 1).clamp(0, 999);
+      _pendingDriveUploads = max(0, _pendingDriveUploads - 1);
+      _reportDriveProgress();
       if (!_disposed) notifyListeners();
     }
   }
@@ -5567,12 +5825,14 @@ class AppController extends ChangeNotifier {
       );
     }
     _isSyncingDrive = true;
-    notifyListeners();
+    _reportDriveProgress(phase: DriveSyncPhase.restoring);
+    if (!_disposed) notifyListeners();
     try {
       final local = _syncState();
       final baseline = _syncContents(local);
       final raw = await _driveHistory.read(start, entry);
       final restored = restoreDriveConfiguration(local, raw, _storage);
+      _reportDriveProgress(phase: DriveSyncPhase.backingUp);
       await _driveHistory.record(
         start,
         _storage.buildPortableBackupJson(local),
@@ -5589,6 +5849,7 @@ class AppController extends ChangeNotifier {
       }
       // Keep the published baseline. Restoring a version is a new local edit,
       // never a silent rewind of the remote snapshot.
+      _reportDriveProgress(phase: DriveSyncPhase.saving);
       _drive = _drive.copyWith(
         autoSync: false,
         conflictPolicy: DriveConflictPolicy.ask,
@@ -5601,6 +5862,7 @@ class AppController extends ChangeNotifier {
           : 'Restored locally. Auto-sync is paused. Review and use Sync Now to publish.';
     } finally {
       _isSyncingDrive = false;
+      _reportDriveProgress();
       if (!_disposed) notifyListeners();
     }
   }
@@ -5632,7 +5894,8 @@ class AppController extends ChangeNotifier {
     final start = _drive;
     _isSyncingDrive = true;
     if (!silent) _driveStatusMessage = null;
-    notifyListeners();
+    _reportDriveProgress(phase: DriveSyncPhase.reading);
+    if (!_disposed) notifyListeners();
 
     bool sameSession() => _sameSyncSession(start);
     try {
@@ -5640,6 +5903,7 @@ class AppController extends ChangeNotifier {
       if (!sameSession() || !_acceptDriveToken(batch.updatedConfig)) {
         return skipped;
       }
+      _reportDriveProgress(phase: DriveSyncPhase.merging);
       if (start.syncConfig) {
         _reconcileGalleryImageCollectionKeys();
         flushStoryEdits?.call();
@@ -5654,7 +5918,8 @@ class AppController extends ChangeNotifier {
       var result = plan.resolve(local, policy);
       if (policy == DriveConflictPolicy.ask && result.conflicts > 0) {
         Map<String, DriveConflictPolicy>? choices;
-        if (!silent) {
+        if (!silent && (resolveDetails != null || resolveConflicts != null)) {
+          _reportDriveProgress(phase: DriveSyncPhase.reviewing);
           if (resolveDetails != null) {
             choices = await resolveDetails(result.details);
           } else {
@@ -5678,6 +5943,7 @@ class AppController extends ChangeNotifier {
           return skipped;
         }
         final decisions = selections.values.toSet();
+        _reportDriveProgress(phase: DriveSyncPhase.merging);
         policy = decisions.length == 1
             ? decisions.single
             : DriveConflictPolicy.merge;
@@ -5689,6 +5955,7 @@ class AppController extends ChangeNotifier {
         );
         // A review can stay open for minutes. Never apply a decision to a
         // different revision that arrived while the user was reading it.
+        _reportDriveProgress(phase: DriveSyncPhase.rechecking);
         final latest = await _driveService.readSyncSnapshots(config: _drive);
         if (!sameSession() || !_acceptDriveToken(latest.updatedConfig)) {
           return skipped;
@@ -5716,6 +5983,7 @@ class AppController extends ChangeNotifier {
       final next = result.state;
       var historyAvailable = true;
       if (start.syncConfig && _syncContents(next) != baseline) {
+        _reportDriveProgress(phase: DriveSyncPhase.backingUp);
         try {
           await _driveHistory.record(
             start,
@@ -5731,6 +5999,7 @@ class AppController extends ChangeNotifier {
           ? await _syncStoryPictures(next.stories, start)
           : 0;
       if (!unchanged()) return skipped;
+      _reportDriveProgress(phase: DriveSyncPhase.writing);
       final payload = _storage.buildPortableBackupJson(next);
       final saved = await _driveService.writeSyncSnapshot(
         config: _drive.copyWith(deviceId: batch.updatedConfig.deviceId),
@@ -5738,6 +6007,7 @@ class AppController extends ChangeNotifier {
         localPayloadJson: payload,
       );
       if (!unchanged() || !_acceptDriveToken(saved)) return skipped;
+      _reportDriveProgress(phase: DriveSyncPhase.saving);
       if (start.syncConfig) _applyDriveConfiguration(next);
       if (start.syncStats) {
         _usageEvents = next.usageEvents;
@@ -5803,6 +6073,7 @@ class AppController extends ChangeNotifier {
       return skipped;
     } finally {
       _isSyncingDrive = false;
+      _reportDriveProgress();
       if (!_disposed) notifyListeners();
     }
   }

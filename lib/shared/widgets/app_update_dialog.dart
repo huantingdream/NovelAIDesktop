@@ -10,6 +10,8 @@ import '../../core/services/app_update_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 
+part 'app_update_tasks.dart';
+
 class _UpdateDialogProgress {
   const _UpdateDialogProgress({
     this.downloading = false,
@@ -131,9 +133,16 @@ abstract final class AppUpdateDialog {
         await showDialog<void>(
           context: context,
           barrierDismissible: false,
-          builder: (ctx) => ValueListenableBuilder<_UpdateDialogProgress>(
-            valueListenable: state,
-            builder: (ctx, progress, _) {
+          builder: (ctx) => ListenableBuilder(
+            listenable: Listenable.merge([
+              controller,
+              controller.driveTaskProgress,
+              state,
+            ]),
+            builder: (ctx, _) {
+              final zh = controller.strings.zh;
+              final progress = state.value;
+              final tasks = _UpdateTask.active(controller);
               final loading = progress.downloading;
               final totalMb = (update.size / 1048576).toStringAsFixed(1);
               final gotMb = (progress.received / 1048576).toStringAsFixed(1);
@@ -145,7 +154,7 @@ abstract final class AppUpdateDialog {
                 if (loading) {
                   if (progress.verifying) {
                     return zh
-                        ? '下载完成，正在校验 SHA-256 签名…'
+                        ? '下载完成，正在校验 SHA-256…'
                         : 'Verifying SHA-256 checksum…';
                   }
                   return zh
@@ -156,6 +165,11 @@ abstract final class AppUpdateDialog {
                   return zh
                       ? 'APK 已下载并完成 SHA-256 校验！\n\n请在系统设置中开启「允许安装未知应用」，返回后点击「立即安装」即可直接安装，无需重新下载。'
                       : 'APK downloaded and SHA-256 verified.\n\nAllow "Install unknown apps" in Android Settings, then return and tap Install Now.';
+                }
+                if (progress.downloadedFile != null) {
+                  return zh
+                      ? '安装包已下载并校验，点「立即安装」即可继续。'
+                      : 'Download verified. Select Install now to continue.';
                 }
                 if (isAndroid) {
                   return 'v${AppConstants.appVersion} → v${update.version}  ·  $totalMb MB\n\n'
@@ -169,6 +183,7 @@ abstract final class AppUpdateDialog {
               return PopScope(
                 canPop: !loading,
                 child: AlertDialog(
+                  scrollable: true,
                   title: Text(
                     zh
                         ? '发现新版本 v${update.version}'
@@ -184,6 +199,16 @@ abstract final class AppUpdateDialog {
                         LinearProgressIndicator(
                           value: progress.verifying ? null : progress.fraction,
                         ),
+                      ],
+                      if (tasks.isNotEmpty) ...[
+                        const Divider(height: 28),
+                        Text(
+                          zh
+                              ? '以下任务完成后即可更新'
+                              : 'Waiting for these tasks before updating',
+                          style: Theme.of(ctx).textTheme.titleSmall,
+                        ),
+                        for (final task in tasks) task.build(ctx),
                       ],
                     ],
                   ),
@@ -201,42 +226,31 @@ abstract final class AppUpdateDialog {
                       child: Text(zh ? '稍后' : 'Later'),
                     ),
                     FilledButton(
-                      onPressed: loading
+                      onPressed: loading || tasks.isNotEmpty
                           ? null
                           : () async {
-                              bool inUse() =>
-                                  controller.isGenerating ||
-                                  controller.isSyncingDrive ||
-                                  controller.isSyncingCloudImages ||
-                                  controller.isMigratingDrive ||
-                                  controller.pendingDriveUploads > 0 ||
-                                  controller.isConvertingAi ||
-                                  controller.isConnectingDrive;
-                              if (inUse()) {
-                                message(
-                                  zh ? '请等待当前任务完成后再更新' : 'Wait for active tasks to finish before updating.',
-                                );
+                              if (state.value.downloading ||
+                                  _UpdateTask.active(controller).isNotEmpty) {
                                 return;
                               }
-
-                              var keepOpenForPermission = false;
+                              var keepOpen = false;
                               try {
                                 File file;
                                 final cachedFile = progress.downloadedFile;
-                                if (isAndroid &&
-                                    cachedFile != null &&
+                                state.value = _UpdateDialogProgress(
+                                  downloading: true,
+                                  verifying: cachedFile != null,
+                                  total: update.size,
+                                );
+                                if (cachedFile != null &&
                                     await update.verifyFile(cachedFile)) {
                                   file = cachedFile;
                                 } else {
-                                  state.value = _UpdateDialogProgress(
-                                    downloading: true,
-                                    received: 0,
-                                    total: update.size,
-                                  );
                                   var lastNotify = 0;
                                   file = await update.download(
                                     client,
                                     onProgress: (received, total) {
+                                      if (!ctx.mounted) return;
                                       final now =
                                           DateTime.now().millisecondsSinceEpoch;
                                       if (received == total ||
@@ -252,8 +266,17 @@ abstract final class AppUpdateDialog {
                                     },
                                   );
                                 }
-                                if (!ctx.mounted || inUse()) {
-                                  throw StateError('Unavailable');
+                                if (!ctx.mounted) return;
+                                // A background sync can start during the download.
+                                // Keep the verified file and recheck it on the next tap.
+                                if (_UpdateTask.active(controller).isNotEmpty) {
+                                  keepOpen = true;
+                                  state.value = _UpdateDialogProgress(
+                                    downloadedFile: file,
+                                    needsInstallPermission:
+                                        progress.needsInstallPermission,
+                                  );
+                                  return;
                                 }
 
                                 if (isAndroid) {
@@ -262,7 +285,7 @@ abstract final class AppUpdateDialog {
                                   );
                                   if (installRes ==
                                       AndroidApkInstallResult.needsPermission) {
-                                    keepOpenForPermission = true;
+                                    keepOpen = true;
                                     if (ctx.mounted) {
                                       state.value = _UpdateDialogProgress(
                                         downloading: false,
@@ -291,14 +314,14 @@ abstract final class AppUpdateDialog {
                                   link: AppUpdate.releases,
                                 );
                               } finally {
-                                if (ctx.mounted && !keepOpenForPermission) {
+                                if (ctx.mounted && !keepOpen) {
                                   state.value = const _UpdateDialogProgress();
                                   Navigator.pop(ctx);
                                 }
                               }
                             },
                       child: Text(
-                        progress.needsInstallPermission
+                        progress.downloadedFile != null
                             ? (zh ? '立即安装' : 'Install now')
                             : (zh ? '下载并安装' : 'Download & install'),
                       ),

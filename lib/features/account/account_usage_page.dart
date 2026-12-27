@@ -476,15 +476,9 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
               );
               final totalArt = c.stories.fold<int>(
                 0,
-                (acc, s) => acc + s.illustrations.length,
+                (acc, s) => acc + s.bookImages.length,
               );
-              bool unlocked(NaiTextModel m) {
-                if (sub == null || !sub.active) return false;
-                if (m.tierHint == 'Opus') {
-                  return sub.tier == SubscriptionTier.opus;
-                }
-                return sub.tier != SubscriptionTier.paper;
-              }
+              final unlocked = c.canUseStoryModel;
 
               return SectionCard(
                 title: zh

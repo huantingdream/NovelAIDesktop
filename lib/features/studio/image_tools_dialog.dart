@@ -477,6 +477,20 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
     ),
   );
 
+  Widget _compactCanvas() => LayoutBuilder(
+    builder: (_, box) {
+      // The keyboard can still be closing when the preview becomes visible.
+      // Leave room for the paint controls and a usable patch of canvas.
+      final height = _tool.paints
+          ? math.max(240.0, box.maxHeight)
+          : box.maxHeight;
+      return SingleChildScrollView(
+        primary: false,
+        child: SizedBox(height: height, child: _canvas()),
+      );
+    },
+  );
+
   Widget _footer() => ListenableBuilder(
     listenable: _editor,
     builder: (_, _) {
@@ -681,17 +695,31 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
                                 ),
                               ],
                               selected: _mobileInspector,
-                              onChanged: (v) =>
-                                  setState(() => _mobileInspector = v),
+                              onChanged: (v) {
+                                if (v == _mobileInspector) return;
+                                _dialogFocus.requestFocus();
+                                setState(() => _mobileInspector = v);
+                              },
                             ),
                           ),
                           Expanded(
-                            child: _mobileInspector
-                                ? SingleChildScrollView(
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                // Both paint controllers render from the mounted
+                                // editors, including when Apply is tapped here.
+                                Visibility(
+                                  visible: !_mobileInspector,
+                                  maintainState: true,
+                                  child: _compactCanvas(),
+                                ),
+                                if (_mobileInspector)
+                                  SingleChildScrollView(
                                     key: ValueKey('mobile-$_tool'),
                                     child: _inspector(),
-                                  )
-                                : _canvas(),
+                                  ),
+                              ],
+                            ),
                           ),
                           _footer(),
                         ],

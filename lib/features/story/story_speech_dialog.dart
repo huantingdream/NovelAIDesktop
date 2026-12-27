@@ -83,6 +83,8 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
 
   Future<void> _generate() async {
     if (_busy || _playing) return;
+    final refreshUsage = c.captureTextUsageRefresh();
+    final before = _service.generationRequests;
     setState(() {
       _busy = true;
       _notice = null;
@@ -123,6 +125,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
         _noticeIsError = true;
       }
     } finally {
+      if (_service.generationRequests > before) refreshUsage();
       if (mounted) setState(() => _busy = false);
     }
     if (mounted && _supportsPlayback && _audio != null) await _play();

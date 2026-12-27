@@ -322,97 +322,239 @@ class _GalleryPageState extends State<GalleryPage> {
     String imagePath = '',
     String cloudFileId = '',
     required String caption,
+    BuildContext? preview,
   }) async {
     final c = widget.controller;
-    final zh = c.strings.zh;
+    final t = c.strings.t;
     final stories = c.stories;
     if (stories.isEmpty) return;
-    var selectedStoryId = c.activeStory.id;
+    var story = c.activeStory;
     var setAsCover = false;
+    var portrait = false;
+    String? entryId;
+    var saving = false;
+    String? error;
+
+    List<DropdownMenuItem<String>> choices(Map<String, String> names) {
+      final seen = <String>{};
+      final duplicates = {
+        for (final name in names.values)
+          if (!seen.add(name)) name,
+      };
+      final counts = <String, int>{};
+      return [
+        for (final item in names.entries)
+          DropdownMenuItem(
+            value: item.key,
+            child: Text(
+              duplicates.contains(item.value)
+                  ? '#${counts.update(item.value, (n) => n + 1, ifAbsent: () => 1)} · ${item.value}'
+                  : item.value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ];
+    }
+
+    Future<void> submit(BuildContext ctx, StateSetter setS) async {
+      if (!mounted || saving) return;
+      if (!portrait) {
+        Navigator.pop(ctx, true);
+        return;
+      }
+      final id = entryId;
+      if (id == null) return;
+      setS(() {
+        saving = true;
+        error = null;
+      });
+      String? failure;
+      try {
+        final result = await c.attachLorePortrait(
+          storyId: story.id,
+          entryId: id,
+          imagePath: imagePath,
+          cloudFileId: cloudFileId,
+        );
+        if (result == null) {
+          failure = t(
+            '故事或词条已失效，请重新选择。',
+            'The story or entry is no longer available.',
+          );
+        }
+      } catch (_) {
+        failure = t(
+          '无法读取或保存原图，请检查图片、连接和存储空间后重试。',
+          'Could not load or save the original. Check the image, connection and available storage.',
+        );
+      }
+      if (!ctx.mounted) return;
+      if (!mounted || failure == null) {
+        Navigator.pop(ctx, mounted);
+      } else {
+        setS(() {
+          saving = false;
+          error = failure;
+        });
+      }
+    }
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: Text(zh ? '关联图片到故事' : 'Attach Image to Story'),
-          content: SizedBox(
-            width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                DropdownButtonFormField<String>(
-                  initialValue: selectedStoryId,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: zh ? '选择目标故事' : 'Target Story',
-                  ),
-                  items: stories
-                      .map(
-                        (s) => DropdownMenuItem(
-                          value: s.id,
-                          child: Text(s.title, overflow: TextOverflow.ellipsis),
+        builder: (ctx, setS) {
+          final entries = {
+            for (final entry in story.lorebook)
+              if (entry.id.isNotEmpty)
+                entry.id: entry.name.trim().isEmpty
+                    ? t('未命名词条', 'Unnamed entry')
+                    : entry.name.trim(),
+          };
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              scrollable: true,
+              title: Text(t('关联图片到故事', 'Attach Image to Story')),
+              content: SizedBox(
+                width: 380,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    DropdownButtonFormField<String>(
+                      initialValue: story.id,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: t('选择目标故事', 'Target Story'),
+                      ),
+                      items: choices({for (final s in stories) s.id: s.title}),
+                      onChanged: saving
+                          ? null
+                          : (v) {
+                              if (v == null || v == story.id) return;
+                              setS(() {
+                                story = stories.firstWhere((s) => s.id == v);
+                                entryId = null;
+                                setAsCover = false;
+                                error = null;
+                              });
+                            },
+                    ),
+                    const SizedBox(height: 10),
+                    StudioSwitchRow(
+                      label: t('关联到设定集立绘', 'Attach as lorebook portrait'),
+                      subtitle: entries.isEmpty
+                          ? t(
+                              '此故事暂无设定词条。',
+                              'This story has no lorebook entries.',
+                            )
+                          : null,
+                      enabled: !saving && (portrait || entries.isNotEmpty),
+                      value: portrait,
+                      onChanged: (v) => setS(() {
+                        portrait = v;
+                        entryId = null;
+                        setAsCover = false;
+                        error = null;
+                      }),
+                    ),
+                    if (portrait && entries.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      DropdownButtonFormField<String>(
+                        key: ValueKey(story.id),
+                        initialValue: entryId,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: t('选择设定词条', 'Lorebook entry'),
                         ),
-                      )
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setS(() => selectedStoryId = v);
-                  },
+                        items: choices(entries),
+                        onChanged: saving
+                            ? null
+                            : (v) => setS(() {
+                                entryId = v;
+                                error = null;
+                              }),
+                      ),
+                    ],
+                    if (!portrait && imagePath.isNotEmpty)
+                      StudioSwitchRow(
+                        label: t('同时设为该故事封面', 'Also set as story cover'),
+                        value: setAsCover,
+                        onChanged: (v) => setS(() => setAsCover = v),
+                      ),
+                    if (error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(ctx).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                if (imagePath.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  StudioSwitchRow(
-                    label: zh ? '同时设为该故事封面' : 'Also set as story cover',
-                    value: setAsCover,
-                    onChanged: (v) => setS(() => setAsCover = v),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(ctx, false),
+                  child: Text(t('取消', 'Cancel')),
+                ),
+                FilledButton(
+                  onPressed: saving || portrait && entryId == null
+                      ? null
+                      : () => submit(ctx, setS),
+                  child: Text(
+                    saving ? t('正在关联…', 'Attaching…') : t('确认关联', 'Attach'),
                   ),
-                ],
+                ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(zh ? '取消' : 'Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(zh ? '确认关联' : 'Attach'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
 
-    if (ok == true && mounted) {
+    if (ok != true || !mounted) return;
+    final feedback = preview != null && preview.mounted ? preview : context;
+    if (!feedback.mounted) return;
+    if (!portrait) {
       final attached = c.attachImageToStory(
-        storyId: selectedStoryId,
+        storyId: story.id,
         imagePath: imagePath,
         cloudFileId: cloudFileId,
         caption: caption,
         setAsCover: setAsCover,
       );
-      if (mounted) {
-        if (attached == null) {
-          showStudioFeedback(
-            context,
-            zh ? '目标故事已删除，未关联图片' : 'The story was deleted. Image not attached.',
-          );
-          return;
-        }
-        final target = c.stories
-            .where((s) => s.id == selectedStoryId)
-            .firstOrNull;
+      if (attached == null) {
         showStudioFeedback(
-          context,
-          zh
-              ? '已关联到故事《${target?.title ?? ""}》'
-              : 'Attached to "${target?.title ?? ""}"',
-          actionLabel: zh ? '查看故事' : 'Open Story',
-          onAction: () => c.returnToStoryStudio(storyId: selectedStoryId),
+          feedback,
+          t('目标故事已删除，未关联图片', 'The story was deleted. Image not attached.'),
         );
+        return;
       }
     }
+    final target =
+        c.stories.where((s) => s.id == story.id).firstOrNull ?? story;
+    final entry = target.lorebook.where((e) => e.id == entryId).firstOrNull;
+    showStudioFeedback(
+      feedback,
+      portrait
+          ? t(
+              '已为《${target.title}》的「${entry?.name ?? ""}」关联立绘',
+              'Attached portrait to ${entry?.name ?? ""} in "${target.title}"',
+            )
+          : t('已关联到故事《${target.title}》', 'Attached to "${target.title}"'),
+      actionLabel: t('查看故事', 'Open Story'),
+      onAction: () {
+        if (preview != null &&
+            preview.mounted &&
+            ModalRoute.isCurrentOf(preview) == true) {
+          Navigator.pop(preview);
+        }
+        c.returnToStoryStudio(storyId: story.id);
+      },
+    );
   }
 
   Future<void> _inspectExternalPng() async {
@@ -719,7 +861,8 @@ class _GalleryPageState extends State<GalleryPage> {
           initialIndex: initialIndex.clamp(0, list.length - 1),
           onCategorize: _assignLocal,
           onMenu: _showLocalMenu,
-          onAttachToStory: (item) => _openAttachToStoryDialog(
+          onAttachToStory: (ctx, item) => _openAttachToStoryDialog(
+            preview: ctx,
             imagePath: item.path,
             caption: item.fileName,
           ),
@@ -742,7 +885,8 @@ class _GalleryPageState extends State<GalleryPage> {
           initialIndex: initialIndex.clamp(0, list.length - 1),
           onCategorize: _assignCloud,
           onMenu: _showCloudMenu,
-          onAttachToStory: (item) => _openAttachToStoryDialog(
+          onAttachToStory: (ctx, item) => _openAttachToStoryDialog(
+            preview: ctx,
             cloudFileId: item.id,
             caption: item.name,
           ),
@@ -4302,7 +4446,8 @@ class _LocalImageLightbox extends StatefulWidget {
   final List<GalleryItem> items;
   final int initialIndex;
   final Future<void> Function(GalleryItem item) onCategorize;
-  final Future<void> Function(GalleryItem item) onAttachToStory;
+  final Future<void> Function(BuildContext context, GalleryItem item)
+  onAttachToStory;
   final Future<bool> Function(GalleryItem item) onDelete;
   final _PreviewMenu<GalleryItem> onMenu;
 
@@ -4467,7 +4612,7 @@ class _LocalImageLightboxState
             _LightboxDockButton(
               icon: Icons.auto_stories_outlined,
               label: zh ? '配给故事' : 'Story',
-              onTap: () => unawaited(widget.onAttachToStory(item)),
+              onTap: () => unawaited(widget.onAttachToStory(context, item)),
             ),
             if (!DesktopPlatform.isMobile)
               _LightboxDockButton(
@@ -4503,7 +4648,8 @@ class _CloudImageLightbox extends StatefulWidget {
   final List<DriveCloudImage> items;
   final int initialIndex;
   final Future<void> Function(DriveCloudImage item) onCategorize;
-  final Future<void> Function(DriveCloudImage item) onAttachToStory;
+  final Future<void> Function(BuildContext context, DriveCloudImage item)
+  onAttachToStory;
   final Future<bool> Function(DriveCloudImage item) onDelete;
   final _PreviewMenu<DriveCloudImage> onMenu;
 
@@ -4755,7 +4901,7 @@ class _CloudImageLightboxState
             _LightboxDockButton(
               icon: Icons.auto_stories_outlined,
               label: zh ? '配给故事' : 'Story',
-              onTap: () => unawaited(widget.onAttachToStory(item)),
+              onTap: () => unawaited(widget.onAttachToStory(context, item)),
             ),
             if (item.webViewLink != null)
               _LightboxDockButton(

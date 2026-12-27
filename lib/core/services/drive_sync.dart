@@ -1004,7 +1004,7 @@ class DriveSyncPlan {
           conflict: registerConflict,
         ).merge(),
       );
-      stories = storyRes.items
+      stories = storyRes.items.map(_BookMerge.validatePortraits).toList()
         ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
       deletedStories = storyRes.tombstones;
 

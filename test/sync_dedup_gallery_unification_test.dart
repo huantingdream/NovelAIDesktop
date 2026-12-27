@@ -156,15 +156,28 @@ Future<Directory> _tempDir() async {
   return dir;
 }
 
+class _TestStorage extends StorageService {
+  _TestStorage({required super.customFilePath}) {
+    // Tear-down runs in reverse order: dispose the controller, wait for its
+    // final queued save, then remove the temporary directory and state files.
+    addTearDown(() => settled);
+  }
+
+  Future<void> settled = Future<void>.value();
+
+  @override
+  Future<void> save(AppPersistedState state) => settled = super.save(state);
+}
+
 void main() {
   test('Two fresh installs (PC & Phone) syncing 5 rounds stay strictly constant with 0 duplicates and 0 conflicts', () async {
     final dir = await _tempDir();
     final drive = FakeSharedDriveService();
 
-    final pcStorage = StorageService(
+    final pcStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'pc_state.json'),
     );
-    final phoneStorage = StorageService(
+    final phoneStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'phone_state.json'),
     );
 
@@ -253,16 +266,14 @@ void main() {
           AppPersistedState(snippets: makeSet('old', 900)),
         );
 
-    final pcStorage = StorageService(
-      customFilePath: p.join(dir.path, 'pc.json'),
-    );
+    final pcStorage = _TestStorage(customFilePath: p.join(dir.path, 'pc.json'));
     await pcStorage.save(
       AppPersistedState(
         drive: _connectedDrive('pc'),
         snippets: makeSet('pc', 1000),
       ),
     );
-    final phoneStorage = StorageService(
+    final phoneStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'phone.json'),
     );
     await phoneStorage.save(
@@ -328,9 +339,7 @@ void main() {
       ],
     });
 
-    final pcStorage = StorageService(
-      customFilePath: p.join(dir.path, 'pc.json'),
-    );
+    final pcStorage = _TestStorage(customFilePath: p.join(dir.path, 'pc.json'));
     await pcStorage.save(AppPersistedState(drive: _connectedDrive('pc')));
     final pc = AppController(storage: pcStorage, driveService: drive);
     addTearDown(pc.dispose);
@@ -349,10 +358,8 @@ void main() {
     final dir = await _tempDir();
     final drive = FakeSharedDriveService();
 
-    final pcStorage = StorageService(
-      customFilePath: p.join(dir.path, 'pc.json'),
-    );
-    final phoneStorage = StorageService(
+    final pcStorage = _TestStorage(customFilePath: p.join(dir.path, 'pc.json'));
+    final phoneStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'phone.json'),
     );
     await pcStorage.save(AppPersistedState(drive: _connectedDrive('pc')));
@@ -445,7 +452,7 @@ void main() {
 
   test('Startup auto-deduplication cleans pre-existing duplicate snippets and duplicate same-name albums', () async {
     final dir = await _tempDir();
-    final storage = StorageService(
+    final storage = _TestStorage(
       customFilePath: p.join(dir.path, 'dirty_state.json'),
     );
     await storage.save(
@@ -578,9 +585,7 @@ void main() {
     final drive = FakeSharedDriveService()
       ..cloudImages = [cloud1, cloud2, cloud3, cloud4, cloudLegacy];
 
-    final pcStorage = StorageService(
-      customFilePath: p.join(dir.path, 'pc.json'),
-    );
+    final pcStorage = _TestStorage(customFilePath: p.join(dir.path, 'pc.json'));
     // Seed a legacy `cloud:drv-legacy-5` entry from before our unification.
     await pcStorage.save(
       AppPersistedState(
@@ -606,7 +611,7 @@ void main() {
       ),
     );
 
-    final phoneStorage = StorageService(
+    final phoneStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'phone.json'),
     );
     await phoneStorage.save(AppPersistedState(drive: _connectedDrive('phone')));
@@ -721,6 +726,12 @@ void main() {
     expect(pc.collectionIdsForImageKey(pc.galleryKeyForCloudImage(cloud2)), [
       'col-wall',
     ]);
+    await pcStorage.settled;
+    expect(await f2.exists(), isFalse);
+    final saved = await pcStorage.load();
+    expect(saved.galleryImageCollections[pc.galleryKeyForCloudImage(cloud2)], [
+      'col-wall',
+    ]);
   });
 
   test('Deleting, renaming, and removing subgroups from snippet categories sync cleanly across PC & Phone without ever resurrecting', () async {
@@ -732,10 +743,10 @@ void main() {
 
     final dir = await _tempDir();
     final drive = FakeSharedDriveService();
-    final pcStorage = StorageService(
+    final pcStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'pc_cat.json'),
     );
-    final phoneStorage = StorageService(
+    final phoneStorage = _TestStorage(
       customFilePath: p.join(dir.path, 'phone_cat.json'),
     );
 
@@ -924,7 +935,7 @@ void main() {
         ),
       ];
 
-    final storage = StorageService(
+    final storage = _TestStorage(
       customFilePath: p.join(dir.path, 'cloud_inc.json'),
     );
     await storage.save(AppPersistedState(drive: _connectedDrive('pc')));
@@ -1043,9 +1054,7 @@ void main() {
       for (var i = 0; i < 240; i++)
         'path:2026-12-26/默认/img_$i.png': ['col-${i % 8}'],
     };
-    final storage = StorageService(
-      customFilePath: p.join(dir.path, 'perf.json'),
-    );
+    final storage = _TestStorage(customFilePath: p.join(dir.path, 'perf.json'));
     await storage.save(
       AppPersistedState(
         drive: _connectedDrive('pc'),

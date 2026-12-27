@@ -49,6 +49,16 @@ Future<void> _pumpIo(WidgetTester tester, {Finder? untilFound}) async {
   await tester.pumpAndSettle();
 }
 
+// updateArchiveConfig persists asynchronously. Wait for the real write before
+// inspecting the saved value and removing its temporary directory on Windows.
+class _ArchiveTestStorage extends StorageService {
+  _ArchiveTestStorage({required super.customFilePath});
+  late Future<void> saved;
+
+  @override
+  Future<void> save(AppPersistedState state) => saved = super.save(state);
+}
+
 void main() {
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
@@ -103,11 +113,11 @@ void main() {
         addTearDown(() async {
           if (await tmp.exists()) await tmp.delete(recursive: true);
         });
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp.path, 'state.json'),
-          ),
+        final storage = _ArchiveTestStorage(
+          customFilePath: p.join(tmp.path, 'state.json'),
         );
+        final c = AppController(storage: storage);
+        addTearDown(c.dispose);
         c.updateArchiveConfig(
           const ArchiveConfig(
             saveRootDir:
@@ -115,6 +125,8 @@ void main() {
           ),
         );
         expect(c.archive.saveRootDir, isEmpty);
+        await storage.saved;
+        expect((await storage.load()).archive.saveRootDir, isEmpty);
         expect(
           FileTransferService.isContentUri(c.effectiveSaveRootDir),
           isFalse,
