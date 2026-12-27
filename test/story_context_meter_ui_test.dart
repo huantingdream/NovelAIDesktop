@@ -6,6 +6,8 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
+import 'package:novel_ai_desktop/core/models/account_models.dart';
+import 'package:novel_ai_desktop/core/models/ai_models.dart';
 import 'package:novel_ai_desktop/core/models/story_models.dart';
 import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
 import 'package:novel_ai_desktop/core/services/novelai_text_service.dart';
@@ -42,6 +44,9 @@ class _Controller extends AppController {
       );
 
   bool signedIn = true;
+  AccountSubscription? plan;
+  @override
+  AccountSubscription? get subscription => plan;
   bool fail = false;
   Completer<List<int>>? pending;
   final calls = <(NaiTextModel, String)>[];
@@ -190,6 +195,125 @@ void main() {
     }
   });
   for (final language in AppLanguage.values) {
+    testWidgets(
+      'Long inputs show the recap provider and an opt-out before any request (${language.name})',
+      (tester) async {
+        final c = await _open(
+          tester,
+          language,
+          body: _body * 500,
+          config: const StoryGenerationConfig(
+            model: NaiTextModel.xialong,
+            optionsByModel: {
+              NaiTextModel.xialong: StoryModelOptions(contextTokens: 2048),
+            },
+          ),
+        );
+        c.upsertAiProfile(
+          const AiProfile(
+            id: 'mock',
+            name: 'FixtureAI',
+            protocol: AiProtocol.openai,
+            baseUrl: 'https://mock.invalid',
+            model: 'offline',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('FixtureAI'), findsOneWidget);
+        final disable = find.byKey(const ValueKey('disable-story-recap'));
+        await _tap(tester, disable);
+        expect(c.storyConfig.compressContext, isFalse);
+        expect(disable, findsNothing);
+        expect(c.calls, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+      variant: _platforms,
+    );
+    testWidgets(
+      'Opus and Scroll distinguish model, general and rollover amounts (${language.name})',
+      (tester) async {
+        final c = await _open(tester, language);
+        final t = c.strings.t;
+        AccountSubscription account(SubscriptionTier tier) =>
+            AccountSubscription(
+              tier: tier,
+              active: true,
+              fixedAnlas: 0,
+              purchasedAnlas: 0,
+              perks: const SubscriptionPerks(contextTokens: 8192),
+            );
+        c.plan = account(SubscriptionTier.opus);
+        await _openPreview(tester, c);
+        _expectBudget(tester, _preview, c.strings, '28,672', '28,512');
+        String summary() => tester
+            .widget<Text>(
+              find.descendant(
+                of: _preview,
+                matching: find.byKey(const ValueKey('story-context-window')),
+              ),
+            )
+            .data!;
+        expect(
+          summary(),
+          allOf(
+            contains('Opus'),
+            contains('28,672'),
+            contains('36,864'),
+            contains(t('账号通用上下文 8,192', 'General account context 8,192')),
+          ),
+        );
+        await _tap(tester, find.text(t('知道了', 'Close')));
+        c.plan = account(SubscriptionTier.scroll);
+        c.updateStoryConfig(
+          const StoryGenerationConfig(
+            model: NaiTextModel.glm46,
+            optionsByModel: {
+              NaiTextModel.glm46: StoryModelOptions(contextTokens: 2048),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _openPreview(tester, c);
+        _expectBudget(tester, _preview, c.strings, '2,048', '1,888');
+        expect(
+          summary(),
+          allOf(
+            contains('Scroll'),
+            contains('12,288'),
+            contains('4,096'),
+            contains('16,384'),
+            contains(t('手动上限 2,048', 'Manual limit 2,048')),
+          ),
+        );
+        await _tap(tester, find.text(t('知道了', 'Close')));
+        unawaited(
+          showDialog<void>(
+            context: tester.element(find.byType(StoryStudioPage)),
+            builder: (_) => StoryAdvancedSettings(controller: c),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _tap(tester, find.byKey(const ValueKey('story-context-auto')));
+        expect(find.text(t('自动 · 12,288', 'Auto · 12,288')), findsOneWidget);
+        expect(find.textContaining('12,128'), findsOneWidget);
+        expect(c.storyConfig.modelOptions.contextTokens, 2048);
+        await _tap(
+          tester,
+          find.descendant(
+            of: find.byType(StoryAdvancedSettings),
+            matching: find.text(t('保存', 'Save')),
+          ),
+        );
+        expect(c.storyConfig.modelOptions.contextTokens, 0);
+        c.plan = account(SubscriptionTier.paper);
+        await _openPreview(tester, c);
+        expect(summary(), contains(t('试用额度未确认', 'Trial limit unknown')));
+        expect(summary(), isNot(contains(t('网页', 'rollover'))));
+        expect(c.calls, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+      variant: _platforms,
+    );
     testWidgets(
       'Xialong sends only the displayed preview on explicit request (${language.name})',
       (tester) async {

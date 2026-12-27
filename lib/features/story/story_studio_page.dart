@@ -96,6 +96,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   // Cached assembled context so hover/minor UI rebuilds don't re-scan prose.
   String _cachedAssembleKey = '';
   AssembledStoryContext? _cachedAssembled;
+  late StoryGenerationConfig _previewConfig;
 
   @override
   void initState() {
@@ -296,21 +297,21 @@ class StoryStudioPageState extends State<StoryStudioPage> {
 
   AssembledStoryContext _resolveAssembled(AppController c, StoryDocument doc) {
     final guidance = c.continuationGuidance(_guidanceCtrl.text);
-    final planLimit = StoryContextBudget.planLimit(
-      c.storyConfig.model,
-      c.subscription,
-    );
+    final plan = c.storyContextBudget(c.storyConfig);
+    final planLimit = plan.subscriptionLimit;
     final key =
         '${c.strings.zh}|${c.canResumeXialong}|${doc.id}|${c.activeChapterId}|${doc.updatedAtMs}|${doc.book.length}|${doc.memory.length}|'
         '${doc.authorsNote.length}|${doc.lorebook.length}|${doc.adventureMode}|'
         '${c.storyConfig.model.id}|${identityHashCode(c.storyConfig)}|'
-        '$planLimit|$guidance';
+        '$planLimit|${plan.reservedOutput}|$guidance';
     if (_cachedAssembled != null && _cachedAssembleKey == key) {
       return _cachedAssembled!;
     }
+    final source = c.storyForModel(doc);
+    _previewConfig = c.storyRequestConfig(source);
     final built = StoryContextBuilder.forGeneration(
-      c.storyForModel(doc),
-      c.storyConfig,
+      source,
+      _previewConfig,
       guidance: guidance,
       resumeXialong: c.canResumeXialong,
       subscriptionLimit: planLimit,
@@ -1394,7 +1395,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     _flushPendingEdits();
     final c = widget.controller;
     final assembled = _resolveAssembled(c, c.activeStory);
-    final config = c.storyConfig;
+    final config = _previewConfig;
     final palette = StudioPalette.of(context);
     final fg = Theme.of(context).colorScheme.onSurface;
     showDialog<void>(
@@ -1409,6 +1410,19 @@ class StoryStudioPageState extends State<StoryStudioPage> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (assembled.trimmedPrefix &&
+                  config.compressContext &&
+                  c.activeAiProfile != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    c.strings.t(
+                      '这是本地预览。续写时会尝试用外置 AI 精简放不下的早期正文，再加入上下文。',
+                      'Local preview. When you continue, custom AI may summarize omitted prose for the final prompt.',
+                    ),
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                ),
               if (config.backend == StoryEngineBackend.novelAi) ...[
                 StoryContextMeter(
                   key: const ValueKey('story-context-preview-meter'),
@@ -2080,7 +2094,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
         ? '${metrics.effectiveChars} / $target'
         : '${metrics.effectiveChars}';
     final tok = cfg.backend == StoryEngineBackend.novelAi
-        ? '${tokenCount(assembled.estimatedTokens)} / ${tokenCount(c.storyContextBudget(cfg).inputLimit)}'
+        ? '${tokenCount(assembled.estimatedTokens)} / ${tokenCount(c.storyContextBudget(_previewConfig).inputLimit)}'
         : '${assembled.estimatedTokens}';
     final images = storyStripImages(doc, c.activeChapterId);
 
@@ -2542,6 +2556,57 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         setState(() => _showBeginnerGuideOverride = false),
                   ),
                 ],
+              ),
+            ),
+
+          if (!c.isGeneratingStory &&
+              c.storyGenerationNote == null &&
+              cfg.compressContext &&
+              c.activeAiProfile != null &&
+              (assembled.trimmedPrefix ||
+                  (cfg.backend == StoryEngineBackend.novelAi &&
+                      cfg.model.usesOpenAiEndpoint &&
+                      c
+                          .storyContextBudget(_previewConfig)
+                          .needsTokenCheck(assembled.estimatedTokens))))
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 18),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      c.strings.t(
+                        '续写时，超出窗口的早期正文可能发给「${c.activeAiProfile!.name}」精简，可能产生费用。',
+                        'Continuing may send omitted passages to ${c.activeAiProfile!.name} for a recap. Charges may apply.',
+                      ),
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: palette.mutedText),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('disable-story-recap'),
+                    onPressed: () => c.updateStoryConfig(
+                      cfg.copyWith(compressContext: false),
+                    ),
+                    child: Text(zh ? '关闭精简' : 'Disable recaps'),
+                  ),
+                ],
+              ),
+            ),
+          if (c.storyGenerationNote case final String note)
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 10 : 18,
+                8,
+                compact ? 10 : 18,
+                0,
+              ),
+              child: Text(
+                note,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: palette.mutedText),
               ),
             ),
 
@@ -3513,6 +3578,14 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     if (entry == null) return;
     final zh = c.strings.zh;
     switch (action) {
+      case 'up':
+      case 'down':
+        final from = c.activeStory.lorebook.indexOf(entry);
+        c.moveLorebookEntry(
+          storyId,
+          entry.id,
+          from + (action == 'up' ? -1 : 1),
+        );
       case 'edit':
         _openLorebookEditor(existing: entry);
       case 'delete':
@@ -3593,6 +3666,31 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         : const Icon(Icons.auto_fix_high_rounded, size: 14),
                     label: Text(zh ? 'AI 提取设定' : 'AI Extract'),
                   ),
+                  if (doc.lorebook.length > 1)
+                    PopupMenuButton<String>(
+                      key: const ValueKey('lore-sort'),
+                      tooltip: zh ? '排序' : 'Sort',
+                      icon: const Icon(Icons.sort_rounded, size: 18),
+                      onSelected: (value) => c.sortLorebook(
+                        doc.id,
+                        alwaysFirst: value == 'always',
+                        descending: value == 'desc',
+                      ),
+                      itemBuilder: (_) => [
+                        PopupMenuItem(
+                          value: 'asc',
+                          child: Text(zh ? '名称升序' : 'Name ascending'),
+                        ),
+                        PopupMenuItem(
+                          value: 'desc',
+                          child: Text(zh ? '名称降序' : 'Name descending'),
+                        ),
+                        PopupMenuItem(
+                          value: 'always',
+                          child: Text(zh ? '常驻词条优先' : 'Always active first'),
+                        ),
+                      ],
+                    ),
                 ],
               ),
             ],
@@ -3613,13 +3711,15 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                     ),
                   ),
                 )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 16),
+              : ReorderableListView.builder(
+                  key: ValueKey('lore-list-${doc.id}'),
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
+                  buildDefaultDragHandles: false,
                   itemCount: doc.lorebook.length,
-                  findItemIndexCallback: listIndexById(
-                    doc.lorebook.map((entry) => entry.id),
-                  ),
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  onReorderItem: (from, to) =>
+                      c.moveLorebookEntry(doc.id, doc.lorebook[from].id, to),
+                  proxyDecorator: (child, index, animation) =>
+                      Material(type: MaterialType.transparency, child: child),
                   itemBuilder: (ctx, i) {
                     final entry = doc.lorebook[i];
                     final portraits = doc.portraitsFor(entry.id).toList();
@@ -3627,6 +3727,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                     void act(String action) =>
                         _runLoreAction(context, c, doc.id, entry.id, action);
                     final card = Container(
+                      margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.all(11),
                       decoration: BoxDecoration(
                         color: palette.elevatedBg,
@@ -3642,6 +3743,30 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         children: [
                           Row(
                             children: [
+                              if (doc.lorebook.length > 1)
+                                ReorderableDragStartListener(
+                                  key: ValueKey('lore-drag-${entry.id}'),
+                                  index: i,
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.grab,
+                                    child: Tooltip(
+                                      message: zh ? '拖动排序' : 'Drag to reorder',
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          0,
+                                          6,
+                                          6,
+                                          6,
+                                        ),
+                                        child: Icon(
+                                          Icons.drag_indicator_rounded,
+                                          size: 17,
+                                          color: palette.mutedText,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               Expanded(
                                 child: Text(
                                   entry.name,
@@ -3758,6 +3883,16 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                             value: 'edit',
                             child: Text(zh ? '编辑词条' : 'Edit Entry'),
                           ),
+                          if (i > 0)
+                            PopupMenuItem(
+                              value: 'up',
+                              child: Text(zh ? '上移' : 'Move up'),
+                            ),
+                          if (i + 1 < doc.lorebook.length)
+                            PopupMenuItem(
+                              value: 'down',
+                              child: Text(zh ? '下移' : 'Move down'),
+                            ),
                           PopupMenuItem(
                             value: 'illustrate',
                             child: Text(zh ? '去生图画立绘' : 'Illustrate'),
@@ -3798,6 +3933,14 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     final primary = Theme.of(context).colorScheme.primary;
     final activeProfile = c.activeAiProfile;
     final isModelUnlocked = c.canUseStoryModel;
+    final chapter = c.activeStory.book.chapter(c.activeChapterId);
+    final override = chapter?.targetChars;
+    final activeTarget = override ?? cfg.chapterTarget;
+    final targetApplies = chapter != null && !c.activeStory.adventureMode;
+    final chosen = cfg.maxLength <= 100
+        ? 80
+        : (cfg.maxLength >= 240 ? 280 : 160);
+    int displayLength(int preset) => chosen == preset ? cfg.maxLength : preset;
 
     return ListView(
       padding: const EdgeInsets.all(14),
@@ -3836,7 +3979,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
             key: const ValueKey('story-context-meter'),
             controller: c,
             assembled: assembled,
-            config: cfg,
+            config: _previewConfig,
           ),
           const SizedBox(height: 8),
           for (final model in NaiTextModel.values)
@@ -4055,13 +4198,19 @@ class StoryStudioPageState extends State<StoryStudioPage> {
         const SizedBox(height: 6),
         StudioSegment<int>(
           items: [
-            (value: 80, icon: null, label: zh ? '短 (80)' : 'Short (80)'),
-            (value: 160, icon: null, label: zh ? '中 (160)' : 'Med (160)'),
-            (value: 280, icon: null, label: zh ? '长 (280)' : 'Long (280)'),
+            for (final preset in [80, 160, 280])
+              (
+                value: preset,
+                icon: null,
+                label:
+                    '${switch (preset) {
+                      80 => zh ? '短' : 'Short',
+                      160 => zh ? '中' : 'Med',
+                      _ => zh ? '长' : 'Long',
+                    }} (${displayLength(preset)})',
+              ),
           ],
-          selected: cfg.maxLength <= 100
-              ? 80
-              : (cfg.maxLength >= 240 ? 280 : 160),
+          selected: chosen,
           onChanged: (v) => c.updateStoryConfig(cfg.copyWith(maxLength: v)),
         ),
         const SizedBox(height: 16),
@@ -4072,6 +4221,35 @@ class StoryStudioPageState extends State<StoryStudioPage> {
           onChanged: (n) =>
               c.updateStoryConfig(c.storyConfig.copyWith(chapterTarget: n)),
         ),
+        if (!targetApplies && cfg.chapterTarget > 0)
+          Text(
+            c.strings.t(
+              '当前模式不使用字数目标。切换到「分章节」并关闭冒险模式后生效。',
+              'To use chapter targets, switch to Chapter mode with adventure mode off.',
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
+          )
+        else if (targetApplies && override != null)
+          Text(
+            c.strings.t(
+              override == 0 ? '本章单独设置为不限制字数。' : '本章单独设置为约 $override 字，优先于默认值。',
+              override == 0
+                  ? 'This chapter has no target.'
+                  : 'This chapter overrides the default with a target of $override characters.',
+            ),
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (targetApplies &&
+            activeTarget > 0 &&
+            _previewConfig.maxLength < c.storyContextBudget(cfg).reservedOutput)
+          Text(
+            c.strings.t(
+              '已按本章剩余字数缩短本次续写，预留 ${_previewConfig.maxLength} tokens。',
+              'Shorter turn near the chapter target. Prose budget of ${_previewConfig.maxLength} tokens.',
+            ),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: primary),
+          ),
         const SizedBox(height: 12),
         StudioSwitchRow(
           label: zh ? '按续写标题分章' : 'Split at generated headings',
@@ -4080,6 +4258,19 @@ class StoryStudioPageState extends State<StoryStudioPage> {
           onChanged: (v) =>
               c.updateStoryConfig(cfg.copyWith(splitGeneratedHeadings: v)),
         ),
+        if (activeProfile != null) ...[
+          const SizedBox(height: 12),
+          StudioSwitchRow(
+            key: const ValueKey('compress-story-context'),
+            label: zh ? '用外置 AI 精简前文' : 'Summarize with custom AI',
+            subtitle: zh
+                ? '续写时把超出窗口的早期正文发给「${activeProfile.name}」生成摘要，可能产生费用。仅本次会话缓存，原稿不变。'
+                : 'When continuing, send omitted passages to ${activeProfile.name} for a recap. Charges may apply. Cached for this session only. The manuscript stays intact.',
+            value: cfg.compressContext,
+            onChanged: (v) =>
+                c.updateStoryConfig(cfg.copyWith(compressContext: v)),
+          ),
+        ],
         if (cfg.backend == StoryEngineBackend.novelAi) ...[
           const SizedBox(height: 12),
           OutlinedButton.icon(

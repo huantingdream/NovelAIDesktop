@@ -103,32 +103,29 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test(
-    'Empty Xialong stop needs a second click and appends only new prose',
+    'Empty Xialong stop automatically resumes once and appends only new prose',
     () async {
       final session = _Session([
         _stop,
         _chunks(['晨雾散去，', '一条小船靠岸了。']),
       ]);
       final app = session.app;
-      final initial = app.activeStory;
-      final version = app.storyContentVersion;
+      var sawRecovery = false;
+      app.addListener(() {
+        if (app.isGeneratingStory && app.storyGenerationNote != null) {
+          sawRecovery = true;
+        }
+      });
       await app.continueStory();
       await Future<void>.delayed(Duration.zero);
-      expect(session.paths, ['/oa/v1/completions']);
-      expect(session.payloads.single['model'], 'xialong-v1');
-      expect(session.payloads.single['stream'], isTrue);
+      expect(sawRecovery, isTrue);
+      expect(app.storyGenerationNote, isNull);
+      expect(session.payloads.first['model'], 'xialong-v1');
+      expect(session.payloads.first['stream'], isTrue);
       final first = session.prompt(0);
       expect(first, endsWith(_story));
       expect('<|user|>'.allMatches(first), hasLength(1));
-      expect(app.activeStory, same(initial));
-      expect(app.storyContentVersion, version);
       expect(app.isGeneratingStory, isFalse);
-      expect(app.storyError, contains('Xialong'));
-      expect(app.canResumeXialong, isTrue);
-      expect(app.canUndoStory, isFalse);
-      expect(app.storyEvents, isEmpty);
-
-      await app.continueStory();
       expect(session.paths, ['/oa/v1/completions', '/oa/v1/completions']);
       final second = session.prompt(1);
       expect(second, startsWith('$first\n<|user|>\n'));
@@ -159,18 +156,21 @@ void main() {
         const guidance = 'Show the lantern';
         final session = _Session([
           _stop,
+          _stop,
           _chunks([' A bell rang.']),
         ], text: original);
         await session.app.continueStory(guidance: guidance);
         expect(session.prompt(0), contains(guidance));
         expect(session.app.activeStory.content, original);
+        expect(session.prompt(1), contains(guidance));
+        expect(session.app.storyError, contains('自动接续'));
         await session.app.continueStory(guidance: replacement);
-        final second = session.prompt(1);
+        final second = session.prompt(2);
         expect(second, contains('Continue this serial from the last scene.'));
         expect(second, contains(replacement.isEmpty ? guidance : replacement));
         if (replacement.isNotEmpty) expect(second, isNot(contains(guidance)));
         expect(session.app.activeStory.content, '$original A bell rang.');
-        expect(session.paths, hasLength(2));
+        expect(session.paths, hasLength(3));
       }
     },
   );
@@ -178,13 +178,14 @@ void main() {
   test(
     'Repeated stops do not accumulate turns or replace an earlier undo',
     () async {
-      final session = _Session([_stop, _stop, _stop]);
+      final session = _Session([_stop, _stop, _stop, _stop]);
       final app = session.app;
       const revised = '另一份结尾。';
       app.applyRewrittenStoryContent(revised);
       for (var turn = 0; turn < 3; turn++) {
         await app.continueStory();
-        expect(session.paths, hasLength(turn + 1));
+        expect(session.paths, hasLength(turn + 2));
+        expect('<|user|>'.allMatches(session.prompt(turn + 1)), hasLength(2));
         expect(app.activeStory.content, revised);
         expect(app.canResumeXialong, isTrue);
         expect(
@@ -225,11 +226,9 @@ void main() {
       _chunks([_next]),
     ]);
     await session.app.continueStory();
-    expect(session.paths, hasLength(1));
-    expect(session.app.activeStory.content, _story);
-    expect(session.app.canResumeXialong, isTrue);
-    await session.app.continueStory();
     expect(session.paths, hasLength(2));
+    expect(session.app.storyError, isNotNull);
+    expect(session.app.canUndoStory, isFalse);
     expect(session.app.canResumeXialong, isFalse);
     expect(session.app.activeStory.content, _story);
     await session.app.continueStory();
@@ -242,6 +241,7 @@ void main() {
     () async {
       for (final change in ['text', 'chapter', 'story', 'model']) {
         final session = _Session([
+          _stop,
           _stop,
           _chunks([_next]),
         ]);
@@ -263,10 +263,73 @@ void main() {
         expect(app.canResumeXialong, isFalse, reason: change);
         final before = app.activeStoryText;
         await app.continueStory();
-        expect(session.paths, hasLength(2));
-        expect('<|user|>'.allMatches(session.prompt(1)), hasLength(1));
+        expect(session.paths, hasLength(3));
+        expect('<|user|>'.allMatches(session.prompt(2)), hasLength(1));
         expect(app.activeStoryText, '$before$_next');
       }
+    },
+  );
+
+  test('An edit, a profile change, or Stop before recovery suppresses the second request', () async {
+    for (final action in ['edit', 'model', 'stop', 'account']) {
+      final session = _Session([_stop]);
+      final app = session.app;
+      session.beforeResponse = () async {
+        switch (action) {
+          case 'edit':
+            app.applyRewrittenStoryContent('夜幕降临。');
+          case 'model':
+            app.updateStoryConfig(_config.copyWith(model: NaiTextModel.glm46));
+          case 'stop':
+            app.stopStoryGeneration();
+          case 'account':
+            await app.logout();
+        }
+      };
+      await app.continueStory();
+      expect(session.paths, hasLength(1));
+      expect(app.storyError, isNull);
+      expect(app.canResumeXialong, isFalse);
+      expect(app.storyEvents, isEmpty);
+    }
+  });
+
+  test(
+    'Whitespace from a discarded stop is never prepended to recovered prose',
+    () async {
+      final session = _Session([
+        _chunks(['  ', '\n', '\t']),
+        _chunks([_next]),
+      ]);
+      await session.app.continueStory();
+      expect(session.app.activeStory.content, '$_story$_next');
+      expect(session.paths, hasLength(2));
+    },
+  );
+
+  test(
+    'A shortened chapter budget and direction survive automatic recovery',
+    () async {
+      final session = _Session([
+        _stop,
+        _chunks([_next]),
+      ], text: '港口的灯亮了。' * 135);
+      final app = session.app;
+      app.selectChapter(app.activeStory.book.chapters.single.id);
+      app.updateStoryConfig(
+        _config.copyWith(chapterTarget: 1000, maxLength: 400),
+      );
+      await app.continueStory(guidance: '让船靠岸');
+      expect(session.paths, hasLength(2));
+      expect(session.payloads[0]['max_tokens'], inInclusiveRange(16, 65));
+      expect(
+        session.payloads[1]['max_tokens'],
+        session.payloads[0]['max_tokens'],
+      );
+      expect(session.prompt(1), contains('让船靠岸'));
+      expect(session.prompt(1), contains('1000'));
+      expect(app.storyConfig.maxLength, 400);
+      expect(app.storyEvents, hasLength(1));
     },
   );
 

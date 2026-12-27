@@ -122,8 +122,8 @@ enum NaiTextModel {
     id: 'glm-4-6',
     zhLabel: 'GLM-4.6（多语言）',
     enLabel: 'GLM-4.6 (Multilingual)',
-    zhDesc: '支持中英文叙事与长上下文，Tablet / Scroll / Opus 订阅均可使用',
-    enDesc: 'Multilingual writing with long context (Tablet / Scroll / Opus)',
+    zhDesc: '支持中英文叙事与长上下文，适用于 Tablet / Scroll / Opus 及有剩余次数的试用账号',
+    enDesc: 'Multilingual writing for Tablet / Scroll / Opus and eligible free trials',
     tierHint: 'Tablet+',
     usesOpenAiEndpoint: true,
     maxContextChars: 24000,
@@ -205,6 +205,9 @@ class StoryContextBudget {
   final int reservedOutput;
   final int inputLimit;
 
+  bool needsTokenCheck(int estimate) =>
+      inputLimit > 0 && estimate * 10 >= inputLimit * 7;
+
   factory StoryContextBudget.forConfig(
     StoryGenerationConfig config, {
     int? subscriptionLimit,
@@ -226,30 +229,79 @@ class StoryContextBudget {
     );
   }
 
-  /// Prefer a reported positive limit. Only infer a missing allowance for a
-  /// known active paid tier and a model available on that tier.
-  static int? planLimit(NaiTextModel model, AccountSubscription? subscription) {
-    final reported = subscription?.perks?.contextTokens;
-    if (reported != null && reported > 0) return reported;
-    if (subscription == null ||
-        !subscription.active ||
-        subscription.tier == SubscriptionTier.paper) {
-      return null;
+  /// Preview and generation use this same reserve. A plan change does not
+  /// overwrite a user's requested output length or per-model preferences.
+  factory StoryContextBudget.forSubscription(
+    StoryGenerationConfig config,
+    AccountSubscription? subscription,
+  ) {
+    if (config.backend != StoryEngineBackend.novelAi) {
+      return StoryContextBudget.forConfig(config);
     }
-    return switch (subscription.tier) {
-      SubscriptionTier.opus => model.maxContextTokens,
-      SubscriptionTier.scroll => switch (model) {
-        NaiTextModel.glm46 => 12288,
-        NaiTextModel.kayra => 8192,
-        _ => null,
-      },
-      SubscriptionTier.tablet => switch (model) {
-        NaiTextModel.glm46 => 8192,
-        NaiTextModel.kayra => 4096,
-        _ => null,
-      },
-      SubscriptionTier.paper => null,
+    final cap = outputLimit(config.model, subscription);
+    return StoryContextBudget.forConfig(
+      cap != null && config.maxLength > cap
+          ? config.copyWith(maxLength: cap)
+          : config,
+      subscriptionLimit: planLimit(config.model, subscription),
+    );
+  }
+
+  /// Only the native endpoint publishes tier-specific max_length limits.
+  static int? outputLimit(
+    NaiTextModel model,
+    AccountSubscription? subscription,
+  ) {
+    if (subscription == null || !subscription.active) return null;
+    return switch ((model, subscription.tier)) {
+      (
+        NaiTextModel.kayra,
+        SubscriptionTier.tablet || SubscriptionTier.scroll,
+      ) =>
+        150,
+      (NaiTextModel.kayra || NaiTextModel.erato, SubscriptionTier.opus) => 250,
+      _ => null,
     };
+  }
+
+  /// Published model windows for paid subscriptions. A trial can grant text
+  /// actions without disclosing the corresponding model context allowance.
+  static ({int base, int rollover})? modelWindow(
+    NaiTextModel model,
+    AccountSubscription? subscription,
+  ) {
+    if (subscription == null || !subscription.active) return null;
+    return switch ((model, subscription.tier)) {
+      (NaiTextModel.xialong || NaiTextModel.glm46, SubscriptionTier.opus) => (
+        base: 28672,
+        rollover: 8192,
+      ),
+      (NaiTextModel.glm46, SubscriptionTier.scroll) => (
+        base: 12288,
+        rollover: 4096,
+      ),
+      (NaiTextModel.glm46, SubscriptionTier.tablet) => (
+        base: 8192,
+        rollover: 4096,
+      ),
+      (NaiTextModel.kayra, SubscriptionTier.tablet) => (
+        base: 4096,
+        rollover: 0,
+      ),
+      (NaiTextModel.kayra, SubscriptionTier.scroll || SubscriptionTier.opus) ||
+      (NaiTextModel.erato, SubscriptionTier.opus) => (base: 8192, rollover: 0),
+      _ => null,
+    };
+  }
+
+  /// The account's general contextTokens value belongs to the native text
+  /// API. It may still be 8,192 when Opus has a 28,672-token model window.
+  static int? planLimit(NaiTextModel model, AccountSubscription? subscription) {
+    final base = modelWindow(model, subscription)?.base;
+    if (model.usesOpenAiEndpoint && base != null) return base;
+    final general = subscription?.perks?.contextTokens;
+    if (general == null || general <= 0) return base;
+    return base == null || general < base ? general : base;
   }
 }
 
@@ -472,6 +524,7 @@ class StoryGenerationConfig {
     this.tailFreeSampling = 0.95,
     this.generateUntilSentence = true,
     this.splitGeneratedHeadings = true,
+    this.compressContext = true,
     this.chapterTarget = 0,
     this.fontPreset = StoryFontPreset.systemSans,
     this.editorFontSize = 16.0,
@@ -495,6 +548,7 @@ class StoryGenerationConfig {
   final double tailFreeSampling;
   final bool generateUntilSentence;
   final bool splitGeneratedHeadings;
+  final bool compressContext;
 
   /// Soft goal in non-whitespace characters. Zero disables the reminder.
   final int chapterTarget;
@@ -529,6 +583,7 @@ class StoryGenerationConfig {
     double? tailFreeSampling,
     bool? generateUntilSentence,
     bool? splitGeneratedHeadings,
+    bool? compressContext,
     int? chapterTarget,
     StoryFontPreset? fontPreset,
     double? editorFontSize,
@@ -552,6 +607,7 @@ class StoryGenerationConfig {
           generateUntilSentence ?? this.generateUntilSentence,
       splitGeneratedHeadings:
           splitGeneratedHeadings ?? this.splitGeneratedHeadings,
+      compressContext: compressContext ?? this.compressContext,
       chapterTarget: chapterTarget ?? this.chapterTarget,
       fontPreset: fontPreset ?? this.fontPreset,
       editorFontSize: editorFontSize ?? this.editorFontSize,
@@ -579,6 +635,7 @@ class StoryGenerationConfig {
     'tailFreeSampling': tailFreeSampling,
     'generateUntilSentence': generateUntilSentence,
     'splitGeneratedHeadings': splitGeneratedHeadings,
+    'compressContext': compressContext,
     'chapterTarget': chapterTarget,
     'fontPreset': fontPreset.name,
     'editorFontSize': editorFontSize,
@@ -610,6 +667,7 @@ class StoryGenerationConfig {
       tailFreeSampling: (json['tailFreeSampling'] as num?)?.toDouble() ?? 0.95,
       generateUntilSentence: json['generateUntilSentence'] != false,
       splitGeneratedHeadings: json['splitGeneratedHeadings'] != false,
+      compressContext: json['compressContext'] != false,
       chapterTarget:
           (json['chapterTarget'] as num?)?.toInt().clamp(0, 100000) ?? 0,
       fontPreset: StoryFontPreset.fromString(json['fontPreset']?.toString()),

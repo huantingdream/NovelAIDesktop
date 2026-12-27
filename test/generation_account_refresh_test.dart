@@ -161,13 +161,21 @@ void main() {
     },
   );
 
-  for (final outcome in ['success', 'stop', 'cancel', 'partial', 'lost']) {
+  for (final outcome in [
+    'success',
+    'stop',
+    'resume',
+    'cancel',
+    'partial',
+    'lost',
+  ]) {
     test('native continuation refreshes once after $outcome', () async {
       respond = (path) async {
         if (outcome == 'cancel') c.stopStoryGeneration();
         if (outcome == 'lost') throw http.ClientException('offline');
         final sse = switch (outcome) {
           'stop' => _stop,
+          'resume' when paths.length == 1 => _stop,
           'partial' =>
             '$_chunk'
                 'data: {"error":"interrupted"}\n\n',
@@ -176,10 +184,13 @@ void main() {
         return http.Response.bytes(utf8.encode(sse), 200);
       };
       await c.continueStory();
-      expect(paths, ['/oa/v1/completions']);
+      final retries = outcome == 'stop' || outcome == 'resume';
+      expect(paths, List.filled(retries ? 2 : 1, '/oa/v1/completions'));
       expect(api.balances, hasLength(2));
       expect(c.isAuthenticating, isFalse);
-      if (outcome == 'success') expect(c.activeStoryText, contains('甲板'));
+      if (outcome == 'success' || outcome == 'resume') {
+        expect(c.activeStoryText, contains('甲板'));
+      }
       if (outcome == 'partial') expect(c.storyError, isNotNull);
       if (outcome == 'cancel' || outcome == 'stop') {
         expect(c.activeStoryText, _story);

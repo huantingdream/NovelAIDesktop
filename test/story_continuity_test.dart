@@ -19,6 +19,7 @@ class _Memory extends StorageService {
 
 class _Text extends NovelAiTextService {
   String inputText = '';
+  int? maxLength;
   @override
   Stream<String> generateStream({
     required String token,
@@ -26,6 +27,7 @@ class _Text extends NovelAiTextService {
     required StoryGenerationConfig config,
   }) async* {
     inputText = input;
+    maxLength = config.maxLength;
     yield '再续一行。';
   }
 }
@@ -331,6 +333,29 @@ void main() {
     expect(off.promptText, isNot(contains('本章目标')));
   });
 
+  test('the controller limits the last turn and restores the configured length after crossing the goal', () async {
+    final service = _Text();
+    final app = _workspace(
+      service: service,
+      current: _active.copyWith(text: '雨' * 998, targetChars: 1000),
+    );
+    app.updateStoryConfig(
+      _official.copyWith(maxLength: 200, chapterTarget: 3000),
+    );
+    await app.continueStory(guidance: '保留门后的秘密');
+    expect(service.maxLength, 16);
+    expect(service.inputText, contains('还差 2 字'));
+    expect(service.inputText, contains('保留门后的秘密'));
+    expect(app.storyConfig.maxLength, 200);
+    expect(app.activeStoryText, endsWith('再续一行。'));
+    expect(StoryTextMetrics.analyze(app.activeStoryText).effectiveChars, 1003);
+    await app.continueStory();
+    expect(service.maxLength, 200);
+    expect(service.inputText, contains('已达目标'));
+    expect(app.activeChapterId, 'active');
+    expect(app.activeStoryText, isNot(contains('本章目标')));
+  });
+
   test('Volume cues follow only the prior boundary and explicit closing chapter flag', () {
     String prompt({bool last = false, int goal = 0, String previous = 'a'}) {
       final app = _workspace(
@@ -359,7 +384,7 @@ void main() {
     }
   });
 
-  test('Whole book, user guidance, adventure and Xialong resume never inherit pacing cues', () {
+  test('Guidance and resume retain chapter goals while whole-book and adventure stay isolated', () {
     final app = _workspace(
       past: [_prior.copyWith(volumeId: 'one')],
       current: _active.copyWith(
@@ -379,11 +404,24 @@ void main() {
           doc.copyWith(adventureMode: true),
           goal,
         ),
-        StoryContextBuilder.forGeneration(doc, goal, guidance: '用户剧情引导'),
-        StoryContextBuilder.forGeneration(doc, goal, resumeXialong: true),
       ]) {
         for (final key in ['本章目标', '本章开启新卷', '卷末章', '留待下章']) {
           expect(built.promptText, isNot(contains(key)));
+        }
+      }
+      for (final resume in [false, true]) {
+        final built = StoryContextBuilder.forGeneration(
+          doc,
+          goal.copyWith(model: NaiTextModel.xialong),
+          guidance: '用户剧情引导',
+          resumeXialong: resume,
+        );
+        for (final key in ['本章目标 5 字', '本章开启新卷', '卷末章', '留待下章', '用户剧情引导']) {
+          expect(key.allMatches(built.promptText), hasLength(1));
+          expect(
+            built.promptText.indexOf(key),
+            greaterThan(built.promptText.indexOf('推开铜门。')),
+          );
         }
       }
     }

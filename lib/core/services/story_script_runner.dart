@@ -16,6 +16,13 @@ class StoryScriptRunner {
   final bool zh;
   final _workers = <JsIsolateRuntime>[];
   final _registered = <String>{};
+  // Omitted passages cannot be checked against a script that rewrites the
+  // assembled input. Do not send the unfiltered manuscript to a recap API.
+  bool get transformsContext =>
+      _registered.contains('onDocumentConvertedToText') ||
+      _registered.contains('onBeforeContextBuild') ||
+      _registered.contains('onContextBuilt');
+
   final _held = <List<String>>[];
   final _continuityId = const Uuid().v4();
   String _model = '';

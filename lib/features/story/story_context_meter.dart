@@ -2,12 +2,60 @@ import 'package:intl/intl.dart' show NumberFormat;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../core/models/account_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
 
 final _tokens = NumberFormat.decimalPattern('en_US');
 String tokenCount(int n) => _tokens.format(n);
+
+/// The account response has one general figure, while the web editor and
+/// model-specific plans may expose substantially larger context windows.
+String storyWindowSummary(
+  AppController controller,
+  NaiTextModel model, {
+  required bool detailed,
+}) {
+  final t = controller.strings.t;
+  final sub = controller.subscription;
+  final general = sub?.perks?.contextTokens;
+  final window = StoryContextBudget.modelWindow(model, sub);
+  final lines = <String>[];
+  if (window == null) {
+    final trial =
+        sub?.tier == SubscriptionTier.paper ||
+        (controller.accountInformation?.trialActionsLeft ?? 0) > 0;
+    final reason = trial
+        ? t('试用额度未确认，仅作本地估算', 'Trial limit unknown. Local estimate only.')
+        : sub?.active == true
+        ? t('此档位不含该模型，仅供预览', 'Unavailable on this plan. Preview only.')
+        : t('账号上限未知', 'Account limit unknown');
+    final ceiling = tokenCount(model.maxContextTokens);
+    lines.add(t('模型最高 $ceiling · $reason', 'Model maximum $ceiling · $reason'));
+  } else {
+    final tier = sub!.tier.enLabel;
+    final base = tokenCount(window.base);
+    lines.add(t('$tier 模型基础窗口 $base', '$tier model context $base'));
+  }
+  if (general != null && general > 0 && (detailed || general != window?.base)) {
+    final raw = tokenCount(general);
+    lines.add(t('账号通用上下文 $raw', 'General account context $raw'));
+  }
+  if (window != null && window.rollover > 0) {
+    final extra = tokenCount(window.rollover);
+    final peak = tokenCount(window.base + window.rollover);
+    lines.add(
+      detailed
+          ? t(
+              '网页另有 $extra 滚动窗口，临时可达 $peak，不计入单次请求。',
+              'Web rollover adds $extra up to $peak temporarily. It is excluded from this request.',
+            )
+          : t('网页滚动 +$extra 另计', 'Web rollover +$extra excluded'),
+    );
+  }
+  return lines.join('\n');
+}
 
 /// Rendering the meter uses the local estimate only. A remote count is
 /// requested explicitly on the read-only preview, never as the author types.
@@ -67,7 +115,10 @@ class _StoryContextMeterState extends State<StoryContextMeter> {
     final c = widget.controller;
     final t = c.strings.t;
     final model = widget.config.model;
-    final budget = c.storyContextBudget(widget.config);
+    final budget = StoryContextBudget.forSubscription(
+      widget.config,
+      c.subscription,
+    );
     final palette = StudioPalette.of(context);
     final theme = Theme.of(context);
     final subtle = theme.textTheme.labelSmall?.copyWith(
@@ -86,6 +137,13 @@ class _StoryContextMeterState extends State<StoryContextMeter> {
     final input = tokenCount(available);
     final limit = tokenCount(budget.effectiveLimit);
     final output = tokenCount(budget.reservedOutput);
+    final manual = widget.config.modelOptions.contextTokens > 0;
+    final mode = manual
+        ? t(
+            '手动上限 ${tokenCount(budget.userLimit)}',
+            'Manual limit ${tokenCount(budget.userLimit)}',
+          )
+        : t('自动', 'Auto');
     final canCount =
         widget.preview &&
         model.usesOpenAiEndpoint &&
@@ -121,6 +179,11 @@ class _StoryContextMeterState extends State<StoryContextMeter> {
             borderRadius: BorderRadius.circular(3),
           ),
           const SizedBox(height: 6),
+          Text(
+            '$mode · ${storyWindowSummary(c, model, detailed: widget.preview)}',
+            key: const ValueKey('story-context-window'),
+            style: subtle,
+          ),
           Text(
             t(
               '有效上限 $limit · 预留续写 $output',

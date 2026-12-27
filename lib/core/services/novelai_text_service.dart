@@ -9,6 +9,7 @@ import '../models/ai_models.dart';
 import '../models/story_models.dart';
 
 part 'novelai_text_response.dart';
+part 'story_pacing.dart';
 
 class NovelAiTextException implements Exception {
   const NovelAiTextException(
@@ -34,8 +35,14 @@ class AssembledStoryContext {
     required this.estimatedTokens,
     required this.trimmedPrefix,
     this.includesGuidance = false,
+    this.omittedProseChars = 0,
+    this.previousEndingChars = 0,
+    this.previousEndingChapterId = '',
     this._inputLimit,
     this._prefill = '',
+    this._paceNote = '',
+    this._guidanceSuffix = '',
+    this._resumed = false,
   });
 
   final String promptText;
@@ -43,14 +50,24 @@ class AssembledStoryContext {
   final int estimatedTokens;
   final bool trimmedPrefix;
   final bool includesGuidance;
+  final int omittedProseChars;
+  final int previousEndingChars;
+  final String previousEndingChapterId;
   final int? _inputLimit;
   final String _prefill;
+  final String _paceNote;
+  final String _guidanceSuffix;
+  final bool _resumed;
 
   /// Scripts can expand a completed prompt. Preserve the model's opening
   /// template when it is still present and keep the newest part of the edit.
-  AssembledStoryContext withScriptText(String text) {
-    if (text == promptText || _inputLimit == 0) return this;
-    final limit = _inputLimit;
+  AssembledStoryContext withScriptText(String text, {int? tighterLimit}) {
+    if ((text == promptText && tighterLimit == null) || _inputLimit == 0) {
+      return this;
+    }
+    final limit = tighterLimit == null
+        ? _inputLimit
+        : math.min(tighterLimit, _inputLimit ?? tighterLimit);
     final prefill = text.startsWith(_prefill) ? _prefill : '';
     var tokens = StoryContextBuilder.estimateTokens(text);
     final clip = limit != null && tokens > limit;
@@ -69,8 +86,76 @@ class AssembledStoryContext {
       estimatedTokens: tokens,
       trimmedPrefix: trimmedPrefix || clip,
       includesGuidance: includesGuidance,
+      omittedProseChars: omittedProseChars,
+      previousEndingChars: previousEndingChars,
+      previousEndingChapterId: previousEndingChapterId,
       inputLimit: limit,
       prefill: prefill,
+      paceNote: _paceNote,
+      guidanceSuffix: _guidanceSuffix,
+      resumed: _resumed,
+    );
+  }
+
+  /// Append a fresh user turn to the already prepared input without running
+  /// scripts twice. Keep the complete prefill, plot guidance and pacing cue.
+  /// Returning this object means there is no room for a safe retry.
+  AssembledStoryContext forXialongResume(
+    StoryDocument doc,
+    StoryGenerationConfig config,
+  ) {
+    if (_resumed ||
+        promptText.isEmpty ||
+        config.backend != StoryEngineBackend.novelAi ||
+        config.model != NaiTextModel.xialong) {
+      return this;
+    }
+    final limit =
+        _inputLimit ?? StoryContextBudget.forConfig(config).inputLimit;
+    final estimate = StoryContextBuilder.estimateTokens;
+    final prefill = promptText.startsWith(_prefill) ? _prefill : '';
+    final available = limit - estimate(prefill);
+    final pacing = _paceNote.isEmpty ? '' : '\n{ $_paceNote }\n';
+    final at = pacing.isEmpty ? -1 : promptText.lastIndexOf(pacing);
+    final base = at < prefill.length
+        ? promptText
+        : promptText.replaceRange(at, at + pacing.length, '');
+    final chinese = RegExp(
+      r'[\u3400-\u9fff]',
+    ).hasMatch(doc.content.substring(math.max(0, doc.content.length - 1000)));
+    final instruction = chinese
+        ? '这是连载小说。请从最后一个故事场景继续，忽略文末可能的完结标记或创作说明。只写下一段正文，保持原语言、视角和文风，不重复上文，不要总结、解释或结束故事。'
+        : 'Continue this serial from the last scene. Ignore any ending markers and writing notes. Write only the next passage in the same language, viewpoint and style. Do not repeat, summarize, explain or end the story.';
+    final cue = _paceNote.isEmpty ? '' : '\n$_paceNote';
+    String retry(String text) =>
+        '\n<|user|>\n$text$cue/nothink\n<|assistant|>\n<think></think>\n';
+    var turn = retry(instruction);
+    if (estimate(turn) > available ~/ 3) {
+      turn = retry(chinese ? '紧接最后场景续写正文。' : 'Continue the last scene.');
+    }
+    final room = available - estimate(turn);
+    if (room <= estimate(_guidanceSuffix)) return this;
+    final body = base.substring(prefill.length);
+    final tail = StoryContextBuilder._fit(body, room, tail: true);
+    if (_guidanceSuffix.isNotEmpty &&
+        body.contains(_guidanceSuffix) &&
+        !tail.contains(_guidanceSuffix)) {
+      return this;
+    }
+    final prompt = '$prefill$tail$turn';
+    return AssembledStoryContext(
+      promptText: prompt,
+      triggeredLorebook: triggeredLorebook,
+      estimatedTokens: estimate(prompt),
+      trimmedPrefix: trimmedPrefix || tail.length != body.length,
+      includesGuidance: includesGuidance,
+      omittedProseChars: omittedProseChars,
+      previousEndingChars: previousEndingChars,
+      previousEndingChapterId: previousEndingChapterId,
+      inputLimit: limit,
+      prefill: prefill,
+      guidanceSuffix: _guidanceSuffix,
+      resumed: true,
     );
   }
 }
@@ -79,6 +164,13 @@ class AssembledStoryContext {
 /// Lorebook entries, Author's Note (injected near the tail for strong steering),
 /// the story body, and optional beginner plot guidance.
 abstract final class StoryContextBuilder {
+  /// Adapt this request only. Always start a new turn from the user's
+  /// configured length, especially when continuing past an existing goal.
+  static StoryGenerationConfig forChapter(
+    StoryDocument doc,
+    StoryGenerationConfig config,
+  ) => _ChapterPacing.of(doc, config.chapterTarget)?.apply(config) ?? config;
+
   static List<LorebookEntry> findTriggeredEntries(
     StoryDocument doc, {
     String extraScanText = '',
@@ -164,7 +256,14 @@ abstract final class StoryContextBuilder {
 
   /// Allocate the previous ending before memory, outline and older chapter
   /// material. The returned blocks are prompt-only, never editable story text.
-  static ({String opening, String bridge, String scan, bool trimmed})
+  static ({
+    String opening,
+    String bridge,
+    String scan,
+    bool trimmed,
+    int endingChars,
+    String endingId,
+  })
   _references(StoryDocument doc, int budget, {required bool byChars}) {
     int cost(String text) => byChars ? text.length : estimateTokens(text);
     var remaining = math.max(0, budget);
@@ -303,12 +402,15 @@ abstract final class StoryContextBuilder {
       bridge: '$ending$title',
       scan: '$outlineValue\n$recap\n$included\n$titleText',
       trimmed: trimmed,
+      endingChars: included.length,
+      endingId: included.isEmpty ? '' : prior!.id,
     );
   }
 
   static String _chapterReminder(
     StoryDocument doc,
-    int globalTarget, {
+    _ChapterPacing? pacing, {
+    required int maxLength,
     required String guidance,
     required bool resumeXialong,
   }) {
@@ -316,14 +418,12 @@ abstract final class StoryContextBuilder {
     if (source == null ||
         !source.selected ||
         doc.adventureMode ||
-        guidance.trim().isNotEmpty ||
-        resumeXialong) {
+        (pacing == null && (guidance.trim().isNotEmpty || resumeXialong))) {
       return '';
     }
     // Selected projections contain this chapter only. Never inspect future
     // chapters to infer a volume ending or uncover upcoming plot details.
     final current = doc.book.chapters.first;
-    final target = current.targetChars ?? globalTarget;
     final previousVolume = source.previous.lastOrNull?.volumeId ?? '';
     final newVolume =
         current.volumeId.isNotEmpty &&
@@ -343,7 +443,7 @@ abstract final class StoryContextBuilder {
             : 'This chapter closes a volume of an ongoing serial. ',
       );
     }
-    if (target <= 0) {
+    if (pacing == null) {
       note.write(
         current.closesVolume
             ? zh
@@ -355,32 +455,51 @@ abstract final class StoryContextBuilder {
       );
       return '[$note]\n';
     }
-    // Count the editor's text, never script additions or the clipped prompt.
-    final written = StoryTextMetrics.analyze(doc.content).effectiveChars;
-    final nearEnd = written * 10 >= target * 9;
+    final target = pacing.target;
+    final written = pacing.written;
     note.write(
       zh
           ? '本章目标 $target 字，已写 $written 字。'
           : 'Chapter target $target characters, $written written. ',
     );
-    if (!nearEnd) {
+    final left = pacing.remaining;
+    if (left <= 0) {
       note.write(
-        zh ? '按正常节奏推进本章，保持故事连载，不完结全书。' : 'Continue this chapter at its natural pace without ending the serial.',
+        zh ? '已达目标，按要求继续展开当前场景。到合适的章末时，' : 'Target reached. Continue the current scene as requested. When a chapter break is appropriate, ',
       );
     } else {
-      if (current.closesVolume) {
-        note.write(
-          zh ? '只收束本卷的阶段性情节，留好伏笔。' : 'Resolve only this volume’s immediate arc and plant a clue for later. ',
-        );
-      }
+      final planned = pacing.plannedChars(maxLength);
       note.write(
-        zh ? '自然停在悬念、待回应的动作或未解问题处，留待下章。不总结，不完结全书，不另起标题。' : 'Pause naturally on suspense, a pending reaction or an open question for the next chapter. Do not summarize, conclude the book or add a heading.',
+        zh
+            ? '还差 $left 字，本次续写约 $planned 字，只写正文。'
+            : 'About $left characters remain. Write about $planned characters of prose this turn. ',
+      );
+      if (!pacing.canFinish(maxLength)) {
+        note.write(
+          zh ? '按正常节奏推进本章，展开场景、对话和行动，给最后一段留空间。现在不要收尾、总结或另起标题。' : 'Develop this scene through dialogue and action. Leave room for the final paragraph. Do not close the chapter, summarize or add a heading yet.',
+        );
+        return note.toString();
+      }
+    }
+    if (current.closesVolume) {
+      note.write(
+        zh ? '只收束本卷的阶段性情节，留好伏笔。' : 'Resolve only this volume’s immediate arc and plant a clue for later. ',
       );
     }
-    return '[$note]\n';
+    note.write(
+      zh ? '自然停在悬念、待回应的动作或未解问题处，留待下章。不总结，不完结全书，不另起标题。' : 'Pause naturally on suspense, a pending reaction or an open question for the next chapter. Do not summarize, conclude the book or add a heading.',
+    );
+    return note.toString();
   }
 
-  static ({String text, List<LorebookEntry> entries, bool trimmed}) _header(
+  static ({
+    String text,
+    List<LorebookEntry> entries,
+    bool trimmed,
+    int endingChars,
+    String endingId,
+  })
+  _header(
     StoryDocument doc,
     int budget,
     String guidance, {
@@ -432,7 +551,13 @@ abstract final class StoryContextBuilder {
     }
     if (!omitReminder) header.write(chapterReminder);
     header.write(parts.bridge);
-    return (text: header.toString(), entries: used, trimmed: trimmed);
+    return (
+      text: header.toString(),
+      entries: used,
+      trimmed: trimmed,
+      endingChars: parts.endingChars,
+      endingId: parts.endingId,
+    );
   }
 
   /// The preview and the request share the same context and token estimate.
@@ -445,19 +570,26 @@ abstract final class StoryContextBuilder {
     bool resumeXialong = false,
     StoryDocument? beforeScripts,
   }) {
+    final original = beforeScripts ?? doc;
+    final pacing = _ChapterPacing.of(original, config.chapterTarget);
+    config = pacing?.apply(config) ?? config;
     final reminder = _chapterReminder(
-      beforeScripts ?? doc,
-      config.chapterTarget,
+      original,
+      pacing,
+      maxLength: config.maxLength,
       guidance: guidance,
       resumeXialong: resumeXialong,
     );
+    final headerNote = pacing == null ? reminder : '';
+    var paceNote = pacing == null ? '' : reminder;
     if (config.backend == StoryEngineBackend.customAi) {
       return assemble(
         doc,
         guidance: guidance,
         maxChars: config.model.maxContextChars,
         scanChars: config.modelOptions.scanChars,
-        chapterReminder: reminder,
+        chapterReminder: headerNote,
+        paceNote: paceNote,
       );
     }
     final model = config.model;
@@ -476,23 +608,6 @@ abstract final class StoryContextBuilder {
     }
 
     final xialong = model == NaiTextModel.xialong;
-    // A completion on an already finished scene can immediately emit EOS.
-    // Start a fresh turn only on an explicit subsequent Continue action.
-    var turn = '';
-    if (xialong && resumeXialong) {
-      final chinese = RegExp(
-        r'[\u3400-\u9fff]',
-      ).hasMatch(doc.content.substring(math.max(0, doc.content.length - 1000)));
-      final instruction = chinese
-          ? '这是连载小说。请从最后一个故事场景继续，忽略文末可能的完结标记或创作说明。只写下一段正文，保持原语言、视角和文风，不重复上文，不要总结、解释或结束故事。'
-          : 'Continue this serial from the last scene. Ignore any ending markers and writing notes. Write only the next passage in the same language, viewpoint and style. Do not repeat, summarize, explain or end the story.';
-      turn =
-          '\n<|user|>\n$instruction/nothink\n<|assistant|>\n<think></think>\n';
-      if (estimateTokens(turn) > remaining ~/ 3) {
-        turn = '\n<|user|>\nContinue the last scene./nothink\n<|assistant|>\n<think></think>\n';
-      }
-      remaining -= estimateTokens(turn) + 1;
-    }
     var prefix = '';
     if (model.usesOpenAiEndpoint) {
       final system = options.systemPrompt.trim().isNotEmpty
@@ -514,14 +629,28 @@ abstract final class StoryContextBuilder {
     // Never invent a minimum context or send a truncated role marker when a
     // subscription or a script leaves no room for the story.
     if (remaining <= 0) {
-      return const AssembledStoryContext(
+      return AssembledStoryContext(
         promptText: '',
         triggeredLorebook: [],
         estimatedTokens: 0,
         trimmedPrefix: true,
+        omittedProseChars: doc.content.length,
         inputLimit: 0,
       );
     }
+    // Put pacing next to the continuation rather than behind thousands of
+    // characters of prose. It must not enter the lorebook keyword scan.
+    if (pacing != null && estimateTokens(paceNote) + 3 > remaining ~/ 3) {
+      trimmed = true;
+      final target = pacing.target;
+      final written = pacing.written;
+      paceNote = original.continuity!.zh
+          ? '本章目标 $target 字，已写 $written 字。只续写正文。'
+          : 'Chapter target $target characters, $written written. Continue in prose.';
+      if (estimateTokens(paceNote) + 3 > remaining ~/ 3) paceNote = '';
+    }
+    final turn = paceNote.isEmpty ? '' : '\n{ $paceNote }\n';
+    remaining -= estimateTokens(turn);
     final clean = guidance.trim();
     final direction = clean.isEmpty
         ? ''
@@ -541,7 +670,7 @@ abstract final class StoryContextBuilder {
       direction,
       scanChars: options.scanChars,
       byChars: false,
-      chapterReminder: reminder,
+      chapterReminder: headerNote,
     );
     remaining -= estimateTokens(header.text);
     var source = doc.content;
@@ -552,6 +681,7 @@ abstract final class StoryContextBuilder {
       );
     }
     var body = take(source, remaining, tail: true);
+    final omitted = math.max(0, doc.content.length - body.length);
     if (note.isNotEmpty) {
       final lines = body.split('\n');
       lines.insert(
@@ -561,15 +691,23 @@ abstract final class StoryContextBuilder {
       body = lines.join('\n');
     }
     final prompt = '$prefix${header.text}$body$suffix$turn';
-    return AssembledStoryContext(
+    final context = AssembledStoryContext(
       promptText: prompt,
       triggeredLorebook: header.entries,
       estimatedTokens: estimateTokens(prompt),
       trimmedPrefix: trimmed || header.trimmed,
       includesGuidance: clean.isNotEmpty,
+      omittedProseChars: omitted,
+      previousEndingChars: header.endingChars,
+      previousEndingChapterId: header.endingId,
       inputLimit: budget,
       prefill: prefix,
+      paceNote: paceNote,
+      guidanceSuffix: suffix,
     );
+    return xialong && resumeXialong
+        ? context.forXialongResume(original, config)
+        : context;
   }
 
   static AssembledStoryContext assemble(
@@ -578,7 +716,10 @@ abstract final class StoryContextBuilder {
     int maxChars = 14000,
     int scanChars = 2000,
     String chapterReminder = '',
+    String paceNote = '',
   }) {
+    final turn = paceNote.isEmpty ? '' : '\n{ $paceNote }\n';
+    maxChars -= turn.length;
     final cleanGuidance = guidance.trim();
     final direction = _fit(
       cleanGuidance,
@@ -630,7 +771,7 @@ abstract final class StoryContextBuilder {
       }
     }
 
-    final promptText = '${header.text}$bodyWithNote$guidanceSuffix';
+    final promptText = '${header.text}$bodyWithNote$guidanceSuffix$turn';
     return AssembledStoryContext(
       promptText: promptText,
       triggeredLorebook: header.entries,
@@ -641,6 +782,9 @@ abstract final class StoryContextBuilder {
           note.length != doc.authorsNote.trim().length ||
           direction.length != cleanGuidance.length,
       includesGuidance: cleanGuidance.isNotEmpty,
+      omittedProseChars: doc.content.length - body.length,
+      previousEndingChars: header.endingChars,
+      previousEndingChapterId: header.endingId,
     );
   }
 
@@ -831,6 +975,44 @@ class NovelAiTextService {
     };
   }
 
+  /// Keep an empty Xialong stop and its single recovery in the same stream.
+  /// Nothing from a discarded response reaches scripts, the editor or Undo.
+  Stream<String> continueNativeStory({
+    required String token,
+    required StoryDocument doc,
+    required AssembledStoryContext context,
+    required StoryGenerationConfig config,
+    required bool alreadyResuming,
+    required bool Function() beginResume,
+  }) async* {
+    Stream<String> request(AssembledStoryContext input) =>
+        generateStream(token: token, input: input.promptText, config: config);
+    if (config.model != NaiTextModel.xialong || alreadyResuming) {
+      yield* request(context);
+      return;
+    }
+    var started = false;
+    final whitespace = StringBuffer();
+    try {
+      await for (final chunk in request(context)) {
+        if (!started) {
+          if (chunk.trim().isEmpty) {
+            whitespace.write(chunk);
+            continue;
+          }
+          started = true;
+          if (whitespace.isNotEmpty) yield whitespace.toString();
+        }
+        yield chunk;
+      }
+    } on NovelAiTextException catch (error) {
+      if (started || !error.stoppedBeforeText) rethrow;
+      final resumed = context.forXialongResume(doc, config);
+      if (resumed.promptText == context.promptText || !beginResume()) rethrow;
+      yield* request(resumed);
+    }
+  }
+
   /// Streams continuation text chunks from NovelAI's text generation API
   /// (`/ai/generate-stream` for Erato/Kayra, `/oa/v1/completions` for Xialong and GLM-4.6).
   Stream<String> generateStream({
@@ -900,10 +1082,26 @@ class NovelAiTextService {
       throw const NovelAiTextException('当前自定义 AI 接口未配置模型名，请在「设置 → AI 接口」中完善。');
     }
 
+    final pacing = _ChapterPacing.of(doc, config.chapterTarget);
+    config = pacing?.apply(config) ?? config;
+    final gemini = profile.protocol == AiProtocol.gemini;
+    final usual = gemini
+        ? (config.maxLength * 8).clamp(2048, 8192)
+        : (config.maxLength * 6).clamp(1024, 4096);
+    final reasoning =
+        gemini ||
+        RegExp(
+          r'(?:reason|thinking|(?:^|[/_-])(?:r1|o[134]|gpt-5)(?:$|[._-]))',
+          caseSensitive: false,
+        ).hasMatch(model);
+    final limit = pacing?.customLimit(usual, reasoning: reasoning) ?? usual;
+    final lengthHint = pacing != null && pacing.remaining > 0
+        ? 'about ${pacing.plannedChars(config.maxLength)} characters'
+        : 'around ${config.maxLength} tokens';
     final systemPrompt =
         'You are a creative fiction co-writer inside a NovelAI-style storyteller. '
         'Continue the story directly from where the user left off in the SAME language, tense, and prose style. '
-        'Output ONLY the direct story continuation prose (around ${config.maxLength} tokens). '
+        'Output ONLY the direct story continuation prose ($lengthHint). '
         'NEVER output outlines, analysis, planning notes, bullet lists of plot options, meta commentary, or "用户希望我续写..." explanations. '
         'NEVER repeat the last sentence of the existing story — start seamlessly with the very next words. '
         'You may use clean paragraph breaks and light Markdown (*thoughts*, **emphasis**, --- scene breaks) only when natural to the narrative.'
@@ -936,7 +1134,7 @@ class NovelAiTextService {
             'model': model,
             'stream': true,
             'temperature': config.temperature.clamp(0.0, 2.0),
-            'max_tokens': (config.maxLength * 6).clamp(1024, 4096),
+            'max_tokens': limit,
             'messages': [
               {'role': 'system', 'content': systemPrompt},
               {'role': 'user', 'content': userPrompt.toString()},
@@ -1000,9 +1198,7 @@ class NovelAiTextService {
             ],
             'generationConfig': {
               'temperature': config.temperature.clamp(0.0, 2.0),
-              // Gemini thinking models count thought tokens inside maxOutputTokens;
-              // keep headroom so thinking never starves the actual story output.
-              'maxOutputTokens': (config.maxLength * 8).clamp(2048, 8192),
+              'maxOutputTokens': limit,
             },
           });
         final resp = await _client
@@ -1050,7 +1246,7 @@ class NovelAiTextService {
           ..body = jsonEncode({
             'model': model,
             'stream': true,
-            'max_tokens': (config.maxLength * 6).clamp(1024, 4096),
+            'max_tokens': limit,
             'temperature': config.temperature.clamp(0.0, 1.0),
             'system': systemPrompt,
             'messages': [

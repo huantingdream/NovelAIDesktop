@@ -43,6 +43,7 @@ import '../core/services/snippet_tree.dart';
 import '../core/services/storage_service.dart';
 import '../core/services/story_assets.dart';
 import '../core/services/story_book_files.dart';
+import '../core/services/story_context_compression.dart';
 import '../core/services/story_script_runner.dart';
 import '../core/services/tag_suggestions.dart';
 import '../core/services/vibe_cache.dart';
@@ -52,6 +53,7 @@ import 'app_destinations.dart';
 
 part 'studio_draft_recovery.dart';
 part 'story_workspace.dart';
+part 'story_request.dart';
 part 'story_media.dart';
 part 'drive_task_progress.dart';
 
@@ -293,6 +295,11 @@ class AppController extends ChangeNotifier {
   bool _isGeneratingStory = false;
   bool _cancelStoryRequested = false;
   String? _storyError;
+  final _storyCompressor = StoryContextCompressor();
+  bool _compressingStory = false;
+  Completer<void>? _stopPreparing;
+  bool _resumingStory = false;
+  ({String story, String chapter})? _recapFailed;
   bool _storyNeedsSubscriptionHint = false;
   ({String storyId, String chapterId, String text})? _stoppedStory;
   final Map<String, StoryProgress> _storyProgress = {};
@@ -608,6 +615,34 @@ class AppController extends ChangeNotifier {
   StoryGenerationConfig get storyConfig => _storyConfig;
   bool get isGeneratingStory => _isGeneratingStory;
   String? get storyError => _storyError;
+  void _setCompressingStory(bool active) {
+    if (_compressingStory == active || _disposed) return;
+    _compressingStory = active;
+    notifyListeners();
+  }
+
+  String? get storyGenerationNote {
+    if (_compressingStory) {
+      return strings.t(
+        '正在用外置 AI 精简前文…',
+        'Summarizing earlier passages with custom AI…',
+      );
+    }
+    if (_resumingStory) {
+      return strings.t(
+        'Xialong 未输出正文，正在从上一场景自动接续…',
+        'Xialong stopped early. Resuming from the last scene…',
+      );
+    }
+    if (_recapFailed == (story: activeStory.id, chapter: activeChapterId)) {
+      return strings.t(
+        '外置 AI 未能精简前文，本次仅使用本地可放入的上下文。',
+        'The recap failed. This turn uses the context that fits locally.',
+      );
+    }
+    return null;
+  }
+
   bool get storyNeedsSubscriptionHint => _storyNeedsSubscriptionHint;
   bool get canResumeXialong =>
       _stoppedStory != null &&
@@ -784,6 +819,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _storyCompressor.clear();
     _driveTaskProgress.dispose();
     _draft.dispose();
     _tagService.dispose();
@@ -1361,12 +1397,14 @@ class AppController extends ChangeNotifier {
   void _prepareLogin(String token) {
     _tagService.clear();
     _accountSession = Object();
+    _storyCompressor.clear();
     _novelAiToken = token;
   }
 
   Future<void> logout() async {
     _studioImages = const StudioImages();
     _accountSession = Object();
+    _storyCompressor.clear();
     _authRequest++;
     _resetSubscriptionRefresh();
     _isAuthenticating = false;
@@ -1791,6 +1829,8 @@ class AppController extends ChangeNotifier {
   }
 
   void updateStoryConfig(StoryGenerationConfig next) {
+    if (!next.compressContext) _storyCompressor.clear();
+    _recapFailed = null;
     _storyConfig = next;
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
@@ -1804,6 +1844,9 @@ class AppController extends ChangeNotifier {
   void stopStoryGeneration() {
     if (_isGeneratingStory) {
       _cancelStoryRequested = true;
+      final stop = _stopPreparing;
+      if (stop != null && !stop.isCompleted) stop.complete();
+      if (_compressingStory) _storyCompressor.cancelPending();
       notifyListeners();
     }
   }
@@ -1932,6 +1975,7 @@ class AppController extends ChangeNotifier {
       return;
     }
 
+    _recapFailed = null;
     _isGeneratingStory = true;
     _cancelStoryRequested = false;
     _storyError = null;
@@ -1942,15 +1986,25 @@ class AppController extends ChangeNotifier {
     _lastStoryContinuationChapterId = chapterId;
     _lastStoryGuidance = cleanGuidance;
 
-    final config = _storyConfig;
+    final config = storyRequestConfig(current);
     final custom = config.backend == StoryEngineBackend.customAi;
+    final profile = activeAiProfile;
+    final session = _accountSession;
+    final endpoint = _textBaseUrl;
+    final service = _textService;
     var workingDoc = current;
+    var appliedContent = current.content;
     bool stale() =>
         _disposed ||
         _cancelStoryRequested ||
+        session != _accountSession ||
+        endpoint != _textBaseUrl ||
+        _storyConfig.backend != config.backend ||
+        _storyConfig.model != config.model ||
+        (custom && profile != activeAiProfile) ||
         activeStory.id != workingDoc.id ||
         activeChapterId != chapterId ||
-        activeStoryText != workingDoc.content;
+        activeStoryText != appliedContent;
     notifyListeners();
 
     final scripts = _storyScripts
@@ -1985,6 +2039,7 @@ class AppController extends ChangeNotifier {
         workingDoc = workingDoc.copyWith(
           content: '${workingDoc.content}$sep$action\n\n',
         );
+        appliedContent = workingDoc.content;
         updateActiveStory(
           editStoryText(activeStory, chapterId, workingDoc.content),
           bumpContentVersion: true,
@@ -2001,23 +2056,17 @@ class AppController extends ChangeNotifier {
           ((custom && workingDoc.adventureMode) || nonActionAdventure)
           ? ''
           : cleanGuidance;
-      final limit = StoryContextBudget.planLimit(config.model, _subscription);
-      final assembled = runner == null
-          ? StoryContextBuilder.forGeneration(
-              source,
-              config,
-              guidance: direction,
-              resumeXialong: resumeXialong,
-              subscriptionLimit: limit,
-            )
-          : await runner.prepare(
-              source,
-              config,
-              guidance: direction,
-              resumeXialong: resumeXialong,
-              subscriptionLimit: limit,
-            );
-      if (stale()) return;
+      final assembled = await _prepareStoryRequest(
+        service: service,
+        source: source,
+        config: config,
+        profile: profile,
+        runner: runner,
+        guidance: direction,
+        resume: resumeXialong,
+        stale: stale,
+      );
+      if (assembled == null || stale()) return;
       if (!custom && assembled.promptText.trim().isEmpty) {
         throw NovelAiTextException(
           strings.t(
@@ -2028,13 +2077,12 @@ class AppController extends ChangeNotifier {
       }
       final Stream<String> stream;
       if (custom) {
-        final profile = activeAiProfile;
         if (profile == null) {
           throw const NovelAiTextException(
             '尚未配置自定义 AI 接口，请先在「设置 → AI 接口」中添加（支持 DeepSeek / OpenAI / Gemini / Claude）。',
           );
         }
-        stream = _textService.generateWithCustomAiStream(
+        stream = service.generateWithCustomAiStream(
           profile: profile,
           doc: workingDoc,
           context: assembled,
@@ -2042,13 +2090,21 @@ class AppController extends ChangeNotifier {
           guidance: workingDoc.adventureMode ? '' : cleanGuidance,
         );
       } else {
-        final service = _textService;
         final before = service.generationRequests;
         final refresh = captureTextUsageRefresh();
-        stream = service.generateStream(
+        stream = service.continueNativeStory(
           token: _novelAiToken,
-          input: assembled.promptText,
+          doc: source,
+          context: assembled,
           config: config,
+          alreadyResuming: resumeXialong,
+          beginResume: () {
+            sawResponse = true;
+            if (stale()) return false;
+            _resumingStory = true;
+            notifyListeners();
+            return !stale();
+          },
         );
         // A stopped or interrupted stream can consume quota without prose.
         refreshUsage = () {
@@ -2057,7 +2113,6 @@ class AppController extends ChangeNotifier {
       }
 
       var buffer = workingDoc.content;
-      var appliedContent = buffer;
       final baseLen = workingDoc.content.length;
       var receivedAny = false;
       var leading = '';
@@ -2077,6 +2132,9 @@ class AppController extends ChangeNotifier {
         sawResponse = true;
         if (_cancelStoryRequested) break;
         if (rawChunk.isEmpty) continue;
+        if (_resumingStory && rawChunk.trim().isNotEmpty) {
+          _resumingStory = false;
+        }
         final clean = prose(sanitizer.addChunk(rawChunk));
         if (clean.isEmpty) continue;
         receivedAny = true;
@@ -2143,7 +2201,7 @@ class AppController extends ChangeNotifier {
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
           final modelLabel = custom
-              ? (activeAiProfile?.model ?? 'custom-ai')
+              ? (profile?.model ?? 'custom-ai')
               : config.model.id;
           _storyEvents = [
             StoryUsageEvent(
@@ -2156,7 +2214,7 @@ class AppController extends ChangeNotifier {
             ..._storyEvents,
           ].take(500).toList();
         }
-      } else if (!_cancelStoryRequested) {
+      } else if (!stale()) {
         final label = custom ? 'AI' : config.model.enLabel;
         if (!custom &&
             config.model == NaiTextModel.xialong &&
@@ -2191,21 +2249,26 @@ class AppController extends ChangeNotifier {
       await runner?.finish(_cancelStoryRequested);
     } on NovelAiTextException catch (e) {
       if (e.stoppedBeforeText || e.statusCode != null) sawResponse = true;
+      if (stale()) return;
       _storyError = e.message;
       _storyNeedsSubscriptionHint = e.needsSubscription;
       if (e.stoppedBeforeText &&
           !custom &&
-          config.model == NaiTextModel.xialong &&
-          !stale()) {
+          config.model == NaiTextModel.xialong) {
         _stoppedStory = (
           storyId: current.id,
           chapterId: chapterId,
           text: workingDoc.content,
         );
-        _storyError = strings.t(
-          'Xialong 已停止，未输出正文。点「接着写」从上一场景继续，也可以补充剧情引导。',
-          'Xialong stopped before writing. Tap Resume to continue from the last scene, optionally with guidance.',
-        );
+        _storyError = _resumingStory
+            ? strings.t(
+                'Xialong 自动接续一次后仍未输出正文。可以补充剧情引导再点「接着写」。',
+                'Xialong still returned no prose after one automatic retry. Add guidance and tap Resume.',
+              )
+            : strings.t(
+                'Xialong 未输出正文。可以补充剧情引导再点「接着写」。',
+                'Xialong returned no prose. Add guidance and tap Resume.',
+              );
       }
     } catch (e) {
       _storyError = e.toString();
@@ -2213,6 +2276,9 @@ class AppController extends ChangeNotifier {
       refreshUsage?.call();
       await runner?.dispose();
       _isGeneratingStory = false;
+      _stopPreparing = null;
+      _compressingStory = false;
+      _resumingStory = false;
       _cancelStoryRequested = false;
       // An empty response must not consume the next Undo action.
       if (!_disposed &&
@@ -4500,6 +4566,7 @@ class AppController extends ChangeNotifier {
   // ---- AI Prompt Converter ----
 
   void upsertAiProfile(AiProfile profile) {
+    _storyCompressor.clear();
     final clean = profile.copyWith(
       id: profile.id.isEmpty ? _uuid.v4() : profile.id,
       name: profile.name.trim().isEmpty ? 'AI 配置' : profile.name.trim(),
@@ -4516,6 +4583,7 @@ class AppController extends ChangeNotifier {
   }
 
   void deleteAiProfile(String id) {
+    _storyCompressor.clear();
     _aiProfiles = _aiProfiles.where((p) => p.id != id).toList();
     if (_activeAiProfileId == id) {
       _activeAiProfileId = _aiProfiles.isNotEmpty ? _aiProfiles.first.id : null;
@@ -4525,6 +4593,7 @@ class AppController extends ChangeNotifier {
   }
 
   void selectAiProfile(String id) {
+    _storyCompressor.clear();
     _activeAiProfileId = id;
     notifyListeners();
     unawaited(_persist());

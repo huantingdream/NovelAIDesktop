@@ -49,7 +49,11 @@ void main() {
         }
         for (final tier in SubscriptionTier.values) {
           expect(resolve(_plan(tier, active: false, reported: 2048)), 2048);
-          expect(resolve(_plan(tier, reported: 3200)), 3200);
+          final known = resolve(_plan(tier));
+          expect(
+            resolve(_plan(tier, reported: 3200)),
+            model.usesOpenAiEndpoint && known != null ? known : 3200,
+          );
         }
       }
       expect(NaiTextModel.glm46.tierHint, 'Tablet+');
@@ -57,6 +61,102 @@ void main() {
       expect(NaiTextModel.glm46.desc(false), contains('Tablet'));
     },
   );
+
+  test('Paid model windows are independent of legacy general context tokens and web rollover', () {
+    for (final (model, tier, general, base, extra) in [
+      (NaiTextModel.xialong, SubscriptionTier.opus, 8192, 28672, 8192),
+      (NaiTextModel.glm46, SubscriptionTier.opus, 8192, 28672, 8192),
+      (NaiTextModel.glm46, SubscriptionTier.scroll, 8192, 12288, 4096),
+      (NaiTextModel.glm46, SubscriptionTier.tablet, 4096, 8192, 4096),
+      (NaiTextModel.kayra, SubscriptionTier.tablet, 8192, 4096, 0),
+      (NaiTextModel.kayra, SubscriptionTier.scroll, 8192, 8192, 0),
+      (NaiTextModel.kayra, SubscriptionTier.opus, 8192, 8192, 0),
+      (NaiTextModel.erato, SubscriptionTier.opus, 8192, 8192, 0),
+    ]) {
+      final account = _plan(tier, reported: general);
+      expect(StoryContextBudget.modelWindow(model, account), (
+        base: base,
+        rollover: extra,
+      ));
+      final config = StoryGenerationConfig(model: model, maxLength: 100);
+      final budget = StoryContextBudget.forSubscription(config, account);
+      expect(budget.subscriptionLimit, base);
+      expect(budget.effectiveLimit, base);
+      expect(budget.inputLimit, base - 100);
+      final manual = config.copyWith(
+        optionsByModel: {model: const StoryModelOptions(contextTokens: 2048)},
+      );
+      expect(
+        StoryContextBudget.forSubscription(manual, account).inputLimit,
+        1948,
+      );
+    }
+    for (final tier in [SubscriptionTier.paper, SubscriptionTier.tablet]) {
+      expect(
+        StoryContextBudget.modelWindow(
+          NaiTextModel.xialong,
+          _plan(tier, reported: 8192),
+        ),
+        isNull,
+      );
+    }
+    expect(
+      StoryContextBudget.modelWindow(
+        NaiTextModel.glm46,
+        _plan(SubscriptionTier.paper),
+      ),
+      isNull,
+    );
+    final opus = _plan(SubscriptionTier.opus, reported: 8192);
+    final prompt = StoryContextBuilder.forGeneration(
+      StoryDocument(id: 'long', title: 'Novel', content: '雨' * 22000),
+      const StoryGenerationConfig(model: NaiTextModel.xialong),
+      subscriptionLimit: StoryContextBudget.planLimit(
+        NaiTextModel.xialong,
+        opus,
+      ),
+    );
+    expect(prompt.estimatedTokens, greaterThan(8192));
+    expect(prompt.trimmedPrefix, isFalse);
+  });
+
+  test('Output reserves follow confirmed native plan limits without changing saved settings', () {
+    for (final (model, tier, cap) in [
+      (NaiTextModel.kayra, SubscriptionTier.tablet, 150),
+      (NaiTextModel.kayra, SubscriptionTier.scroll, 150),
+      (NaiTextModel.kayra, SubscriptionTier.opus, 250),
+      (NaiTextModel.erato, SubscriptionTier.opus, 250),
+      (NaiTextModel.xialong, SubscriptionTier.opus, null),
+      (NaiTextModel.glm46, SubscriptionTier.scroll, null),
+      (NaiTextModel.glm46, SubscriptionTier.paper, null),
+    ]) {
+      final config = StoryGenerationConfig(model: model, maxLength: 512);
+      final account = _plan(tier);
+      expect(StoryContextBudget.outputLimit(model, account), cap);
+      final budget = StoryContextBudget.forSubscription(config, account);
+      expect(budget.reservedOutput, cap ?? 512);
+      expect(budget.inputLimit, budget.effectiveLimit - budget.reservedOutput);
+      expect(
+        StoryContextBudget.forSubscription(
+          config.copyWith(maxLength: 96),
+          account,
+        ).reservedOutput,
+        96,
+      );
+      expect(
+        StoryContextBudget.forSubscription(
+          config.copyWith(backend: StoryEngineBackend.customAi),
+          account,
+        ).reservedOutput,
+        512,
+      );
+      expect(
+        StoryContextBudget.forSubscription(config, null).reservedOutput,
+        512,
+      );
+      expect(config.maxLength, 512);
+    }
+  });
 
   test('A single request is bounded by the model, the paid limit and the selected model preference', () {
     const config = StoryGenerationConfig(

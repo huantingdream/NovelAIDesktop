@@ -19,7 +19,7 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
   AppController get c => widget.controller;
   late final _model = c.storyConfig.model;
   late final _options = c.storyConfig.modelOptions;
-  late int _limit = _options.limitFor(_model);
+  late int _limit = _options.contextTokens > 0 ? _options.limitFor(_model) : 0;
   late int _depth = _options.noteDepth;
   late int _scan = _options.scanChars;
   late final _system = TextEditingController(text: _options.systemPrompt);
@@ -33,7 +33,7 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
 
   void _save() {
     final options = StoryModelOptions(
-      contextTokens: _limit == _model.maxContextTokens ? 0 : _limit,
+      contextTokens: _limit,
       noteDepth: _depth,
       scanChars: _scan,
       systemPrompt: _system.text.trim(),
@@ -73,23 +73,19 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
   @override
   Widget build(BuildContext context) {
     final zh = c.strings.zh;
-    final tier = StoryContextBudget.planLimit(_model, c.subscription);
-    final reported = (c.subscription?.perks?.contextTokens ?? 0) > 0;
-    final budget = StoryContextBudget.forConfig(
+    final budget = StoryContextBudget.forSubscription(
       c.storyConfig.copyWith(
         model: _model,
         optionsByModel: {_model: StoryModelOptions(contextTokens: _limit)},
       ),
-      subscriptionLimit: tier,
+      c.subscription,
     );
-    final plan = tier == null
-        ? c.strings.t('账号上限未知', 'Account limit unknown')
-        : reported
-        ? c.strings.t('账号 ${tokenCount(tier)}', 'Account ${tokenCount(tier)}')
-        : c.strings.t(
-            '按订阅估算 ${tokenCount(tier)}',
-            'Plan estimate ${tokenCount(tier)}',
-          );
+    final plan = storyWindowSummary(c, _model, detailed: true);
+    final automatic = _limit == 0;
+    final selected = automatic ? budget.effectiveLimit : _limit;
+    final mode = automatic
+        ? c.strings.t('自动', 'Auto')
+        : c.strings.t('手动', 'Manual');
     final oa = _model.usesOpenAiEndpoint;
     return AlertDialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
@@ -102,14 +98,27 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
           mainAxisSize: MainAxisSize.min,
           spacing: 12,
           children: [
-            Text(
-              zh ? '上下文与指令' : 'Context and instructions',
-              style: Theme.of(context).textTheme.titleSmall,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              children: [
+                Text(
+                  zh ? '上下文与指令' : 'Context and instructions',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                if (!automatic)
+                  TextButton(
+                    key: const ValueKey('story-context-auto'),
+                    onPressed: () => setState(() => _limit = 0),
+                    child: Text(zh ? '恢复自动' : 'Use automatic limit'),
+                  ),
+              ],
             ),
             StudioParamSlider(
-              label: zh ? '上下文上限（含续写）' : 'Context limit including output',
-              valueText: '${tokenCount(_limit)} tokens',
-              value: _limit.toDouble(),
+              label: zh ? '上下文上限（含续写）' : 'Context incl. output',
+              valueText: '$mode · ${tokenCount(selected)}',
+              value: selected.toDouble(),
               min: 1024,
               max: _model.maxContextTokens.toDouble(),
               divisions: _model.maxContextTokens ~/ 512 - 2,
@@ -118,14 +127,12 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
             Text(
               key: const ValueKey('story-context-limits'),
               zh
-                  ? '模型 ${tokenCount(budget.modelLimit)} · $plan\n有效上限 ${tokenCount(budget.effectiveLimit)} tokens，预留续写 ${tokenCount(budget.reservedOutput)}，输入最多 ${tokenCount(budget.inputLimit)}。'
-                  : 'Model ${tokenCount(budget.modelLimit)} · $plan\nEffective limit ${tokenCount(budget.effectiveLimit)} tokens, with ${tokenCount(budget.reservedOutput)} reserved for output and ${tokenCount(budget.inputLimit)} for input.',
+                  ? '$plan\n有效上限 ${tokenCount(budget.effectiveLimit)} tokens，预留续写 ${tokenCount(budget.reservedOutput)}，输入最多 ${tokenCount(budget.inputLimit)}。'
+                  : '$plan\nEffective limit ${tokenCount(budget.effectiveLimit)} tokens, with ${tokenCount(budget.reservedOutput)} reserved for output and ${tokenCount(budget.inputLimit)} for input.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             Text(
-              zh
-                  ? '取模型、账号和自定上限中的最小值。正文、记忆、设定和提示共用输入空间。${oa ? "网页的额外滚动窗口不计入固定上限。" : ""}'
-                  : 'The lowest model, account or manual limit applies. Prose, memory, lore and instructions share the input. ${oa ? "The web editor’s temporary rollover is excluded." : ""}',
+              zh ? '自动按当前模型和订阅档位计算。可拖动滑块限制总用量。正文、记忆、设定与指令共用输入空间。' : 'Auto uses the model and plan. Drag to set a smaller limit. Prose, memory, lore and instructions share the input.',
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: StudioPalette.of(context).mutedText),
             ),

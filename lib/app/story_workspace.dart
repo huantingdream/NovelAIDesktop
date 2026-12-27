@@ -19,13 +19,65 @@ extension StoryWorkspace on AppController {
   }
 
   StoryContextBudget storyContextBudget(StoryGenerationConfig config) =>
-      StoryContextBudget.forConfig(
-        config,
-        subscriptionLimit: StoryContextBudget.planLimit(
-          config.model,
-          subscription,
-        ),
-      );
+      StoryContextBudget.forSubscription(config, subscription);
+
+  /// Apply temporary per-request limits without overwriting the author's presets.
+  StoryGenerationConfig storyRequestConfig(StoryDocument projected) {
+    final config = StoryContextBuilder.forChapter(projected, storyConfig);
+    if (config.backend != StoryEngineBackend.novelAi) return config;
+    final length = storyContextBudget(config).reservedOutput;
+    return length == config.maxLength
+        ? config
+        : config.copyWith(maxLength: length);
+  }
+
+  void moveLorebookEntry(String storyId, String entryId, int destination) {
+    final doc = activeStory;
+    if (doc.id != storyId ||
+        destination < 0 ||
+        destination >= doc.lorebook.length) {
+      return;
+    }
+    final index = doc.lorebook.indexWhere((entry) => entry.id == entryId);
+    if (index < 0 || index == destination) return;
+    final ordered = [...doc.lorebook];
+    ordered.insert(destination, ordered.removeAt(index));
+    _saveLoreOrder(doc, ordered);
+  }
+
+  void sortLorebook(
+    String storyId, {
+    bool alwaysFirst = false,
+    bool descending = false,
+  }) {
+    final doc = activeStory;
+    if (doc.id != storyId || doc.lorebook.length < 2) return;
+    final sorted = doc.lorebook.indexed.toList()
+      ..sort((a, b) {
+        final x = a.$2;
+        final y = b.$2;
+        if (alwaysFirst) {
+          if (x.alwaysActive != y.alwaysActive) return x.alwaysActive ? -1 : 1;
+        } else {
+          final order = x.name.trim().toLowerCase().compareTo(
+            y.name.trim().toLowerCase(),
+          );
+          if (order != 0) return descending ? -order : order;
+        }
+        return a.$1.compareTo(b.$1);
+      });
+    if (sorted.indexed.every((item) => item.$1 == item.$2.$1)) return;
+    _saveLoreOrder(doc, [for (final entry in sorted) entry.$2]);
+  }
+
+  void _saveLoreOrder(StoryDocument doc, List<LorebookEntry> ordered) {
+    updateActiveStory(
+      doc.copyWith(
+        lorebook: ordered,
+        updatedAtMs: AppController._nextEdit(doc.updatedAtMs),
+      ),
+    );
+  }
 
   StoryProgress get storyProgress =>
       _storyProgress[activeStory.id] ?? const StoryProgress();

@@ -36,7 +36,8 @@ class _Auth extends NovelAiAuthService {
 }
 
 class _Continuation extends NovelAiTextService {
-  final output = StreamController<String>();
+  final listening = Completer<void>();
+  late final output = StreamController<String>(onListen: listening.complete);
   @override
   Stream<String> generateStream({
     required String token,
@@ -156,6 +157,8 @@ void main() {
       addTearDown(c.dispose);
       final original = c.createBlankStory(title: 'Original');
       final pending = c.continueStory(guidance: 'Once upon a time');
+      // Race a response that is already in flight, after context preparation.
+      await text.listening.future;
       switch (edit) {
         case 'delete':
           c.deleteStory(original.id);

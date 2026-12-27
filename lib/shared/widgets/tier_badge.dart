@@ -319,7 +319,9 @@ class MembershipTierCard extends StatelessWidget {
     final perks = [
       ...style.perks(zh),
       if (contextTokens != null)
-        zh ? '上下文 $contextTokens tokens' : '$contextTokens context tokens',
+        zh
+            ? '通用上下文 $contextTokens tokens'
+            : '$contextTokens general context tokens',
     ];
 
     return Container(

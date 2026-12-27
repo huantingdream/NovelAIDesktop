@@ -172,7 +172,7 @@ void main() {
       await _show(tester, c);
       expect(find.text('宽限期内，订阅仍生效'), findsOneWidget);
       expect(find.text('常规额度每恢复 1% 约需 2 小时'), findsOneWidget);
-      expect(find.text('上下文 16384 tokens'), findsOneWidget);
+      expect(find.text('通用上下文 16384 tokens'), findsOneWidget);
       expect(find.text('r***@e***'), findsOneWidget);
       expect(find.textContaining('优先任务剩余 37 次'), findsOneWidget);
       expect(find.text('订阅权益'), findsNothing);
@@ -335,10 +335,10 @@ void main() {
       await _show(tester, c);
       expect(find.text('l***@e***'), findsOneWidget);
       expect(find.textContaining('@example.test'), findsNothing);
-      expect(find.text('上下文 12288 tokens'), findsOneWidget);
+      expect(find.text('通用上下文 12288 tokens'), findsOneWidget);
       expect(find.text('8K 长上下文'), findsNothing);
       await _tap(tester, '账号详情');
-      _expectField('上下文长度', '12288');
+      _expectField('账号通用上下文', '12288');
       for (final label in [
         '支付摘要',
         '试用额度',

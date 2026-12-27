@@ -47,8 +47,8 @@ class ChapterTargetField extends StatelessWidget {
         helperText: allowInheritance
             ? null
             : t(
-                '分章续写临近目标时引导模型留悬念，达到目标后提醒开新章。',
-                'In chapter mode, prompt the model to leave a thread open and show a reminder at the target.',
+                '分章续写会按剩余字数缩短篇幅，接近目标时留悬念。字数为估算。',
+                'In chapter mode, shorten each turn near the target and leave a thread open. Length is approximate.',
               ),
         helperMaxLines: 3,
       ),

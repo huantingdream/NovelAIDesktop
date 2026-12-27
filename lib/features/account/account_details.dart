@@ -234,7 +234,7 @@ class _AccountDetailsState extends State<AccountDetails> {
       fields({
         t('宽限期', 'Grace period'): sub?.isGracePeriod,
         t('订阅到期时间', 'Subscription expiry'): sub?.expiresAt,
-        t('上下文长度', 'Context tokens'): perks?.contextTokens,
+        t('账号通用上下文', 'General account context'): perks?.contextTokens,
         t('模型训练步数', 'Module training steps'): perks?.moduleTrainingSteps,
         t('初始优先级', 'Starting priority'): perks?.startPriority,
         (unlimited
