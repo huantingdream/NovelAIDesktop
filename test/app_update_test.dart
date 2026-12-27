@@ -42,6 +42,39 @@ Map<String, dynamic> release(
 }
 
 void main() {
+  test(
+    'A Windows and Android release never offers a foreign installer on macOS',
+    () async {
+      const tag = 'v99.0.0';
+      final data = release(tag);
+      (data['assets'] as List).addAll(
+        release(tag, android: true)['assets'] as List,
+      );
+      final client = MockClient(
+        (_) async => http.Response(jsonEncode(data), 200),
+      );
+      addTearDown(client.close);
+      final apple = await AppUpdate.checkWithFallback(
+        client: client,
+        macOS: true,
+      );
+      expect(apple.version, '99.0.0');
+      expect(apple.update, isNull);
+      expect(
+        (await AppUpdate.check(client: client, macOS: false))?.name,
+        'NovelAI-Desktop-Windows-Setup.exe',
+      );
+      expect(
+        (await AppUpdate.check(
+          client: client,
+          macOS: false,
+          android: true,
+        ))?.name,
+        'NovelAI-Studio-Android.apk',
+      );
+    },
+  );
+
   testWidgets(
     'Manual check shows progress, then the current version, including during a startup check',
     (tester) async {

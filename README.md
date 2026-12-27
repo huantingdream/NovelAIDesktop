@@ -123,7 +123,8 @@ flutter run -d windows
 ## 自动检查与正式发布
 
 - 推送到 `main` 或向 `main` 提交拉取请求时，仅运行格式检查、静态分析和测试。工作流不会自动构建安装包或更新 `latest` 预发布版。
-- 发布时同步更新应用版本和构建号，再推送三段数字版本标签（如 `v1.2.8`）。检查通过后，GitHub Actions 构建 Windows、macOS、Android 和 iOS 安装包，验证 Android 签名并发布 GitHub 正式版。
+- 发布时同步更新应用版本和构建号，再推送三段数字版本标签（如 `v1.3.2`）。默认由 CI 构建 Windows、Android 并验证签名，生成草稿。用 Mac 运行 `scripts/release_apple.sh` 补齐苹果端产物并发布。也可设置仓库变量 `NOVELAI_CI_BUILD_APPLE=true` 在 CI 构建全部平台。
+- 仅发布 Windows 和 Android 时，在打标签的提交说明末尾单独加一行 `Release-Platforms: windows,android`，与正文间隔一空行。CI 会验证这两个平台的三个安装包并直接发布最新版。此标记仅影响当前提交的发版，不改变跨平台开发与测试范围。
 - 手动运行 `CI & Release` 默认只执行检查，不会发布版本。
 
 ## Android 发布签名
