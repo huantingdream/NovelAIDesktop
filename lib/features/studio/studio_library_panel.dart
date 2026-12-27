@@ -2740,16 +2740,18 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
     final c = widget.controller;
     final zh = c.strings.zh;
     final category = c.studioPresetCategory;
+    final subgroup = c.studioPresetSubgroup;
     try {
       final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
       );
-      if (file == null) return;
+      if (file == null || !mounted || !identical(c, widget.controller)) return;
       final meta = PngMetadataParser.parse(file.bytes);
       final created = c.createPresetFromPng(
         meta,
         fileName: file.name,
         group: category,
+        subgroup: subgroup,
       );
       _showSavedPreset(created, zh ? '已从 PNG 创建预设' : 'Preset created from PNG');
     } catch (e) {
@@ -2776,10 +2778,16 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
     final category = c.studioPresetCategory;
-    final list = c.filterPresets(category: category, query: _searchCtrl.text);
+    final subgroup = c.studioPresetSubgroup;
+    final list = c.filterPresets(
+      category: category,
+      subgroup: subgroup,
+      query: _searchCtrl.text,
+    );
     final filter = PresetCategoryFilter(
       controller: c,
       value: category,
+      subgroup: subgroup,
       onChanged: c.setStudioPresetCategory,
     );
 
@@ -2964,7 +2972,7 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
     final primary = Theme.of(context).colorScheme.primary;
     final p = widget.preset;
     final zh = widget.zh;
-    final group = p.group?.trim() ?? '';
+    final group = presetCategoryPath(p);
 
     return ActionMenuRegion(
       builder: (menuKey) => MouseRegion(

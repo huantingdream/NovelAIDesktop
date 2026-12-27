@@ -316,6 +316,110 @@ void main() {
   );
 
   test(
+    'An empty retry keeps the generated chapters, illustrations and undo point',
+    () async {
+      const first = '\n第二章 海岛\n登上小岛。';
+      final session = _Session([
+        [first],
+        [],
+      ]);
+      final app = session.app;
+      await app.continueStory();
+      final selected = app.activeChapterId;
+      final saved = app.activeStory.toJson();
+      expect(selected, isNot('port'));
+      await app.retryLastStoryContinuation();
+      expect(app.storyError, isNotNull);
+      expect(app.activeChapterId, selected);
+      expect(app.activeStory.toJson(), saved);
+      expect(app.canRetryStory, isTrue);
+      _expectIntact(session.storage.persisted, first);
+      app.undoLastStoryContinuation();
+      _expectIntact(app.activeStory, '');
+      expect(app.canUndoStory, isFalse);
+      expect(app.canRetryStory, isFalse);
+      app.redoLastStoryChange();
+      await app.retryLastStoryContinuation();
+      _expectIntact(app.activeStory, first);
+      expect(session.text.prompts, hasLength(2));
+    },
+  );
+
+  test(
+    'A retry interrupted after a chunk never publishes a partial replacement',
+    () async {
+      final session = _Session([
+        ['原来的段落。'],
+        ['改写一半。', '未完成。'],
+      ]);
+      final app = session.app;
+      await app.continueStory();
+      final saved = app.activeStory;
+      var sawDraft = false;
+      session.text.afterChunk = (_) {
+        if (app.activeStory != saved) sawDraft = true;
+        throw const NovelAiTextException('disconnected');
+      };
+      await app.retryLastStoryContinuation();
+      expect(app.storyError, 'disconnected');
+      expect(sawDraft, isFalse);
+      expect(app.activeStory, same(saved));
+      expect(app.canRetryStory, isTrue);
+    },
+  );
+
+  test(
+    'Retry cannot overwrite edits, including a pending editor flush',
+    () async {
+      final session = _Session([
+        ['继续。'],
+      ]);
+      final app = session.app;
+      await app.continueStory();
+      app.flushStoryEdits = () => app.applyRewrittenStoryContent('手工改稿。');
+      await app.retryLastStoryContinuation();
+      expect(app.activeStoryText, '手工改稿。');
+      expect(app.canRetryStory, isFalse);
+      expect(session.text.prompts, hasLength(1));
+      expect(app.canUndoStory, isTrue);
+    },
+  );
+
+  test('Restoring a snapshot invalidates the old retry action', () async {
+    final session = _Session([
+      ['新一段。'],
+    ]);
+    final app = session.app;
+    final snapshot = app.createStorySnapshot();
+    await app.continueStory();
+    app.restoreStorySnapshot(snapshot.id);
+    await app.retryLastStoryContinuation();
+    expect(app.activeStoryText, _middle);
+    expect(app.canRetryStory, isFalse);
+    expect(session.text.prompts, hasLength(1));
+  });
+
+  test(
+    'Returning from an illustration cannot undo into a different story',
+    () async {
+      final session = _Session([
+        ['新一段。'],
+      ]);
+      final app = session.app;
+      final other = app.stories.firstWhere((s) => s.id != app.activeStory.id);
+      await app.continueStory();
+      expect(app.canRetryStory, isTrue);
+      app.returnToStoryStudio(storyId: other.id);
+      expect(app.canRetryStory, isFalse);
+      expect(app.canUndoStory, isFalse);
+      await app.retryLastStoryContinuation();
+      app.undoLastStoryContinuation();
+      expect(app.activeStory.content, other.content);
+      expect(session.text.prompts, hasLength(1));
+    },
+  );
+
+  test(
     'A target is a reminder, never a forced split or a truncation limit',
     () async {
       final prose = List.filled(60, '潮水涌来，又退回海里。\n').join();

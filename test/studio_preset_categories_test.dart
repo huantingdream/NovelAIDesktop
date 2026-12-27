@@ -83,6 +83,16 @@ Future<void> _filter(WidgetTester tester, String label) async {
   await _tap(tester, find.text(label));
 }
 
+Finder get _categoryField => find.descendant(
+  of: find.byType(PresetCategoryField),
+  matching: find.byType(TextField),
+);
+
+Finder get _subgroupField => find.descendant(
+  of: find.byType(PresetSubgroupField),
+  matching: find.byType(TextField),
+);
+
 Future<void> _searchOnPhone(WidgetTester tester) async {
   final search = find.descendant(
     of: find.byType(StudioLibraryPanel),
@@ -111,6 +121,66 @@ void main() {
     TargetPlatform.android,
     TargetPlatform.iOS,
   });
+
+  for (final phone in [false, true]) {
+    testWidgets(
+      'Studio filters direct presets, inherits the subcategory and resets it on parent change (mobile: $phone)',
+      (tester) async {
+        final c = await _open(tester, mobileApp: phone);
+        c.upsertPreset(
+          const Preset(
+            id: 'e',
+            name: 'Pier',
+            group: 'Places',
+            subgroup: 'Harbor',
+          ),
+        );
+        await tester.pumpAndSettle();
+        await _filter(tester, '直属预设');
+        expect(find.text('Beach'), findsOneWidget);
+        expect(find.text('Pier'), findsNothing);
+        await _filter(tester, 'Harbor');
+        expect(c.studioPresetCategory, 'Places');
+        expect(c.studioPresetSubgroup, 'Harbor');
+        expect(find.text('Beach'), findsNothing);
+        expect(find.text('Pier'), findsOneWidget);
+        await _tap(tester, find.byTooltip('保存当前为预设'));
+        expect(
+          tester.widget<TextField>(_categoryField).controller!.text,
+          'Places',
+        );
+        expect(
+          tester.widget<TextField>(_subgroupField).controller!.text,
+          'Harbor',
+        );
+        final name = find
+            .descendant(
+              of: find.byType(AlertDialog),
+              matching: find.byType(TextField),
+            )
+            .first;
+        await tester.enterText(name, 'Rainy pier');
+        await tester.pumpAndSettle();
+        await _tap(tester, find.byTooltip('选择预设分类'));
+        await _tap(tester, find.text('Weather'));
+        expect(
+          tester.widget<TextField>(_subgroupField).controller!.text,
+          isEmpty,
+        );
+        await tester.enterText(_subgroupField, '  Rain  ');
+        await tester.pumpAndSettle();
+        await _tap(tester, find.text('保存'));
+        expect(c.studioPresetCategory, 'Weather');
+        expect(c.studioPresetSubgroup, 'Rain');
+        expect(
+          c.filterPresets(category: 'Weather', subgroup: 'Rain').single.name,
+          'Rainy pier',
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: phone ? mobile : desktop,
+    );
+  }
 
   testWidgets(
     'Mobile studio searches, filters and applies with the keyboard open',
@@ -191,7 +261,10 @@ void main() {
         of: find.byType(AlertDialog),
         matching: find.byType(TextField),
       );
-      expect(tester.widget<TextField>(fields.last).controller!.text, 'Places');
+      expect(
+        tester.widget<TextField>(_categoryField).controller!.text,
+        'Places',
+      );
       await tester.enterText(fields.first, 'Evening');
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byTooltip('选择预设分类'));
@@ -303,9 +376,12 @@ void main() {
         of: find.byType(AlertDialog),
         matching: find.byType(TextField),
       );
-      expect(tester.widget<TextField>(fields.last).controller!.text, 'Weather');
+      expect(
+        tester.widget<TextField>(_categoryField).controller!.text,
+        'Weather',
+      );
       await tester.enterText(fields.first, 'Evening');
-      await tester.enterText(fields.last, '  Night  ');
+      await tester.enterText(_categoryField, '  Night  ');
       await _tap(tester, find.text('保存'));
       expect(c.presets.singleWhere((p) => p.name == 'Evening').group, 'Night');
       expect(find.text('Evening'), findsOneWidget);

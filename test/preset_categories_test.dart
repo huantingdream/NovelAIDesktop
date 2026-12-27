@@ -138,6 +138,232 @@ void main() {
     },
   );
 
+  group('preset subcategories', () {
+    const parent = 'Nature / Asia';
+    const child = 'Blue / Gold';
+
+    (String?, String?) filter() =>
+        (c.studioPresetCategory, c.studioPresetSubgroup);
+    Preset item(String id) => c.presets.singleWhere((p) => p.id == id);
+    Iterable<String> ids(String? group, [String? sub]) =>
+        c.filterPresets(category: group, subgroup: sub).map((p) => p.id);
+
+    setUp(() {
+      c.upsertPreset(
+        _full.copyWith(group: '  Nature / Asia  ', subgroup: '  Blue / Gold  '),
+      );
+      for (final preset in const [
+        Preset(
+          id: 'peer',
+          name: 'Hills',
+          group: parent,
+          subgroup: child,
+          updatedAt: 4200000000000,
+        ),
+        Preset(id: 'rain', name: 'Clouds', group: parent, subgroup: 'Rain'),
+        Preset(id: 'direct', name: 'Lake', group: parent),
+        Preset(id: 'other', name: 'Poster', group: 'Art', subgroup: child),
+        // Same displayed path as the first pair, with the slash at a different level.
+        Preset(
+          id: 'literal',
+          name: 'Plateau',
+          group: 'Nature',
+          subgroup: 'Asia / Blue / Gold',
+        ),
+        Preset(id: 'loose', name: 'Study', group: ' ', subgroup: 'ignored'),
+      ]) {
+        c.upsertPreset(preset);
+      }
+      storage.writes.clear();
+      notifications = 0;
+    });
+
+    test('filtering keeps literal slashes, direct presets and uncategorized presets distinct', () {
+      expect(c.presetCategories, ['Art', 'Nature', parent]);
+      expect(c.presetSubgroups(' Nature / Asia '), [child, 'Rain']);
+      expect(c.presetSubgroups('Nature'), ['Asia / Blue / Gold']);
+      expect(c.presetSubgroups('  '), isEmpty);
+      expect(c.presetSubgroups('Missing'), isEmpty);
+      expect(ids(null), hasLength(7));
+      expect(ids(''), ['loose']);
+      expect(item('loose').subgroup, isNull);
+      expect(ids(parent), unorderedEquals(['full', 'peer', 'rain', 'direct']));
+      expect(ids(parent, '  '), ['direct']);
+      expect(ids(' Nature / Asia ', ' Blue / Gold '), ['full', 'peer']);
+      expect(ids('Art', child), ['other']);
+      expect(ids('Nature', child), isEmpty);
+      expect(ids('Nature', 'Asia / Blue / Gold'), ['literal']);
+      expect(storage.writes, isEmpty);
+      expect(notifications, 0);
+    });
+
+    test('search includes the displayed path and composes with pin and subgroup filters', () {
+      // The pinned preset must sort before its newer unpinned sibling.
+      expect(item('peer').updatedAt, greaterThan(item('full').updatedAt!));
+      expect(
+        c.filterPresets(query: ' nATure / aSia / blUE ').map((p) => p.id),
+        unorderedEquals(['full', 'peer', 'literal']),
+      );
+      expect(
+        c.filterPresets(category: parent, query: '  gOLD ').map((p) => p.id),
+        ['full', 'peer'],
+      );
+      expect(
+        c
+            .filterPresets(
+              category: parent,
+              subgroup: child,
+              query: ' pILot ',
+              pinnedOnly: true,
+            )
+            .single
+            .id,
+        'full',
+      );
+      expect(
+        c.filterPresets(category: parent, subgroup: 'Rain', query: 'Pilot'),
+        isEmpty,
+      );
+      c.togglePresetPin('peer');
+      c.togglePresetPin('full');
+      expect(
+        c
+            .filterPresets(
+              category: parent,
+              subgroup: child,
+              query: 'Blue / Gold',
+              pinnedOnly: true,
+            )
+            .single
+            .id,
+        'peer',
+      );
+      expect(ids(parent, child), ['peer', 'full']);
+    });
+
+    test('the Studio filter normalizes both levels and never persists view changes', () {
+      c.setStudioPresetCategory(' Nature / Asia ', ' Blue / Gold ');
+      expect(filter(), (parent, child));
+      c.setStudioPresetCategory(parent, child);
+      expect(notifications, 1);
+      c.setStudioPresetCategory(parent, 'missing');
+      expect(filter(), (parent, null));
+      c.setStudioPresetCategory(parent, ' ');
+      expect(filter(), (parent, ''));
+      c.setStudioPresetCategory('  ', child);
+      expect(filter(), ('', null));
+      c.setStudioPresetCategory(null, child);
+      expect(filter(), (null, null));
+      c.setStudioPresetCategory('missing', child);
+      expect(filter(), (null, null));
+      expect(notifications, 5);
+      expect(storage.writes, isEmpty);
+    });
+
+    test('renames follow the selected path, removal keeps the presets and never crosses parents', () {
+      c.setStudioPresetCategory(parent, child);
+      final before = item('full');
+      final other = item('other');
+      final literal = item('literal');
+      notifications = 0;
+      expect(c.renamePresetCategory(' Nature / Asia ', ' Sky / Land '), isTrue);
+      expect(filter(), ('Sky / Land', child));
+      expect(c.presetSubgroups('Sky / Land'), [child, 'Rain']);
+      expect(ids('Sky / Land', ''), ['direct']);
+      expect(
+        c.renamePresetSubgroup(
+          ' Sky / Land ',
+          ' Blue / Gold ',
+          ' Dawn / Blue ',
+        ),
+        isTrue,
+      );
+      expect(filter(), ('Sky / Land', 'Dawn / Blue'));
+      expect(ids('Sky / Land', 'Dawn / Blue'), ['full', 'peer']);
+      expect(c.deletePresetSubgroup(' Sky / Land ', ' Dawn / Blue '), isTrue);
+      expect(filter(), ('Sky / Land', ''));
+      expect(
+        ids('Sky / Land', ''),
+        unorderedEquals(['full', 'peer', 'direct']),
+      );
+      expect(c.presetSubgroups('Sky / Land'), ['Rain']);
+      expect(c.deletePresetCategory('Sky / Land'), isTrue);
+      expect(filter(), (null, null));
+      expect(
+        ids(''),
+        unorderedEquals(['full', 'peer', 'rain', 'direct', 'loose']),
+      );
+      expect(item('other'), same(other));
+      expect(item('literal'), same(literal));
+      expect(notifications, 4);
+      expect(storage.writes, hasLength(4));
+      var revision = before.updatedAt!;
+      for (final state in storage.writes) {
+        expect(state.deletedPresetIds, isEmpty);
+        final full = state.presets.singleWhere((p) => p.id == 'full');
+        expect(full.updatedAt, greaterThan(revision));
+        revision = full.updatedAt!;
+      }
+      expect(
+        item('full').toJson(),
+        before.copyWith(clearGroup: true, updatedAt: revision).toJson(),
+      );
+    });
+
+    test('subgroup validation rejects local collisions and allows another parent to reuse the name', () {
+      c.setStudioPresetCategory(parent, child);
+      notifications = 0;
+      expect(c.renamePresetSubgroup(parent, child, ' Rain '), isFalse);
+      expect(c.renamePresetSubgroup(parent, child, ' Blue / Gold '), isFalse);
+      expect(c.renamePresetSubgroup(parent, child, ' '), isFalse);
+      expect(c.renamePresetSubgroup(parent, '', 'New'), isFalse);
+      expect(c.deletePresetSubgroup(parent, ' '), isFalse);
+      expect(c.deletePresetSubgroup(' ', child), isFalse);
+      expect(c.deletePresetSubgroup(parent, 'Missing'), isFalse);
+      expect(
+        c.movePresetsToCategory(['full'], parent, subgroup: ' Blue / Gold '),
+        0,
+      );
+      expect(notifications, 0);
+      expect(storage.writes, isEmpty);
+      expect(c.renamePresetSubgroup('Art', child, 'Rain'), isTrue);
+      expect(filter(), (parent, child));
+      expect(c.presetSubgroups('Art'), ['Rain']);
+      expect(c.presetSubgroups(parent), [child, 'Rain']);
+      expect(c.deletePresetSubgroup('Art', 'Rain'), isTrue);
+      expect(filter(), (parent, child));
+      expect(ids('Art', ''), ['other']);
+    });
+
+    test('moving or editing the final member clears only the filter level that became empty', () {
+      c.setStudioPresetCategory(parent, child);
+      expect(c.movePresetsToCategory(['full', 'full', 'direct'], parent), 1);
+      expect(filter(), (parent, child));
+      expect(c.movePresetsToCategory(['peer'], parent, subgroup: '  '), 1);
+      expect(filter(), (parent, null));
+      c.setStudioPresetCategory(parent, '');
+      expect(
+        c.movePresetsToCategory(
+          ['direct', 'full', 'peer'],
+          ' ',
+          subgroup: child,
+        ),
+        3,
+      );
+      expect(filter(), (parent, null));
+      expect(ids(''), unorderedEquals(['loose', 'direct', 'full', 'peer']));
+      expect(item('full').subgroup, isNull);
+      c.setStudioPresetCategory(parent, 'Rain');
+      c.upsertPreset(item('rain').copyWith(group: 'Art', subgroup: child));
+      expect(filter(), (null, null));
+      c.setStudioPresetCategory('Art', child);
+      c.deletePreset('rain');
+      expect(filter(), ('Art', child));
+      c.deletePreset('other');
+      expect(filter(), (null, null));
+    });
+  });
+
   test(
     'a batch moves each selected preset once and preserves every other field',
     () {

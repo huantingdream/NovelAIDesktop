@@ -313,6 +313,9 @@ abstract final class SyncDedupHelper {
           p.toJson()['archive'],
       ],
       if (extra.isNotEmpty) extra,
+      // Keep old fallback IDs stable and distinguish otherwise identical
+      // presets saved under different subcategories.
+      if (p.subgroup case final subgroup?) {'subgroup': subgroup},
     ];
   }
 

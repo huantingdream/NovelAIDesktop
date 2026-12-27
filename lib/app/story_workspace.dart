@@ -124,7 +124,6 @@ extension StoryWorkspace on AppController {
     if (_isGeneratingStory || book.chapters.isEmpty) return;
     final current = activeStory;
     _pushStoryUndo(current.book);
-    _lastStoryContinuationPrevContent = null;
     _storyProgress[current.id] = storyProgress.select(
       book.chapter(selected) == null ? '' : selected,
     );
@@ -180,9 +179,9 @@ extension StoryWorkspace on AppController {
 
   /// The context viewer and the real request use the same chapter projection.
   /// Summaries and overrides are temporary. Never append them to saved prose.
-  StoryDocument storyForModel(StoryDocument doc) {
+  StoryDocument storyForModel(StoryDocument doc, {String? chapterId}) {
     final book = doc.book;
-    final selected = book.chapter(activeChapterId);
+    final selected = book.chapter(chapterId ?? activeChapterId);
     if (selected == null &&
         book.outline.trim().isEmpty &&
         book.chapters.length == 1 &&

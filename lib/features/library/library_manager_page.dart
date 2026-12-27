@@ -2637,6 +2637,22 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
 // TAB 1: 2-COLUMN PRESETS MANAGER (LIST | LIVE FULL PRESET EDITOR)
 // ===========================================================================
 
+// Apply a local rename or removal to the filter and any open draft, including
+// destinations typed into the editor before the change.
+class _PresetCategoryEdit {
+  const _PresetCategoryEdit(this.category, this.subgroup, this.next);
+
+  final String category;
+  final String? subgroup;
+  final String next;
+
+  (String?, String?) apply(String? group, String? child) {
+    if (group?.trim() != category) return (group, child);
+    if (subgroup == null) return (next, next.isEmpty ? null : child);
+    return (group, child?.trim() == subgroup ? next : child);
+  }
+}
+
 class _PresetsManagerWorkspace extends StatefulWidget {
   const _PresetsManagerWorkspace({required this.controller});
   final AppController controller;
@@ -2650,12 +2666,17 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   final TextEditingController _searchCtrl = TextEditingController();
   final _editorHostKey = GlobalKey();
   String? _category;
+  String? _subgroup;
   String? _draftCategory;
+  String? _draftSubgroup;
+  _PresetCategoryEdit? _categoryEdit;
   final _selectedIds = <String>{};
   bool _batchMode = false;
   bool _pinnedOnly = false;
   String? _editingPresetId;
-  String? _dirtyPresetId;
+  Preset? _dirtyPreset;
+  String? get _dirtyPresetId => _dirtyPreset?.id;
+  Preset? _recoveredDraft;
   Key? _draftKey;
   bool _draftEdited = false;
   bool get _creatingDraft => _draftKey != null;
@@ -2663,6 +2684,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
 
   List<Preset> get _visible => widget.controller.filterPresets(
     category: _category,
+    subgroup: _subgroup,
     query: _searchCtrl.text,
     pinnedOnly: _pinnedOnly,
   );
@@ -2671,14 +2693,29 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   void didUpdateWidget(covariant _PresetsManagerWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
     final c = widget.controller;
-    if (_category != null &&
-        _category!.isNotEmpty &&
-        !c.presetCategories.contains(_category)) {
-      _category = null;
+    if (_category != null && _category!.isNotEmpty) {
+      final members = c.presets.where((p) => p.group?.trim() == _category);
+      if (members.isEmpty) {
+        _category = null;
+        _subgroup = null;
+      } else if (_subgroup != null &&
+          !members.any((p) => (p.subgroup ?? '') == _subgroup)) {
+        _subgroup = null;
+      }
     }
-    if (_dirtyPresetId != null &&
-        !c.presets.any((p) => p.id == _dirtyPresetId)) {
-      _dirtyPresetId = null;
+    final edited = _dirtyPreset;
+    if (edited != null) {
+      _dirtyPreset = c.presets.where((p) => p.id == edited.id).firstOrNull;
+      if (_dirtyPreset == null) {
+        // A sync deleted the preset. Retain the editor's key and unsaved
+        // inputs, but remove the ID so saving cannot undo the deletion.
+        _draftKey = ValueKey<String?>(edited.id);
+        _recoveredDraft = edited.copyWith(id: '');
+        _draftCategory = edited.group;
+        _draftSubgroup = edited.subgroup;
+        _draftEdited = true;
+        _editingPresetId = null;
+      }
     }
     if (_selectedIds.isNotEmpty) {
       _selectedIds.retainAll(_visible.map((p) => p.id));
@@ -2729,13 +2766,27 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     }
     FocusScope.of(context).unfocus();
     setState(() {
-      if (id != _dirtyPresetId) _dirtyPresetId = null;
+      if (id != _dirtyPresetId) _dirtyPreset = null;
+      _recoveredDraft = null;
       _draftEdited = false;
       _draftKey = id == null ? UniqueKey() : null;
-      if (_creatingDraft) _draftCategory = _category;
+      if (_creatingDraft) {
+        _draftCategory = _category;
+        _draftSubgroup = _subgroup;
+      }
       _editingPresetId = id;
       _mobilePane = 1;
     });
+  }
+
+  void _followDestination(String? group, String? subgroup) {
+    if (_category == null) return; // Keep an unfiltered list unfiltered.
+    final category = group?.trim() ?? '';
+    final child = subgroup?.trim() ?? '';
+    _category = category;
+    _subgroup = category.isEmpty || (child.isEmpty && _subgroup == null)
+        ? null
+        : child;
   }
 
   void _reveal(Preset saved) {
@@ -2745,9 +2796,10 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
       _selectedIds.clear();
       _draftEdited = false;
       _draftKey = null;
-      _dirtyPresetId = null;
+      _dirtyPreset = null;
+      _recoveredDraft = null;
       _editingPresetId = saved.id;
-      if (_category != null) _category = saved.group?.trim() ?? '';
+      _followDestination(saved.group, saved.subgroup);
       if (!saved.pinned) _pinnedOnly = false;
       if (_searchCtrl.text.isNotEmpty &&
           !_visible.any((p) => p.id == saved.id)) {
@@ -2762,25 +2814,56 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     });
   }
 
+  Future<void> _delete(Preset preset, {bool fromEditor = false}) async {
+    final c = widget.controller;
+    if (_dirtyPresetId == preset.id && !await _allowEditorChange()) return;
+    if (!mounted || !identical(c, widget.controller)) return;
+    final removed = c.deletePreset(preset.id);
+    if (removed == null) return;
+    if (fromEditor ||
+        _dirtyPresetId == preset.id ||
+        _editingPresetId == preset.id) {
+      setState(() {
+        if (_dirtyPresetId == preset.id) _dirtyPreset = null;
+        _editingPresetId = null;
+        _mobilePane = 0;
+      });
+    }
+    showDeleteUndo(
+      context,
+      name: removed.name,
+      zh: c.strings.zh,
+      onUndo: () => c.restorePreset(removed),
+    );
+  }
+
   Future<void> _move(Set<String> ids) async {
     final c = widget.controller;
     final targets = c.presets.where((p) => ids.contains(p.id)).toList();
     if (targets.isEmpty) return;
     final groups = targets.map((p) => p.group?.trim() ?? '').toSet();
+    final subgroups = targets.map((p) => p.subgroup?.trim() ?? '').toSet();
     final next = await showMovePresetsDialog(
       context,
       c,
       count: targets.length,
       initialCategory: groups.length == 1 ? groups.single : null,
+      initialSubgroup: groups.length == 1 && subgroups.length == 1
+          ? subgroups.single
+          : null,
     );
     if (next == null || !mounted || !identical(c, widget.controller)) return;
-    final count = c.movePresetsToCategory(targets.map((p) => p.id), next);
+    final count = c.movePresetsToCategory(
+      targets.map((p) => p.id),
+      next.category,
+      subgroup: next.subgroup,
+    );
     final t = c.strings.t;
     setState(() {
       _selectedIds.clear();
       _batchMode = false;
       if (count > 0) {
-        if (_category != null) _category = next.trim();
+        _followDestination(next.category, next.subgroup);
         if (_searchCtrl.text.isNotEmpty &&
             !_visible.any((p) => ids.contains(p.id))) {
           _searchCtrl.clear();
@@ -2798,41 +2881,76 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     );
   }
 
-  Future<void> _manageCategory(String name, {required bool delete}) async {
+  Future<void> _manageCategory(
+    String category,
+    String? subgroup, {
+    required bool delete,
+  }) async {
+    // Direct presets are a filter, not a category that can be renamed.
+    if (category.isEmpty || subgroup == '') return;
     final c = widget.controller;
+    final parent = subgroup == null ? null : category;
+    final name = subgroup ?? category;
     final String next;
     if (delete) {
-      if (!await confirmDeletePresetCategory(context, c, name)) return;
+      if (!await confirmDeletePresetCategory(
+        context,
+        c,
+        name,
+        parent: parent,
+      )) {
+        return;
+      }
       next = '';
     } else {
-      final renamed = await showRenamePresetCategoryDialog(context, c, name);
+      final renamed = await showRenamePresetCategoryDialog(
+        context,
+        c,
+        name,
+        parent: parent,
+      );
       if (renamed == null) return;
       next = renamed.trim();
     }
     if (!mounted || !identical(c, widget.controller)) return;
-    final changed = delete
-        ? c.deletePresetCategory(name)
-        : c.renamePresetCategory(name, next);
+    final changed = switch ((parent, delete)) {
+      (null, true) => c.deletePresetCategory(name),
+      (null, false) => c.renamePresetCategory(name, next),
+      (final String group, true) => c.deletePresetSubgroup(group, name),
+      (final String group, false) => c.renamePresetSubgroup(group, name, next),
+    };
     final t = c.strings.t;
     if (!changed) {
       showStudioFeedback(context, t('预设分类未更改', 'No categories changed'));
       return;
     }
+    final edit = _PresetCategoryEdit(category, subgroup, next);
     setState(() {
-      if (_category == name) _category = next;
-      if (_draftCategory == name) _draftCategory = next;
+      _categoryEdit = edit;
+      final (group, child) = edit.apply(_category, _subgroup);
+      _category = group;
+      _subgroup = child;
+      final (draftGroup, draftChild) = edit.apply(
+        _draftCategory,
+        _draftSubgroup,
+      );
+      _draftCategory = draftGroup;
+      _draftSubgroup = draftChild;
       if (_searchCtrl.text.isNotEmpty && _visible.isEmpty) _searchCtrl.clear();
     });
     if (_dirtyPresetId != null || _creatingDraft) return;
-    showStudioFeedback(
-      context,
-      delete
-          ? t(
-              '分类已删除，预设已移至未分类',
-              'Category removed. Presets are now uncategorized.',
-            )
-          : t('分类已重命名', 'Category renamed'),
-    );
+    showStudioFeedback(context, switch ((parent, delete)) {
+      (null, true) => t(
+        '分类已删除，预设已移至未分类',
+        'Category removed. Presets are now uncategorized.',
+      ),
+      (null, false) => t('分类已重命名', 'Category renamed'),
+      (_, true) => t(
+        '子分类已删除，预设已移回上级分类',
+        'Subcategory removed. Presets moved back to the parent category.',
+      ),
+      (_, false) => t('子分类已重命名', 'Subcategory renamed'),
+    });
   }
 
   Future<void> _importFromPng() async {
@@ -2846,7 +2964,12 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
       final meta = PngMetadataParser.parse(file.bytes);
       if (!await _allowEditorChange() || !mounted) return;
       _reveal(
-        c.createPresetFromPng(meta, fileName: file.name, group: _category),
+        c.createPresetFromPng(
+          meta,
+          fileName: file.name,
+          group: _category,
+          subgroup: _subgroup,
+        ),
       );
       showStudioFeedback(
         context,
@@ -2866,16 +2989,14 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
     final primary = Theme.of(context).colorScheme.primary;
     final visible = _visible;
     final category = _category;
+    final subgroup = _subgroup;
     final allSelected =
         visible.isNotEmpty && _selectedIds.length == visible.length;
     // Keep the active draft even when filtering or reordering the list.
     final selected = _creatingDraft
-        ? null
-        : (_dirtyPresetId == null
-                  ? visible.where((p) => p.id == _editingPresetId).firstOrNull
-                  : c.presets
-                        .where((p) => p.id == _dirtyPresetId)
-                        .firstOrNull) ??
+        ? _recoveredDraft
+        : _dirtyPreset ??
+              visible.where((p) => p.id == _editingPresetId).firstOrNull ??
               visible.firstOrNull;
 
     final toolbar = Column(
@@ -2942,29 +3063,36 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                       child: PresetCategoryFilter(
                         controller: c,
                         value: category,
-                        onChanged: (next) => setState(() {
+                        subgroup: subgroup,
+                        onChanged: (next, child) => setState(() {
                           _category = next;
+                          _subgroup = child;
                           _selectedIds.clear();
                         }),
                       ),
                     ),
                     if (category != null &&
                         category.isNotEmpty &&
+                        subgroup != '' &&
                         !_batchMode) ...[
                       IconButton(
-                        tooltip: zh ? '重命名分类' : 'Rename category',
+                        tooltip: subgroup == null
+                            ? (zh ? '重命名分类' : 'Rename category')
+                            : (zh ? '重命名子分类' : 'Rename subcategory'),
                         icon: const Icon(Icons.edit_outlined, size: 16),
                         onPressed: () =>
-                            _manageCategory(category, delete: false),
+                            _manageCategory(category, subgroup, delete: false),
                       ),
                       IconButton(
-                        tooltip: zh ? '删除分类' : 'Delete category',
+                        tooltip: subgroup == null
+                            ? (zh ? '删除分类' : 'Delete category')
+                            : (zh ? '删除子分类' : 'Delete subcategory'),
                         icon: const Icon(
                           Icons.delete_outline_rounded,
                           size: 17,
                         ),
                         onPressed: () =>
-                            _manageCategory(category, delete: true),
+                            _manageCategory(category, subgroup, delete: true),
                       ),
                     ],
                   ],
@@ -3035,6 +3163,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                 ? '当前工坊预设 ${c.presets.length + 1}'
                                 : 'Studio Preset ${c.presets.length + 1}',
                             group: category,
+                            subgroup: subgroup,
                           ),
                         );
                       },
@@ -3077,6 +3206,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
               separatorBuilder: (_, _) => const SizedBox(height: 8),
               itemBuilder: (ctx, idx) {
                 final p = visible[idx];
+                final path = presetCategoryPath(p);
                 final active = _batchMode
                     ? _selectedIds.contains(p.id)
                     : !_creatingDraft && selected?.id == p.id;
@@ -3126,7 +3256,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                 ),
                               ),
                             ),
-                            if ((p.group ?? '').trim().isNotEmpty)
+                            if (path.isNotEmpty)
                               ConstrainedBox(
                                 constraints: BoxConstraints(
                                   maxWidth: MediaQuery.sizeOf(ctx).width < 420
@@ -3134,7 +3264,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                       : 128,
                                 ),
                                 child: Tooltip(
-                                  message: p.group!.trim(),
+                                  message: path,
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 6,
@@ -3148,7 +3278,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                       ),
                                     ),
                                     child: Text(
-                                      p.group!.trim(),
+                                      path,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -3204,15 +3334,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
                                       );
                                     }
                                   } else if (v == 'delete') {
-                                    final removed = c.deletePreset(p.id);
-                                    if (removed != null) {
-                                      showDeleteUndo(
-                                        context,
-                                        name: removed.name,
-                                        zh: zh,
-                                        onUndo: () => c.restorePreset(removed),
-                                      );
-                                    }
+                                    _delete(p);
                                   }
                                 },
                                 itemBuilder: (_) => [
@@ -3310,8 +3432,10 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
           preset: selected,
           isNewDraft: _creatingDraft,
           initialCategory: _draftCategory,
+          initialSubgroup: _draftSubgroup,
+          categoryEdit: _categoryEdit,
           onEditStarted: () {
-            _dirtyPresetId = selected?.id;
+            _dirtyPreset = _creatingDraft ? null : selected;
             _draftEdited = _creatingDraft;
           },
           onDuplicate: () async {
@@ -3322,12 +3446,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
             if (dup != null) _reveal(dup);
           },
           onSaved: _reveal,
-          onDeleted: () => setState(() {
-            _draftKey = null;
-            _dirtyPresetId = null;
-            _editingPresetId = null;
-            _mobilePane = 0;
-          }),
+          onDelete: (p) => _delete(p, fromEditor: true),
         ),
       ),
     );
@@ -3397,10 +3516,12 @@ class _PresetFullEditorPane extends StatefulWidget {
     required this.preset,
     required this.isNewDraft,
     required this.initialCategory,
+    required this.initialSubgroup,
+    required this.categoryEdit,
     required this.onEditStarted,
     required this.onDuplicate,
     required this.onSaved,
-    required this.onDeleted,
+    required this.onDelete,
   });
 
   final AppController controller;
@@ -3408,13 +3529,19 @@ class _PresetFullEditorPane extends StatefulWidget {
   final bool compact;
   final bool isNewDraft;
   final String? initialCategory;
+  final String? initialSubgroup;
+  final _PresetCategoryEdit? categoryEdit;
   final VoidCallback onEditStarted;
   final VoidCallback onDuplicate;
   final ValueChanged<Preset> onSaved;
-  final VoidCallback onDeleted;
+  final ValueChanged<Preset> onDelete;
+  bool get recovered => isNewDraft && preset != null;
 
   String get category =>
       (isNewDraft ? initialCategory : preset?.group)?.trim() ?? '';
+
+  String get subgroup =>
+      (isNewDraft ? initialSubgroup : preset?.subgroup)?.trim() ?? '';
 
   @override
   State<_PresetFullEditorPane> createState() => _PresetFullEditorPaneState();
@@ -3423,6 +3550,7 @@ class _PresetFullEditorPane extends StatefulWidget {
 class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
   final _nameCtrl = TextEditingController();
   final _groupCtrl = TextEditingController();
+  final _subgroupCtrl = TextEditingController();
   final _styleCtrl = TextEditingController();
   final _promptCtrl = TextEditingController();
   final _qualityCtrl = TextEditingController();
@@ -3455,6 +3583,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
     final next = {
       _nameCtrl: p?.name ?? '',
       _groupCtrl: widget.category,
+      _subgroupCtrl: widget.subgroup,
       _styleCtrl: p?.style ?? '',
       _promptCtrl: p?.prompt ?? '',
       _qualityCtrl: p?.quality ?? '',
@@ -3467,7 +3596,14 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
       _dirTplCtrl: p?.customDirTemplate ?? '',
       _fileTplCtrl: p?.customFileTemplate ?? '',
     };
+    // A category and its child form one destination. Never combine a local
+    // draft path with half of a concurrent move or sync.
+    final pathEdited =
+        _dirty &&
+        (_groupCtrl.text != _fields[_groupCtrl] ||
+            _subgroupCtrl.text != _fields[_subgroupCtrl]);
     next.forEach((field, value) {
+      if (pathEdited && (field == _groupCtrl || field == _subgroupCtrl)) return;
       if (_dirty && field.text != _fields[field]) return;
       if (field.text != value) field.text = value;
     });
@@ -3496,10 +3632,20 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
   @override
   void didUpdateWidget(covariant _PresetFullEditorPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Reopening a restored preset after explicitly discarding its recovered
+    // draft can reuse the original key.
+    if (oldWidget.recovered && !widget.recovered) _dirty = false;
+    final edit = widget.categoryEdit;
+    if (_dirty && edit != null && oldWidget.categoryEdit != edit) {
+      final (group, child) = edit.apply(_groupCtrl.text, _subgroupCtrl.text);
+      if (_groupCtrl.text != group) _groupCtrl.text = group ?? '';
+      if (_subgroupCtrl.text != child) _subgroupCtrl.text = child ?? '';
+    }
     // A move or sync can update the open preset. Keep the local edits and
     // refresh untouched fields, including category, from the new version.
     if (oldWidget.preset != widget.preset ||
-        oldWidget.category != widget.category) {
+        oldWidget.category != widget.category ||
+        oldWidget.subgroup != widget.subgroup) {
       _loadFields(oldWidget.preset);
     }
   }
@@ -3522,18 +3668,28 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
       return;
     }
     final base = widget.preset ?? const Preset(id: '', name: '');
-    final isNew = widget.isNewDraft;
+    final isNew = widget.isNewDraft && !widget.recovered;
     bool changed(TextEditingController field) =>
         isNew || field.text != _fields[field];
     String? edit(TextEditingController field) =>
         changed(field) ? field.text.trim() : null;
-    final group = edit(_groupCtrl);
+    final group = widget.recovered ? _groupCtrl.text.trim() : edit(_groupCtrl);
+    final subgroup =
+        widget.recovered || changed(_groupCtrl) || changed(_subgroupCtrl)
+        ? _subgroupCtrl.text.trim()
+        : null;
     final seed = edit(_seedCtrl);
+    final saveCopy =
+        widget.recovered || (!isNew && !c.presets.any((p) => p.id == base.id));
     final saved = c.upsertPreset(
       base.copyWith(
+        id: saveCopy ? '' : null,
+        createdAt: saveCopy ? DateTime.now().millisecondsSinceEpoch : null,
         name: edit(_nameCtrl),
         group: group,
         clearGroup: group == '',
+        subgroup: subgroup,
+        clearSubgroup: group == '' || subgroup == '',
         pinned: _pinned,
         style: edit(_styleCtrl),
         prompt: edit(_promptCtrl),
@@ -3599,7 +3755,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
       );
     }
 
-    final p = widget.preset;
+    final p = widget.isNewDraft ? null : widget.preset;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3643,10 +3799,19 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.recovered)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(
+                      zh ? '原预设已删除。保存将创建一个新预设。' : 'The original preset was deleted. Saving creates a new preset.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
                 ResponsivePair(
                   minRowWidth: 380,
                   spacing: 8,
                   secondFlex: 1,
+                  rowAlignment: CrossAxisAlignment.start,
                   first: TextField(
                     controller: _nameCtrl,
                     decoration: InputDecoration(
@@ -3654,9 +3819,10 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     ),
                     onChanged: (_) => setState(_markDirty),
                   ),
-                  second: PresetCategoryField(
+                  second: PresetCategoryFields(
                     controller: c,
                     textController: _groupCtrl,
+                    subgroupController: _subgroupCtrl,
                     onChanged: (_) => setState(_markDirty),
                   ),
                 ),
@@ -3944,18 +4110,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   children: [
                     IconButton(
                       tooltip: zh ? '删除预设' : 'Delete',
-                      onPressed: () {
-                        final removed = c.deletePreset(p.id);
-                        widget.onDeleted();
-                        if (removed != null) {
-                          showDeleteUndo(
-                            context,
-                            name: removed.name,
-                            zh: zh,
-                            onUndo: () => c.restorePreset(removed),
-                          );
-                        }
-                      },
+                      onPressed: () => widget.onDelete(p),
                       icon: Icon(
                         Icons.delete_outline,
                         size: 17,
@@ -3980,7 +4135,11 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                 onPressed: _save,
                 icon: const Icon(Icons.check_rounded, size: 15),
                 label: Text(
-                  _dirty ? (zh ? '保存修改 *' : 'Save *') : (zh ? '保存预设' : 'Save'),
+                  widget.recovered
+                      ? (zh ? '另存为新预设' : 'Save as new preset')
+                      : _dirty
+                      ? (zh ? '保存修改 *' : 'Save *')
+                      : (zh ? '保存预设' : 'Save'),
                 ),
               ),
             ],

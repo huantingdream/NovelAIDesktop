@@ -210,6 +210,56 @@ void main() {
     expect(app.activeStoryText, endsWith('雾散了。'));
   });
 
+  test(
+    'A tokenizer correction cannot send only the role template after a script',
+    () async {
+      app.updateStoryConfig(
+        _model.copyWith(
+          optionsByModel: {
+            NaiTextModel.xialong: StoryModelOptions(
+              contextTokens: 2048,
+              systemPrompt: '风' * 700,
+            ),
+          },
+        ),
+      );
+      final story = '🌊' * 3000 + _end;
+      app.importStoryText(title: '海', content: story);
+      const script = StoryScript(
+        id: 'guard',
+        name: 'Guard',
+        enabled: true,
+        source: """
+        api.v1.hooks.register('onBeforeContextBuild', p => ({
+          storyText: p.storyText
+        }));
+      """,
+      );
+      app.saveStoryScript(script);
+      app.saveStoryScript(script); // Enable after import.
+      service.measured = 8500;
+      await app.continueStory();
+      expect(service.counts.single, endsWith(_end));
+      expect(service.excerpts, isEmpty);
+      expect(service.prompts, isEmpty);
+      expect(app.storyError, contains('没有可发送的上下文'));
+      expect(app.activeStoryText, story);
+      expect(app.storyEvents, isEmpty);
+      expect(app.canUndoStory, isFalse);
+
+      service.counts.clear();
+      service.measured = 2700;
+      await app.continueStory();
+      expect(app.storyError, isNull);
+      expect(service.prompts.single, startsWith('[gMASK]<sop><|system|>'));
+      expect(service.prompts.single, endsWith(_end));
+      expect(
+        service.prompts.single.length,
+        lessThan(service.counts.single.length),
+      );
+    },
+  );
+
   test('Context scripts never expose the original text to an external summarizer or tokenizer', () async {
     app.importStoryText(title: '风', content: '保持私密。' * 1800 + _end);
     const filter = StoryScript(

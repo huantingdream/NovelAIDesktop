@@ -77,6 +77,17 @@ class AssembledStoryContext {
         limit - StoryContextBuilder.estimateTokens(prefill),
         tail: true,
       );
+      // A tokenizer correction can leave room for only the role template.
+      // Signal an exhausted budget instead of sending an empty continuation.
+      if (tail.trim().isEmpty) {
+        return const AssembledStoryContext(
+          promptText: '',
+          triggeredLorebook: [],
+          estimatedTokens: 0,
+          trimmedPrefix: true,
+          inputLimit: 0,
+        );
+      }
       text = '$prefill$tail';
       tokens = StoryContextBuilder.estimateTokens(text);
     }

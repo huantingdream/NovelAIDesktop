@@ -89,12 +89,14 @@ class StudioSnapshot {
     required this.config,
     required this.blocks,
     this.characterBlocks = const [],
+    this.presetName = '',
     required this.label,
   });
 
   final GenerationConfig config;
   final List<PromptBlock> blocks;
   final List<List<PromptBlock>> characterBlocks;
+  final String presetName;
   final String label;
 }
 
@@ -176,6 +178,7 @@ class AppController extends ChangeNotifier {
   bool _showStoryInspectorPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
   String? _studioPresetCategory;
+  String? _studioPresetSubgroup;
   int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
   int _settingsTabIndex = 0; // 0: Appearance, 1: Save & Drive, 2: AI, 3: Network & Backup, 4: Workflow
 
@@ -1460,6 +1463,8 @@ class AppController extends ChangeNotifier {
     _storyUndoStack.clear();
     _storyRedoStack.clear();
     _lastStoryContinuationPrevContent = null;
+    _lastStoryGuidance = '';
+    _stoppedStory = null;
   }
 
   void _pushStoryUndo(
@@ -1468,6 +1473,7 @@ class AppController extends ChangeNotifier {
     String layoutId = '',
     bool artOnly = false,
   }) {
+    _lastStoryContinuationPrevContent = null;
     if (!artOnly &&
         appended.isEmpty &&
         _storyUndoStack.isNotEmpty &&
@@ -1732,10 +1738,10 @@ class AppController extends ChangeNotifier {
     bool notify = true,
     bool immediatePersist = false,
   }) {
-    if (rememberPreviousText &&
-        activeStory.id == next.id &&
-        activeStory.book != next.book) {
-      _pushStoryUndo(activeStory.book);
+    if (activeStory.id != next.id) {
+      _clearStoryUndoHistory();
+    } else if (activeStory.book != next.book) {
+      if (rememberPreviousText) _pushStoryUndo(activeStory.book);
       _lastStoryContinuationPrevContent = null;
     }
     final now = _nextEdit(next.updatedAtMs);
@@ -1853,6 +1859,7 @@ class AppController extends ChangeNotifier {
 
   void undoLastStoryContinuation() {
     if (_storyUndoStack.isEmpty || _isGeneratingStory) return;
+    _lastStoryContinuationPrevContent = null;
     final currentContent = activeStory.book;
     final prev = _storyUndoStack.removeLast();
     _storyRedoStack.add(
@@ -1870,6 +1877,7 @@ class AppController extends ChangeNotifier {
 
   void redoLastStoryChange() {
     if (_storyRedoStack.isEmpty || _isGeneratingStory) return;
+    _lastStoryContinuationPrevContent = null;
     final currentContent = activeStory.book;
     final next = _storyRedoStack.removeLast();
     _storyUndoStack.add(
@@ -1926,25 +1934,11 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> retryLastStoryContinuation() async {
-    final prev =
-        _lastStoryContinuationPrevContent ??
-        (_storyUndoStack.isNotEmpty ? _storyUndoStack.last.book : null);
-    if (prev == null || _isGeneratingStory) return;
-    if (_lastStoryContinuationPrevContent != null) {
-      _storyProgress[activeStory.id] = storyProgress.select(
-        _lastStoryContinuationChapterId,
-      );
-      // _restoreBook advances the revision, so continueStory cannot identify
-      // the original undo point by reference after a retry.
-      if (identical(_storyUndoStack.lastOrNull?.book, prev)) {
-        _storyUndoStack.removeLast();
-      }
-    }
-    updateActiveStory(
-      activeStory.copyWith(book: _restoreBook(prev)),
-      bumpContentVersion: true,
-    );
-    await continueStory(guidance: _lastStoryGuidance);
+    if (_isGeneratingStory) return;
+    flushStoryEdits?.call();
+    final prev = _lastStoryContinuationPrevContent;
+    if (prev == null) return;
+    await _continueStory(guidance: _lastStoryGuidance, retry: prev);
   }
 
   String continuationGuidance(String guidance) {
@@ -1954,14 +1948,28 @@ class AppController extends ChangeNotifier {
         : clean;
   }
 
-  Future<void> continueStory({String guidance = ''}) async {
+  Future<void> continueStory({String guidance = ''}) =>
+      _continueStory(guidance: guidance);
+
+  Future<void> _continueStory({
+    required String guidance,
+    StoryBook? retry,
+  }) async {
     if (_isGeneratingStory) return;
-    final resumeXialong = canResumeXialong;
-    var cleanGuidance = continuationGuidance(guidance);
+    final resumeXialong = retry == null && canResumeXialong;
+    var cleanGuidance = retry == null
+        ? continuationGuidance(guidance)
+        : guidance;
     _stoppedStory = null;
-    final chapterId = activeChapterId;
-    final original = activeStory.book.chapter(chapterId);
-    final current = storyForModel(activeStory);
+    final chapterId = retry == null
+        ? activeChapterId
+        : _lastStoryContinuationChapterId;
+    final before = retry ?? activeStory.book;
+    final original = before.chapter(chapterId);
+    final current = storyForModel(
+      retry == null ? activeStory : activeStory.copyWith(book: retry),
+      chapterId: chapterId,
+    );
     if (current.content.trim().isEmpty &&
         cleanGuidance.isEmpty &&
         !(current.continuity?.previous.any(
@@ -1981,9 +1989,7 @@ class AppController extends ChangeNotifier {
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
     final undoBefore = _storyUndoStack.lastOrNull;
-    _pushStoryUndo(activeStory.book);
-    _lastStoryContinuationPrevContent = activeStory.book;
-    _lastStoryContinuationChapterId = chapterId;
+    if (retry == null) _pushStoryUndo(before);
     _lastStoryGuidance = cleanGuidance;
 
     final config = storyRequestConfig(current);
@@ -2003,8 +2009,10 @@ class AppController extends ChangeNotifier {
         _storyConfig.model != config.model ||
         (custom && profile != activeAiProfile) ||
         activeStory.id != workingDoc.id ||
-        activeChapterId != chapterId ||
-        activeStoryText != appliedContent;
+        (retry != null
+            ? !identical(_lastStoryContinuationPrevContent, retry)
+            : activeChapterId != chapterId ||
+                  activeStoryText != appliedContent);
     notifyListeners();
 
     final scripts = _storyScripts
@@ -2040,10 +2048,12 @@ class AppController extends ChangeNotifier {
           content: '${workingDoc.content}$sep$action\n\n',
         );
         appliedContent = workingDoc.content;
-        updateActiveStory(
-          editStoryText(activeStory, chapterId, workingDoc.content),
-          bumpContentVersion: true,
-        );
+        if (retry == null) {
+          updateActiveStory(
+            editStoryText(activeStory, chapterId, workingDoc.content),
+            bumpContentVersion: true,
+          );
+        }
       }
       final customAdventure =
           workingDoc.adventureMode && cleanGuidance.isNotEmpty;
@@ -2139,6 +2149,12 @@ class AppController extends ChangeNotifier {
         if (clean.isEmpty) continue;
         receivedAny = true;
         buffer = _appendStoryChunk(buffer, clean);
+        // Keep the last successful draft visible and persisted until a
+        // replacement has finished, including any automatically split chapters.
+        if (retry != null) {
+          if (stale()) return;
+          continue;
+        }
         final nowMs = DateTime.now().millisecondsSinceEpoch;
         if (nowMs - lastEmitMs >= 45) {
           lastEmitMs = nowMs;
@@ -2161,7 +2177,16 @@ class AppController extends ChangeNotifier {
         }
       }
       if (receivedAny) {
-        if (!_applyStreamingStoryBuffer(
+        if (retry != null) {
+          if (stale()) return;
+          final replacement = editStoryText(
+            activeStory.copyWith(book: _restoreBook(retry)),
+            chapterId,
+            buffer,
+          );
+          _storyProgress[current.id] = storyProgress.select(chapterId);
+          updateActiveStory(replacement, bumpContentVersion: true);
+        } else if (!_applyStreamingStoryBuffer(
           workingDoc.id,
           chapterId,
           appliedContent,
@@ -2200,6 +2225,11 @@ class AppController extends ChangeNotifier {
         }
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
+          if (activeStory.id == workingDoc.id &&
+              identical(_storyUndoStack.lastOrNull?.book, before)) {
+            _lastStoryContinuationPrevContent = before;
+            _lastStoryContinuationChapterId = chapterId;
+          }
           final modelLabel = custom
               ? (profile?.model ?? 'custom-ai')
               : config.model.id;
@@ -2216,7 +2246,8 @@ class AppController extends ChangeNotifier {
         }
       } else if (!stale()) {
         final label = custom ? 'AI' : config.model.enLabel;
-        if (!custom &&
+        if (retry == null &&
+            !custom &&
             config.model == NaiTextModel.xialong &&
             runner == null &&
             !stale()) {
@@ -2252,7 +2283,12 @@ class AppController extends ChangeNotifier {
       if (stale()) return;
       _storyError = e.message;
       _storyNeedsSubscriptionHint = e.needsSubscription;
-      if (e.stoppedBeforeText &&
+      if (retry != null && e.stoppedBeforeText) {
+        _storyError = strings.t(
+          '重写没有返回新正文，已保留原文。可以再点「重写上段」。',
+          'No replacement was returned. Your previous text is intact. You can try Retry again.',
+        );
+      } else if (e.stoppedBeforeText &&
           !custom &&
           config.model == NaiTextModel.xialong) {
         _stoppedStory = (
@@ -2390,8 +2426,7 @@ class AppController extends ChangeNotifier {
 
   void returnToStoryStudio({String? storyId}) {
     if (storyId != null && _stories.any((s) => s.id == storyId)) {
-      _activeStoryId = storyId;
-      _storyContentVersion++;
+      selectStory(storyId);
     }
     _destination = AppDestination.studio;
     _studioMode = StudioWorkspaceMode.story;
@@ -2448,7 +2483,6 @@ class AppController extends ChangeNotifier {
       appended: inserted.map((e) => e.id).toSet(),
       artOnly: true,
     );
-    _lastStoryContinuationPrevContent = null;
     updateActiveStory(
       story.copyWith(
         illustrations: [...inserted, ...story.illustrations],
@@ -2692,6 +2726,7 @@ class AppController extends ChangeNotifier {
 
   void _captureUndo(String label) {
     _undoSnapshot = StudioSnapshot(
+      presetName: _activePresetName,
       config: _config,
       blocks: List<PromptBlock>.from(_promptBlocks),
       characterBlocks: _characterPromptBlocks
@@ -2704,6 +2739,7 @@ class AppController extends ChangeNotifier {
   void undoStudioChange() {
     final snap = _undoSnapshot;
     if (snap == null) return;
+    _activePresetName = snap.presetName;
     _config = snap.config;
     _promptBlocks = List<PromptBlock>.from(snap.blocks);
     _characterPromptBlocks = snap.characterBlocks
@@ -3118,6 +3154,12 @@ class AppController extends ChangeNotifier {
     }
 
     final snapshotConfig = edit?.effective ?? _config;
+    final batchPresetName = _activePresetName.isEmpty
+        ? '默认'
+        : _activePresetName;
+    final uploadTarget = _drive.isConnected && _drive.uploadImages
+        ? _uploadOwner
+        : null;
     final images = edit?.inputs ?? _studioImages;
     final service = _imageService;
     final token = _novelAiToken;
@@ -3151,11 +3193,7 @@ class AppController extends ChangeNotifier {
       int index,
     ) async {
       final archive = _archive;
-      final copies = _GeneratedCopies(
-        batchId,
-        index,
-        _activePresetName.isEmpty ? '默认' : _activePresetName,
-      );
+      final copies = _GeneratedCopies(batchId, index, batchPresetName);
       if (archive.autoSave) {
         try {
           await _saveGeneratedPng(rawItem, copies, archive);
@@ -3165,7 +3203,12 @@ class AppController extends ChangeNotifier {
       }
       final item = rawItem.copyWith(savedPath: copies.path);
       _generatedCopies[item] = copies;
-      if (_drive.isConnected && _drive.uploadImages) {
+      // Rendering and local disk writes can both outlive an account switch.
+      if (currentSession() &&
+          uploadTarget != null &&
+          _drive.isConnected &&
+          _drive.uploadImages &&
+          uploadTarget == _uploadOwner) {
         final relPath = ImageArchiveService.buildRelativePath(
           dirTemplate: archive.dirTemplate,
           fileTemplate: archive.fileTemplate,
@@ -3175,7 +3218,7 @@ class AppController extends ChangeNotifier {
           index: index,
           seed: item.seed,
         );
-        copies.owner = _uploadOwner;
+        copies.owner = uploadTarget;
         copies.upload = _uploadPngToDriveInBackground(relPath, item, copies);
       }
       return item;
@@ -4163,17 +4206,33 @@ class AppController extends ChangeNotifier {
 
   // Both Studio save buttons use the dock's current filter. This is view
   // state only, and a category removed during sync must no longer filter.
-  String? get studioPresetCategory {
+  String? get studioPresetCategory => _studioPresetCategory;
+  String? get studioPresetSubgroup => _studioPresetSubgroup;
+
+  void _validatePresetFilter() {
     final group = _studioPresetCategory;
-    if (group == null || group.isEmpty) return group;
-    return _presets.any((p) => p.group?.trim() == group) ? group : null;
+    if (group == null || group.isEmpty) {
+      _studioPresetSubgroup = null;
+      return;
+    }
+    final members = _presets.where((p) => p.group?.trim() == group);
+    if (members.isEmpty) {
+      _studioPresetCategory = null;
+      _studioPresetSubgroup = null;
+    } else if (_studioPresetSubgroup != null &&
+        !members.any((p) => (p.subgroup ?? '') == _studioPresetSubgroup)) {
+      _studioPresetSubgroup = null;
+    }
   }
 
-  void setStudioPresetCategory(String? category) {
-    final next = category?.trim();
-    if (next == _studioPresetCategory) return;
-    _studioPresetCategory = next;
-    notifyListeners();
+  void setStudioPresetCategory(String? category, [String? subgroup]) {
+    final old = (_studioPresetCategory, _studioPresetSubgroup);
+    _studioPresetCategory = category?.trim();
+    _studioPresetSubgroup = subgroup?.trim();
+    _validatePresetFilter();
+    if (old != (_studioPresetCategory, _studioPresetSubgroup)) {
+      notifyListeners();
+    }
   }
 
   // The existing group field is shared with the Chrome extension and Drive.
@@ -4186,22 +4245,41 @@ class AppController extends ChangeNotifier {
           .toList()
         ..sort();
 
-  /// A null category includes all presets. An empty one selects ungrouped items.
+  List<String> presetSubgroups(String category) {
+    final group = category.trim();
+    if (group.isEmpty) return const [];
+    return _presets
+        .where((p) => p.group?.trim() == group)
+        .map((p) => p.subgroup?.trim() ?? '')
+        .where((name) => name.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+  }
+
+  /// Null includes all items at that level. An empty string selects only
+  /// items with no category, or a parent category's direct members.
   List<Preset> filterPresets({
     String? category,
+    String? subgroup,
     String query = '',
     bool pinnedOnly = false,
   }) {
     final group = category?.trim();
+    final child = subgroup?.trim();
     final q = query.trim().toLowerCase();
     bool matches(String text) => text.toLowerCase().contains(q);
     return _presets.where((p) {
       if (pinnedOnly && !p.pinned) return false;
       final current = p.group?.trim() ?? '';
       if (group != null && current != group) return false;
+      final sub = p.subgroup?.trim() ?? '';
+      if (child != null && sub != child) return false;
       return q.isEmpty ||
           matches(p.name) ||
           matches(current) ||
+          matches(sub) ||
+          (sub.isNotEmpty && matches('$current / $sub')) ||
           matches(p.style) ||
           matches(p.prompt) ||
           matches(p.quality) ||
@@ -4223,21 +4301,45 @@ class AppController extends ChangeNotifier {
     ),
   );
 
-  int movePresetsToCategory(Iterable<String> ids, String? category) {
+  int movePresetsToCategory(
+    Iterable<String> ids,
+    String? category, {
+    String? subgroup,
+  }) {
     final selected = ids.toSet();
     if (selected.isEmpty) return 0;
-    final target = category?.trim() ?? '';
+    final group = category?.trim() ?? '';
+    final child = group.isEmpty ? '' : subgroup?.trim() ?? '';
+    return _changePresetGroups(
+      (p) => selected.contains(p.id),
+      group,
+      (_) => child,
+    );
+  }
+
+  // Apply a move or rename atomically, keeping each preset's own revision.
+  int _changePresetGroups(
+    bool Function(Preset) matches,
+    String group,
+    String Function(Preset) subgroup, {
+    VoidCallback? updateFilter,
+  }) {
     List<Preset>? updated;
     var moved = 0;
     for (var i = 0; i < _presets.length; i++) {
       final p = _presets[i];
-      if (!selected.contains(p.id) || (p.group?.trim() ?? '') == target) {
+      if (!matches(p)) continue;
+      final child = subgroup(p);
+      if ((p.group?.trim() ?? '') == group &&
+          (p.subgroup?.trim() ?? '') == child) {
         continue;
       }
       updated ??= List.of(_presets);
       updated[i] = p.copyWith(
-        group: target,
-        clearGroup: target.isEmpty,
+        group: group,
+        clearGroup: group.isEmpty,
+        subgroup: child,
+        clearSubgroup: child.isEmpty,
         updatedAt: _nextPresetEdit(p),
       );
       _deletedPresetIds.remove(p.id);
@@ -4245,13 +4347,12 @@ class AppController extends ChangeNotifier {
     }
     if (updated == null) return 0;
     _presets = updated;
+    updateFilter?.call();
+    _validatePresetFilter();
     notifyListeners();
     unawaited(_persist());
     return moved;
   }
-
-  Iterable<String> _presetIdsInGroup(String group) =>
-      _presets.where((p) => p.group?.trim() == group).map((p) => p.id);
 
   bool renamePresetCategory(String name, String newName) {
     final from = name.trim();
@@ -4259,16 +4360,50 @@ class AppController extends ChangeNotifier {
     if (from.isEmpty ||
         to.isEmpty ||
         from == to ||
-        _presets.any((p) => p.group?.trim() == to)) {
+        presetCategories.contains(to)) {
       return false;
     }
-    return movePresetsToCategory(_presetIdsInGroup(from), to) > 0;
+    return _changePresetGroups(
+          (p) => p.group?.trim() == from,
+          to,
+          (p) => p.subgroup?.trim() ?? '',
+          updateFilter: () {
+            if (_studioPresetCategory == from) _studioPresetCategory = to;
+          },
+        ) >
+        0;
   }
 
   bool deletePresetCategory(String name) {
     final from = name.trim();
     if (from.isEmpty) return false;
-    return movePresetsToCategory(_presetIdsInGroup(from), null) > 0;
+    return _changePresetGroups((p) => p.group?.trim() == from, '', (_) => '') >
+        0;
+  }
+
+  bool renamePresetSubgroup(String category, String name, String newName) {
+    final to = newName.trim();
+    if (to.isEmpty || presetSubgroups(category).contains(to)) return false;
+    return _changePresetSubgroup(category.trim(), name.trim(), to);
+  }
+
+  bool deletePresetSubgroup(String category, String name) =>
+      _changePresetSubgroup(category.trim(), name.trim(), '');
+
+  bool _changePresetSubgroup(String group, String from, String to) {
+    if (group.isEmpty || from.isEmpty || from == to) return false;
+    return _changePresetGroups(
+          (p) => p.group?.trim() == group && p.subgroup?.trim() == from,
+          group,
+          (_) => to,
+          updateFilter: () {
+            if (_studioPresetCategory == group &&
+                _studioPresetSubgroup == from) {
+              _studioPresetSubgroup = to;
+            }
+          },
+        ) >
+        0;
   }
 
   Preset upsertPreset(Preset preset) {
@@ -4278,11 +4413,14 @@ class AppController extends ChangeNotifier {
     final current = idx < 0 ? null : _presets[idx];
     final now = _nextPresetEdit(preset, previous: current?.updatedAt);
     final group = preset.group?.trim() ?? '';
+    final subgroup = group.isEmpty ? '' : preset.subgroup?.trim() ?? '';
     final clean = preset.copyWith(
       id: preset.id.isEmpty ? _uuid.v4() : preset.id,
       name: preset.name.trim().isEmpty ? '未命名预设' : preset.name.trim(),
       group: group,
       clearGroup: group.isEmpty,
+      subgroup: subgroup,
+      clearSubgroup: subgroup.isEmpty,
       createdAt:
           current?.createdAt ??
           preset.createdAt ??
@@ -4300,6 +4438,7 @@ class AppController extends ChangeNotifier {
     } else {
       _presets = [clean, ..._presets];
     }
+    _validatePresetFilter();
     notifyListeners();
     unawaited(_persist());
     return clean;
@@ -4309,6 +4448,7 @@ class AppController extends ChangeNotifier {
     ParsedPngMeta meta, {
     required String fileName,
     String? group,
+    String? subgroup,
   }) {
     final name = fileName
         .replaceFirst(RegExp(r'\.png$', caseSensitive: false), '')
@@ -4318,6 +4458,7 @@ class AppController extends ChangeNotifier {
         meta,
         name: name.isEmpty ? strings.t('PNG 预设', 'PNG Preset') : name,
         group: group,
+        subgroup: subgroup,
       ),
     );
   }
@@ -4333,7 +4474,12 @@ class AppController extends ChangeNotifier {
     return source.trim() == joined ? null : source.trim();
   }
 
-  Preset _pngPreset(ParsedPngMeta meta, {String name = '', String? group}) {
+  Preset _pngPreset(
+    ParsedPngMeta meta, {
+    String name = '',
+    String? group,
+    String? subgroup,
+  }) {
     final parts = PromptTools.splitPromptParts(meta.prompt);
     // Whitelist generation settings only. Image bytes and reference data in
     // rawComment never enter a preset, a portable backup or Drive sync.
@@ -4341,6 +4487,7 @@ class AppController extends ChangeNotifier {
       id: '',
       name: name,
       group: group,
+      subgroup: subgroup,
       style: parts.style,
       prompt: parts.prompt,
       quality: parts.quality,
@@ -4375,13 +4522,18 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  Preset createPresetFromStudio({required String name, String? group}) {
+  Preset createPresetFromStudio({
+    required String name,
+    String? group,
+    String? subgroup,
+  }) {
     final parts = PromptTools.splitPromptParts(_config.prompt);
     final now = DateTime.now().millisecondsSinceEpoch;
     final p = Preset(
       id: _uuid.v4(),
       name: name.trim().isEmpty ? '未命名预设' : name.trim(),
-      group: group?.trim().isEmpty == true ? null : group?.trim(),
+      group: group,
+      subgroup: subgroup,
       style: parts.style,
       prompt: parts.prompt,
       quality: parts.quality,
@@ -4422,6 +4574,7 @@ class AppController extends ChangeNotifier {
     if (idx < 0) return null;
     final removed = _presets[idx];
     _presets = List.of(_presets)..removeAt(idx);
+    _validatePresetFilter();
     _deletedPresetIds[id] = _nextPresetEdit(removed);
     notifyListeners();
     unawaited(_persist());
@@ -5825,6 +5978,7 @@ class AppController extends ChangeNotifier {
     _workflow = next.workflow;
     _generationDefaults = next.generationDefaults;
     _presets = List.of(next.presets);
+    _validatePresetFilter();
     _snippets = List.of(next.snippets);
     _categories = List.of(next.categories);
     _deletedCategoryNames
@@ -6252,6 +6406,7 @@ class AppController extends ChangeNotifier {
     );
     if (prRes.removedCount > 0) {
       _presets = prRes.presets;
+      _validatePresetFilter();
       _deletedPresetIds = prRes.deletedIds;
       removed += prRes.removedCount;
     }
@@ -6847,29 +7002,56 @@ class AppController extends ChangeNotifier {
       _generationDefaults = parsed.generationDefaults;
     }
 
-    final existingPresetIds = _presets.map((e) => e.id).toSet();
-    final mergedPresets = [..._presets];
-    for (final p in parsed.presets) {
-      if (!existingPresetIds.contains(p.id)) {
-        mergedPresets.add(p);
+    // Manual import only adds missing IDs. Restoring a locally deleted item
+    // is a new edit so a peer's copy of our old deletion cannot remove it.
+    ({List<T> items, Map<String, int> deleted}) importMissing<T>(
+      List<T> local,
+      List<T> incoming,
+      Map<String, int> tombstones,
+      String Function(T) id,
+      int? Function(T) updated,
+      T Function(T, int) stamp,
+    ) {
+      final seen = local.map(id).toSet();
+      final items = [...local];
+      final deleted = Map.of(tombstones);
+      for (final item in incoming) {
+        final key = id(item);
+        if (!seen.add(key)) continue;
+        final removedAt = deleted.remove(key);
+        items.add(
+          removedAt == null
+              ? item
+              : stamp(item, _nextEdit(max(removedAt, updated(item) ?? 0))),
+        );
       }
+      return (items: items, deleted: deleted);
     }
 
-    final existingSnippetIds = _snippets.map((e) => e.id).toSet();
-    final mergedSnippets = [..._snippets];
-    for (final s in parsed.snippets) {
-      if (!existingSnippetIds.contains(s.id)) {
-        mergedSnippets.add(s);
-      }
-    }
+    final mergedPresets = importMissing(
+      _presets,
+      parsed.presets,
+      _deletedPresetIds,
+      (p) => p.id,
+      (p) => p.updatedAt,
+      (p, t) => p.copyWith(updatedAt: t),
+    );
+    final mergedSnippets = importMissing(
+      _snippets,
+      parsed.snippets,
+      _deletedSnippetIds,
+      (s) => s.id,
+      (s) => s.updatedAt,
+      (s, t) => s.copyWith(updatedAt: t),
+    );
 
     final dedupedSnippets = SyncDedupHelper.deduplicateSnippets(
-      mergedSnippets,
-      existingDeletedIds: _deletedSnippetIds,
+      mergedSnippets.items,
+      existingDeletedIds: mergedSnippets.deleted,
     );
     final dedupedPresets = SyncDedupHelper.deduplicatePresets(
-      mergedPresets,
-      existingDeletedIds: _deletedPresetIds,
+      mergedPresets.items,
+      existingDeletedIds: mergedPresets.deleted,
     );
 
     final mergedCats = SnippetTreeHelper.allCategories(
@@ -6877,21 +7059,22 @@ class AppController extends ChangeNotifier {
       [..._categories, ...parsed.categories],
     );
 
-    final existingStoryIds = _stories.map((e) => e.id).toSet();
-    final mergedStories = [..._stories];
-    for (final st in parsed.stories) {
-      if (!existingStoryIds.contains(st.id)) {
-        mergedStories.add(st);
-      }
-    }
-
-    final existingColIds = _galleryCollections.map((e) => e.id).toSet();
-    final mergedCols = [..._galleryCollections];
-    for (final col in parsed.galleryCollections) {
-      if (!existingColIds.contains(col.id)) {
-        mergedCols.add(col);
-      }
-    }
+    final mergedStories = importMissing(
+      _stories,
+      parsed.stories,
+      _deletedStoryIds,
+      (s) => s.id,
+      (s) => s.updatedAtMs,
+      (s, t) => s.copyWith(updatedAtMs: t),
+    );
+    final mergedCols = importMissing(
+      _galleryCollections,
+      parsed.galleryCollections,
+      _deletedGalleryCollectionIds,
+      (g) => g.id,
+      (g) => g.updatedAtMs,
+      (g, t) => g.copyWith(updatedAtMs: t),
+    );
     final mergedGalleryMap = <String, List<String>>{
       for (final e in _galleryImageCollections.entries)
         SyncDedupHelper.normalizeGalleryImageKey(e.key): List<String>.from(
@@ -6920,9 +7103,9 @@ class AppController extends ChangeNotifier {
       }
     }
     final dedupedGc = SyncDedupHelper.deduplicateGalleryCollections(
-      mergedCols,
+      mergedCols.items,
       imageCollections: mergedGalleryMap,
-      existingDeletedIds: _deletedGalleryCollectionIds,
+      existingDeletedIds: mergedCols.deleted,
     );
 
     final eventMap = {for (final e in _usageEvents) e.id: e};
@@ -6936,12 +7119,14 @@ class AppController extends ChangeNotifier {
     }
 
     _presets = dedupedPresets.presets;
+    _validatePresetFilter();
     _deletedPresetIds = dedupedPresets.deletedIds;
     _snippets = dedupedSnippets.snippets;
     _deletedSnippetIds = dedupedSnippets.deletedIds;
     _categories = mergedCats;
     _deletedCategoryNames.removeAll(mergedCats.map((c) => c.name));
-    _stories = mergedStories;
+    _stories = mergedStories.items;
+    _deletedStoryIds = mergedStories.deleted;
     _galleryCollections = dedupedGc.collections;
     _deletedGalleryCollectionIds = dedupedGc.deletedIds;
     _galleryImageCollections = dedupedGc.imageCollections;

@@ -147,9 +147,15 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     }
   }
 
-  bool _isCurrentStory(AppController c, String id, {String? originalText}) {
+  bool _isCurrentStory(
+    AppController c,
+    String id, {
+    String? chapterId,
+    String? originalText,
+  }) {
     if (!mounted || !identical(c, widget.controller)) return false;
     if (c.activeStory.id == id &&
+        (chapterId == null || c.activeChapterId == chapterId) &&
         (originalText == null ||
             (c.activeStoryText == originalText &&
                 _contentCtrl.text == originalText))) {
@@ -588,6 +594,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     _flushPendingEdits();
     final c = widget.controller;
     final storyId = c.activeStory.id;
+    final chapterId = c.activeChapterId;
     final zh = c.strings.zh;
     final full = _contentCtrl.text;
     if (full.trim().isEmpty) {
@@ -602,17 +609,29 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     int end = full.length;
     final sel = _contentCtrl.selection;
     if (sel.isValid && !sel.isCollapsed) {
-      start = sel.start.clamp(0, full.length);
-      end = sel.end.clamp(0, full.length);
+      start = safeStoryOffset(full, sel.start);
+      end = safeStoryOffset(full, sel.end);
     } else {
-      // Default to the last non-empty paragraph
+      // A single line break separates many imported novel paragraphs. A
+      // manual chapter split may have no surrounding line breaks at all.
       final trimmedRight = full.trimRight();
-      final lastBreak = trimmedRight.lastIndexOf('\n\n');
-      start = lastBreak >= 0 ? lastBreak + 2 : 0;
       end = trimmedRight.length;
+      start = trimmedRight.lastIndexOf(RegExp(r'[\r\n]')) + 1;
+      if (chapterId.isEmpty) {
+        final book = c.activeStory.book;
+        start = math.max(start, book.startOf(book.atOffset(end - 1).id));
+      }
     }
-    final original = full.substring(start, end).trim();
+    final selected = full.substring(start, end);
+    final original = selected.trim();
     if (original.isEmpty) return;
+    // Replace exactly what was previewed and sent, retaining the original
+    // indentation, paragraph separators and any selected outer whitespace.
+    start += selected.length - selected.trimLeft().length;
+    end = start + original.length;
+
+    bool current() =>
+        _isCurrentStory(c, storyId, chapterId: chapterId, originalText: full);
 
     final instrCtrl = TextEditingController(
       text: kStoryRewritePresets.first.instruction,
@@ -628,7 +647,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
           final palette = StudioPalette.of(ctx);
           Future<void> runRewrite() async {
             if (loading) return;
-            if (!_isCurrentStory(c, storyId, originalText: full)) {
+            if (!current()) {
               Navigator.pop(ctx, false);
               return;
             }
@@ -796,9 +815,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       ),
     );
 
-    if (applied == true &&
-        rewritten?.trim().isNotEmpty == true &&
-        _isCurrentStory(c, storyId, originalText: full)) {
+    if (applied == true && rewritten?.trim().isNotEmpty == true && current()) {
       final nextContent =
           '${full.substring(0, start)}${rewritten!.trim()}${full.substring(end)}';
       c.applyRewrittenStoryContent(nextContent);
@@ -3070,10 +3087,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         OutlinedButton.icon(
                           onPressed: c.isGeneratingStory || !c.canRetryStory
                               ? null
-                              : () {
-                                  _flushPendingEdits();
-                                  unawaited(c.retryLastStoryContinuation());
-                                },
+                              : () => unawaited(c.retryLastStoryContinuation()),
                           icon: const Icon(Icons.refresh_rounded, size: 15),
                           label: Text(zh ? '重写上段' : 'Retry'),
                         ),

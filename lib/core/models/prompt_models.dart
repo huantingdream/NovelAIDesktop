@@ -322,6 +322,7 @@ class Preset {
     required this.id,
     required this.name,
     this.group,
+    this._subgroup,
     this.pinned = false,
     this.style = '',
     this.prompt = '',
@@ -360,6 +361,16 @@ class Preset {
   final String id;
   final String name;
   final String? group;
+  final String? _subgroup;
+
+  /// Categories and subcategories are separate labels, never path segments.
+  String? get subgroup => _label(group) == null ? null : _label(_subgroup);
+
+  static String? _label(String? text) {
+    final name = text?.trim();
+    return name == null || name.isEmpty ? null : name;
+  }
+
   final bool pinned;
   final String style;
   final String prompt;
@@ -414,6 +425,8 @@ class Preset {
     String? name,
     String? group,
     bool clearGroup = false,
+    String? subgroup,
+    bool clearSubgroup = false,
     bool? pinned,
     String? style,
     String? prompt,
@@ -450,6 +463,10 @@ class Preset {
     int? createdAt,
     int? updatedAt,
   }) {
+    final nextGroup = clearGroup ? null : _label(group ?? this.group);
+    final nextSubgroup = clearSubgroup || nextGroup == null
+        ? null
+        : subgroup ?? (nextGroup == _label(this.group) ? this.subgroup : null);
     final editedPrompt =
         (style != null && style != this.style) ||
         (prompt != null && prompt != this.prompt) ||
@@ -457,7 +474,8 @@ class Preset {
     return Preset(
       id: id ?? this.id,
       name: name ?? this.name,
-      group: clearGroup ? null : (group ?? this.group),
+      group: nextGroup,
+      subgroup: nextSubgroup,
       pinned: pinned ?? this.pinned,
       style: style ?? this.style,
       prompt: prompt ?? this.prompt,
@@ -533,7 +551,8 @@ class Preset {
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
-    if (group != null && group!.isNotEmpty) 'group': group,
+    'group': ?_label(group),
+    'subgroup': ?subgroup,
     if (pinned) 'pinned': true,
     'values': {
       'style': style,
@@ -573,7 +592,8 @@ class Preset {
     return Preset(
       id: (json['id'] ?? '').toString(),
       name: (json['name'] ?? '').toString().trim(),
-      group: json['group']?.toString().trim(),
+      group: _label(json['group']?.toString()),
+      subgroup: json['subgroup']?.toString(),
       pinned: json['pinned'] == true,
       style: (values['style'] ?? '').toString(),
       prompt: (values['prompt'] ?? '').toString(),

@@ -159,8 +159,8 @@ class _SettingsPageState extends State<SettingsPage> {
     showStudioFeedback(
       context,
       zh
-          ? '导入成功（来源 ${summary.sourceKind}）：预设 ${summary.importedPresets} 套，词块 ${summary.importedSnippets} 条，故事 ${summary.importedStories} 篇，画廊分类 ${summary.importedGalleryCollections} 个，统计 ${summary.importedEvents} 批'
-          : 'Imported ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedStories} stories, ${summary.importedGalleryCollections} albums, ${summary.importedEvents} events',
+          ? '已合并备份（${summary.sourceKind}），保留本地同 ID 项。备份中有预设 ${summary.importedPresets} 套、词块 ${summary.importedSnippets} 条、故事 ${summary.importedStories} 篇、画廊分类 ${summary.importedGalleryCollections} 个、统计 ${summary.importedEvents} 批'
+          : 'Backup merged, keeping local items with matching IDs. Backup contained ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedStories} stories, ${summary.importedGalleryCollections} albums and ${summary.importedEvents} events.',
       duration: const Duration(milliseconds: 3500),
     );
   }

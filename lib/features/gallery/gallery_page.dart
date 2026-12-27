@@ -2999,19 +2999,20 @@ class _GalleryMetadataSection extends StatelessWidget {
       );
     }
 
-    void savePreset([String? category]) {
+    void savePreset([String? category, String? subgroup]) {
       final saved = c.createPresetFromPng(
         parsedMeta,
         fileName: fileName,
         group: category,
+        subgroup: subgroup,
       );
       showStudioFeedback(
         context,
         saved.group == null
             ? (zh ? '已存为整套预设' : 'Saved as preset')
             : (zh
-                  ? '预设已保存至「${saved.group}」'
-                  : 'Preset saved to “${saved.group}”'),
+                  ? '预设已保存至「${presetCategoryPath(saved)}」'
+                  : 'Preset saved to “${presetCategoryPath(saved)}”'),
       );
     }
 
@@ -3099,6 +3100,7 @@ class _GalleryMetadataSection extends StatelessWidget {
                   child: PresetCategoryMenuButton(
                     controller: c,
                     tooltip: zh ? '保存到预设分类' : 'Save to preset category',
+                    includeSubgroups: true,
                     icon: Icons.drive_file_move_outlined,
                     onSelected: savePreset,
                   ),

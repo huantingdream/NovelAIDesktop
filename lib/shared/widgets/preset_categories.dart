@@ -6,14 +6,22 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/theme/app_theme.dart';
 import 'studio_controls.dart';
 
-// Wrap a nullable value so dismissing the menu can't be confused with a
-// special action (all / new) or selecting Uncategorized ('').
-typedef _CategoryChoice = ({String? name});
+// Keep level names separate. Existing categories may themselves contain '/'.
+typedef _CategoryChoice = ({String? name, String? subgroup});
+typedef PresetDestination = ({String category, String subgroup});
 
-String _label(String? name, bool zh) => switch (name) {
+String presetCategoryPath(Preset p) {
+  final group = p.group?.trim() ?? '';
+  final child = p.subgroup;
+  return child == null ? group : '$group / $child';
+}
+
+String _label(String? name, bool zh, [String? subgroup]) => switch (name) {
   null => zh ? '全部分类' : 'All categories',
   '' => zh ? '未分类' : 'Uncategorized',
-  _ => name,
+  _ when subgroup == null => name,
+  _ =>
+    "$name / ${subgroup.isEmpty ? (zh ? '直属预设' : 'Direct presets') : subgroup}",
 };
 
 IconData _icon(String? name) => switch (name) {
@@ -22,73 +30,133 @@ IconData _icon(String? name) => switch (name) {
   _ => Icons.folder_open_outlined,
 };
 
+// A menu can show a single level for editing, or the whole tree for filtering
+// and saving from the gallery. Count each preset once even for large libraries.
 List<PopupMenuEntry<_CategoryChoice>> _choices(
   BuildContext context,
   AppController controller,
   String? current, {
+  String? currentSubgroup,
+  String? parent,
   bool showAll = false,
+  bool tree = false,
 }) {
   final zh = controller.strings.zh;
   final counts = <String, int>{};
+  final direct = <String, Map<String, int>>{};
   final presets = controller.presets;
   for (final preset in presets) {
     final category = preset.group?.trim() ?? '';
+    final subgroup = preset.subgroup ?? '';
     counts[category] = (counts[category] ?? 0) + 1;
+    final children = direct[category] ??= {};
+    children[subgroup] = (children[subgroup] ?? 0) + 1;
   }
   final palette = StudioPalette.of(context);
   final primary = Theme.of(context).colorScheme.primary;
-  final categories = controller.presetCategories;
   final itemHeight = DesktopPlatform.isMobile ? 48.0 : 38.0;
-  return [
-    if (!showAll)
-      PopupMenuItem(
-        value: (name: null),
-        height: itemHeight,
-        child: Row(
-          children: [
-            Icon(Icons.create_new_folder_outlined, size: 16, color: primary),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                zh ? '新建分类' : 'New category',
-                style: TextStyle(fontSize: 13, color: primary),
-              ),
-            ),
-          ],
-        ),
-      ),
-    for (final name in <String?>[if (showAll) null, '', ...categories])
-      PopupMenuItem(
-        value: (name: name),
-        height: itemHeight,
+  final childOnly = parent != null;
+  final categories = childOnly
+      ? [parent]
+      : (counts.keys.where((s) => s.isNotEmpty).toList()..sort());
+  final directLabel = zh ? '直属预设' : 'Direct presets';
+
+  PopupMenuItem<_CategoryChoice> item(
+    String? group,
+    String? child,
+    String label,
+    int? count, {
+    bool action = false,
+  }) {
+    final active = !action && group == current && child == currentSubgroup;
+    final indented = tree && child != null;
+    return PopupMenuItem<_CategoryChoice>(
+      value: (name: group, subgroup: child),
+      height: itemHeight,
+      child: Padding(
+        padding: EdgeInsets.only(left: indented ? 17 : 0),
         child: Row(
           children: [
             Icon(
-              name == current ? Icons.check_rounded : _icon(name),
+              action
+                  ? Icons.create_new_folder_outlined
+                  : active
+                  ? Icons.check_rounded
+                  : child != null
+                  ? Icons.subdirectory_arrow_right_rounded
+                  : _icon(group),
               size: 16,
-              color: name == current ? primary : palette.mutedText,
+              color: active || action ? primary : palette.mutedText,
             ),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                _label(name, zh),
+                label,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
-                  color: name == current ? primary : null,
+                  color: active || action ? primary : null,
                 ),
               ),
             ),
-            const SizedBox(width: 10),
-            Text(
-              (name == null ? presets.length : counts[name] ?? 0).toString(),
-              style: StudioFonts.monoStyle(size: 11, color: palette.mutedText),
-            ),
+            if (count != null) ...[
+              const SizedBox(width: 10),
+              Text(
+                '$count',
+                style: StudioFonts.monoStyle(
+                  size: 11,
+                  color: palette.mutedText,
+                ),
+              ),
+            ],
           ],
         ),
       ),
-  ];
+    );
+  }
+
+  final rows = <PopupMenuEntry<_CategoryChoice>>[];
+  if (showAll) {
+    rows.add(item(null, null, _label(null, zh), presets.length));
+  } else {
+    rows.add(
+      item(
+        null,
+        null,
+        childOnly
+            ? (zh ? '新建子分类' : 'New subcategory')
+            : (zh ? '新建分类' : 'New category'),
+        null,
+        action: true,
+      ),
+    );
+    // In the gallery one menu covers both levels. The second action opens
+    // the same pair of editable fields as the Studio and Library.
+    if (tree) {
+      rows.add(
+        item(null, '', zh ? '新建子分类' : 'New subcategory', null, action: true),
+      );
+    }
+  }
+  if (!childOnly) rows.add(item('', null, _label('', zh), counts[''] ?? 0));
+  for (final group in categories) {
+    final nested = direct[group] ?? const <String, int>{};
+    if (!childOnly) rows.add(item(group, null, group, counts[group]));
+    if (!tree && !childOnly) continue;
+    final children = nested.keys.where((s) => s.isNotEmpty).toList()..sort();
+    final directSelected = current == group && currentSubgroup == '';
+    if (childOnly ||
+        (showAll &&
+            (children.isNotEmpty || directSelected) &&
+            nested.containsKey(''))) {
+      rows.add(item(group, '', directLabel, nested[''] ?? 0));
+    }
+    for (final child in children) {
+      rows.add(item(group, child, child, nested[child]));
+    }
+  }
+  return rows;
 }
 
 /// The same compact filter is used in the studio dock and the library.
@@ -97,12 +165,14 @@ class PresetCategoryFilter extends StatelessWidget {
     super.key,
     required this.controller,
     required this.value,
+    this.subgroup,
     required this.onChanged,
   });
 
   final AppController controller;
   final String? value;
-  final ValueChanged<String?> onChanged;
+  final String? subgroup;
+  final void Function(String? category, String? subgroup) onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -112,7 +182,13 @@ class PresetCategoryFilter extends StatelessWidget {
     final presets = controller.presets;
     final count = value == null
         ? presets.length
-        : presets.where((p) => (p.group?.trim() ?? '') == value).length;
+        : presets
+              .where(
+                (p) =>
+                    (p.group?.trim() ?? '') == value &&
+                    (subgroup == null || (p.subgroup ?? '') == subgroup),
+              )
+              .length;
     final active = value != null;
     final fg = active ? primary : palette.mutedText;
     return PopupMenuButton<_CategoryChoice>(
@@ -120,8 +196,15 @@ class PresetCategoryFilter extends StatelessWidget {
       onOpened: _hideMobileKeyboard,
       position: PopupMenuPosition.under,
       constraints: const BoxConstraints(minWidth: 210, maxWidth: 320),
-      itemBuilder: (ctx) => _choices(ctx, controller, value, showAll: true),
-      onSelected: (choice) => onChanged(choice.name),
+      itemBuilder: (ctx) => _choices(
+        ctx,
+        controller,
+        value,
+        currentSubgroup: subgroup,
+        showAll: true,
+        tree: true,
+      ),
+      onSelected: (choice) => onChanged(choice.name, choice.subgroup),
       child: Container(
         height: DesktopPlatform.isMobile ? 40 : 32,
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -138,7 +221,7 @@ class PresetCategoryFilter extends StatelessWidget {
             const SizedBox(width: 7),
             Expanded(
               child: Text(
-                _label(value, zh),
+                _label(value, zh, subgroup),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -170,13 +253,17 @@ class PresetCategoryMenuButton extends StatelessWidget {
     super.key,
     required this.controller,
     required this.onSelected,
+    this.parent,
+    this.includeSubgroups = false,
     this.current,
     this.tooltip,
     this.icon = Icons.expand_more_rounded,
   });
 
   final AppController controller;
-  final ValueChanged<String> onSelected;
+  final void Function(String category, String? subgroup) onSelected;
+  final String? parent;
+  final bool includeSubgroups;
   final String Function()? current;
   final String? tooltip;
   final IconData icon;
@@ -191,11 +278,37 @@ class PresetCategoryMenuButton extends StatelessWidget {
       position: PopupMenuPosition.under,
       constraints: const BoxConstraints(minWidth: 210, maxWidth: 320),
       icon: Icon(icon, size: 17),
-      itemBuilder: (ctx) => _choices(ctx, controller, current?.call()),
+      itemBuilder: (ctx) => _choices(
+        ctx,
+        controller,
+        parent ?? current?.call(),
+        currentSubgroup: parent != null ? current?.call() : null,
+        parent: parent,
+        tree: includeSubgroups,
+      ),
       onSelected: (choice) async {
-        final name =
-            choice.name ?? await _showCategoryNameDialog(context, controller);
-        if (context.mounted && name != null) onSelected(name);
+        if (includeSubgroups && choice.name == null && choice.subgroup == '') {
+          final target = await _showDestinationDialog(
+            context,
+            controller,
+            count: null,
+          );
+          if (context.mounted && target != null) {
+            onSelected(target.category, target.subgroup);
+          }
+          return;
+        }
+        if (choice.name != null) {
+          onSelected(choice.name!, choice.subgroup);
+          return;
+        }
+        final name = await _showCategoryNameDialog(
+          context,
+          controller,
+          parent: parent,
+        );
+        if (!context.mounted || name == null) return;
+        onSelected(parent ?? name, parent == null ? null : name);
       },
     );
   }
@@ -232,7 +345,7 @@ class PresetCategoryField extends StatelessWidget {
         suffixIcon: PresetCategoryMenuButton(
           controller: controller,
           current: () => textController.text.trim(),
-          onSelected: (name) {
+          onSelected: (name, _) {
             if (name == textController.text) return;
             textController.value = TextEditingValue(
               text: name,
@@ -242,6 +355,107 @@ class PresetCategoryField extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// Create the first child by typing, or choose a sibling of the selected parent.
+class PresetSubgroupField extends StatelessWidget {
+  const PresetSubgroupField({
+    super.key,
+    required this.controller,
+    required this.parent,
+    required this.textController,
+    this.onChanged,
+  });
+
+  final AppController controller;
+  final String parent;
+  final TextEditingController textController;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = controller.strings.t;
+    final size = DesktopPlatform.isMobile ? 44.0 : 34.0;
+    return TextField(
+      controller: textController,
+      onChanged: onChanged,
+      decoration: InputDecoration(
+        labelText: t('预设子分类', 'Subcategory'),
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        hintText: t('留空归入主分类', 'Leave blank for direct presets'),
+        suffixIconConstraints: BoxConstraints.tightFor(
+          width: size,
+          height: size,
+        ),
+        suffixIcon: PresetCategoryMenuButton(
+          controller: controller,
+          parent: parent,
+          tooltip: t('选择预设子分类', 'Choose preset subcategory'),
+          current: () => textController.text.trim(),
+          onSelected: (group, child) {
+            if (parent != group ||
+                child == null ||
+                child == textController.text) {
+              return;
+            }
+            textController.value = TextEditingValue(
+              text: child,
+              selection: TextSelection.collapsed(offset: child.length),
+            );
+            onChanged?.call(child);
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class PresetCategoryFields extends StatelessWidget {
+  const PresetCategoryFields({
+    super.key,
+    required this.controller,
+    required this.textController,
+    required this.subgroupController,
+    this.onChanged,
+  });
+  final AppController controller;
+  final TextEditingController textController;
+  final TextEditingController subgroupController;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<TextEditingValue>(
+      valueListenable: textController,
+      builder: (ctx, value, _) {
+        final parent = value.text.trim();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            PresetCategoryField(
+              controller: controller,
+              textController: textController,
+              onChanged: (text) {
+                if (text.trim() != parent) subgroupController.clear();
+                onChanged?.call(text);
+              },
+            ),
+            if (parent.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              PresetSubgroupField(
+                key: ValueKey(parent),
+                controller: controller,
+                parent: parent,
+                textController: subgroupController,
+                onChanged: onChanged,
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }
@@ -260,6 +474,9 @@ Future<Preset?> showSaveStudioPresetDialog(
         : '${zh ? '预设' : 'Preset'} ${controller.presets.length + 1}',
   );
   final group = TextEditingController(text: initialCategory);
+  final subgroup = TextEditingController(
+    text: initialCategory == null ? null : controller.studioPresetSubgroup,
+  );
   try {
     final save = await showEditorDialog<bool>(
       context: context,
@@ -280,9 +497,10 @@ Future<Preset?> showSaveStudioPresetDialog(
                 ),
               ),
               const SizedBox(height: 14),
-              PresetCategoryField(
+              PresetCategoryFields(
                 controller: controller,
                 textController: group,
+                subgroupController: subgroup,
               ),
             ],
           ),
@@ -303,79 +521,130 @@ Future<Preset?> showSaveStudioPresetDialog(
     final saved = controller.createPresetFromStudio(
       name: name.text,
       group: group.text,
+      subgroup: subgroup.text,
     );
     if (controller.libraryTabIndex == 2 &&
         (initialCategory != null || saved.group != null)) {
-      controller.setStudioPresetCategory(saved.group ?? '');
+      controller.setStudioPresetCategory(
+        saved.group ?? '',
+        saved.subgroup ??
+            (initialCategory == saved.group &&
+                    controller.studioPresetSubgroup == ''
+                ? ''
+                : null),
+      );
     }
     return saved;
   } finally {
     name.dispose();
     group.dispose();
+    subgroup.dispose();
   }
 }
 
-Future<String?> showMovePresetsDialog(
+Future<PresetDestination?> showMovePresetsDialog(
   BuildContext context,
   AppController controller, {
   required int count,
   String? initialCategory,
+  String? initialSubgroup,
+}) => _showDestinationDialog(
+  context,
+  controller,
+  count: count,
+  initialCategory: initialCategory,
+  initialSubgroup: initialSubgroup,
+);
+
+Future<PresetDestination?> _showDestinationDialog(
+  BuildContext context,
+  AppController controller, {
+  required int? count,
+  String? initialCategory,
+  String? initialSubgroup,
 }) async {
-  final zh = controller.strings.zh;
+  final t = controller.strings.t;
   final group = TextEditingController(text: initialCategory);
+  final subgroup = TextEditingController(text: initialSubgroup);
+  final moving = count != null;
   try {
-    return await showEditorDialog<String>(
+    return await showEditorDialog<PresetDestination>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(zh ? '移至分类' : 'Move to category'),
-        content: SizedBox(
-          width: 360,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                zh
-                    ? '为 $count 个预设选择已有分类，或输入新分类名。留空移至「未分类」。'
-                    : 'Choose or type a category for $count preset(s). Leave blank to uncategorize.',
-                style: Theme.of(ctx).textTheme.bodySmall,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          PresetDestination destination() => (
+            category: group.text.trim(),
+            subgroup: group.text.trim().isEmpty ? '' : subgroup.text.trim(),
+          );
+          return AlertDialog(
+            scrollable: true,
+            title: Text(
+              moving
+                  ? t('移至分类', 'Move to category')
+                  : t('新建子分类', 'New subcategory'),
+            ),
+            content: SizedBox(
+              width: 360,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    moving
+                        ? t(
+                            '为 $count 个预设选择或输入分类和子分类。主分类留空时移至「未分类」。',
+                            'Choose or type a category and optional subcategory for $count preset(s). Leave the category blank to uncategorize.',
+                          )
+                        : t(
+                            '先选择或输入主分类，再输入子分类名称。',
+                            'Choose or type a category, then enter a subcategory.',
+                          ),
+                    style: Theme.of(ctx).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 16),
+                  PresetCategoryFields(
+                    controller: controller,
+                    textController: group,
+                    subgroupController: subgroup,
+                    onChanged: (_) => update(() {}),
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
-              PresetCategoryField(
-                controller: controller,
-                textController: group,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(t('取消', 'Cancel')),
+              ),
+              FilledButton(
+                onPressed: moving || destination().subgroup.isNotEmpty
+                    ? () => Navigator.pop(ctx, destination())
+                    : null,
+                child: Text(moving ? t('移动', 'Move') : t('保存', 'Save')),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(zh ? '取消' : 'Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, group.text.trim()),
-            child: Text(zh ? '移动' : 'Move'),
-          ),
-        ],
+          );
+        },
       ),
     );
   } finally {
     group.dispose();
+    subgroup.dispose();
   }
 }
 
 Future<String?> showRenamePresetCategoryDialog(
   BuildContext context,
   AppController controller,
-  String name,
-) => _showCategoryNameDialog(context, controller, name: name);
+  String name, {
+  String? parent,
+}) => _showCategoryNameDialog(context, controller, name: name, parent: parent);
 
 Future<String?> _showCategoryNameDialog(
   BuildContext context,
   AppController controller, {
   String name = '',
+  String? parent,
 }) async {
   final zh = controller.strings.zh;
   final isNew = name.isEmpty;
@@ -387,17 +656,29 @@ Future<String?> _showCategoryNameDialog(
       builder: (ctx) => StatefulBuilder(
         builder: (context, update) {
           final next = text.text.trim();
-          final duplicate =
-              next != name && controller.presetCategories.contains(next);
+          bool isDuplicate(String value) =>
+              value != name &&
+              (parent == null
+                      ? controller.presetCategories
+                      : controller.presetSubgroups(parent))
+                  .contains(value);
+          final duplicate = isDuplicate(next);
           final canSave = next.isNotEmpty && next != name && !duplicate;
           void save() {
-            if (canSave) Navigator.pop(ctx, next);
+            final value = text.text.trim();
+            if (value.isNotEmpty && value != name && !isDuplicate(value)) {
+              Navigator.pop(ctx, value);
+            }
           }
 
           return AlertDialog(
             scrollable: true,
             title: Text(
-              isNew
+              parent != null
+                  ? (isNew
+                        ? (zh ? '新建子分类' : 'New subcategory')
+                        : (zh ? '重命名子分类' : 'Rename subcategory'))
+                  : isNew
                   ? (zh ? '新建分类' : 'New category')
                   : (zh ? '重命名分类' : 'Rename category'),
             ),
@@ -409,9 +690,14 @@ Future<String?> _showCategoryNameDialog(
                 onChanged: (_) => update(() {}),
                 onSubmitted: (_) => save(),
                 decoration: InputDecoration(
-                  labelText: zh ? '分类名称' : 'Category name',
+                  labelText: parent == null
+                      ? (zh ? '分类名称' : 'Category name')
+                      : (zh ? '子分类名称' : 'Subcategory name'),
+                  helperText: parent,
                   errorText: duplicate
-                      ? (zh ? '分类名称已存在' : 'Category already exists')
+                      ? (parent == null
+                            ? (zh ? '分类名称已存在' : 'Category already exists')
+                            : (zh ? '子分类名称已存在' : 'Subcategory already exists'))
                       : null,
                 ),
               ),
@@ -438,17 +724,31 @@ Future<String?> _showCategoryNameDialog(
 Future<bool> confirmDeletePresetCategory(
   BuildContext context,
   AppController controller,
-  String name,
-) async {
+  String name, {
+  String? parent,
+}) async {
   final zh = controller.strings.zh;
-  final count = controller.presets.where((p) => p.group?.trim() == name).length;
+  final count = controller
+      .filterPresets(
+        category: parent ?? name,
+        subgroup: parent == null ? null : name,
+      )
+      .length;
   return await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           scrollable: true,
-          title: Text(zh ? '删除分类「$name」？' : 'Delete category “$name”?'),
+          title: Text(
+            parent == null
+                ? (zh ? '删除分类「$name」？' : 'Delete category “$name”?')
+                : (zh ? '删除子分类「$name」？' : 'Delete subcategory “$name”?'),
+          ),
           content: Text(
-            zh
+            parent != null
+                ? (zh
+                      ? '将 $count 个预设移回「$parent」，保留内容和星标。'
+                      : 'Move $count presets back to “$parent” and keep their contents and stars.')
+                : zh
                 ? '分类下的 $count 个预设会移到「未分类」，预设内容和星标都会保留。'
                 : 'Move all $count presets to Uncategorized and preserve their contents and stars.',
           ),
@@ -459,7 +759,11 @@ Future<bool> confirmDeletePresetCategory(
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: Text(zh ? '删除分类' : 'Delete category'),
+              child: Text(
+                parent == null
+                    ? (zh ? '删除分类' : 'Delete category')
+                    : (zh ? '删除子分类' : 'Delete subcategory'),
+              ),
             ),
           ],
         ),

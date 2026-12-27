@@ -18,6 +18,7 @@ class _Controller extends AppController {
   _Controller() : super(storage: _MemoryStorage());
 
   final rewrites = <Completer<String>>[];
+  final excerpts = <String>[];
   final extractions = <Completer<List<LorebookEntry>>>[];
   final gallery = Completer<void>();
 
@@ -27,6 +28,7 @@ class _Controller extends AppController {
     required String instruction,
   }) {
     final request = Completer<String>();
+    excerpts.add(excerpt);
     rewrites.add(request);
     return request.future;
   }
@@ -85,10 +87,13 @@ Future<void> _startRewrite(WidgetTester tester) async {
   await _tap(tester, '开始改写');
 }
 
-Future<void> _waitForChangeWarning(WidgetTester tester) async {
+Future<void> _waitForChangeWarning(WidgetTester tester) =>
+    _waitForFeedback(tester, '故事或正文已变更');
+
+Future<void> _waitForFeedback(WidgetTester tester, String text) async {
   // The warning covers the bottom toolbar until it fades out.
   await tester.pumpAndSettle();
-  expect(find.textContaining('故事或正文已变更'), findsOneWidget);
+  expect(find.textContaining(text), findsOneWidget);
   final warning = tester.widget<SnackBar>(find.byType(SnackBar));
   await tester.pump(warning.duration);
   await tester.pumpAndSettle();
@@ -124,6 +129,94 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(c.activeStory.content, 'Original');
+  }, variant: both);
+
+  testWidgets(
+    'Rewrite targets only the last paragraph across Windows and single-line breaks',
+    (tester) async {
+      final c = await _open(tester);
+      for (final separator in ['\r\n\r\n', '\r\n \t\r\n', '\n', '\r\n']) {
+        final before = '## 章名\r\n第一段。$separator　　';
+        const after = '  \r\n\r\n';
+        final book = StoryBook.fromText('$before夜雨🌙。$after');
+        c.importStoryBook('Night', book);
+        await tester.pumpAndSettle();
+        await _startRewrite(tester);
+        expect(c.excerpts.last, '夜雨🌙。');
+        c.rewrites.last.complete('风停了。');
+        await _advance(tester);
+        await _tap(tester, '替换原文');
+        expect(c.activeStory.content, '$before风停了。$after');
+        c.undoLastStoryContinuation();
+        expect(c.activeStory.content, book.content);
+        await _waitForFeedback(tester, '已应用 AI 改写');
+      }
+    },
+    variant: both,
+  );
+
+  testWidgets(
+    'Whole-book rewrite respects manual splits and explicit selections',
+    (tester) async {
+      final c = await _open(tester);
+      const book = StoryBook(
+        chapters: [
+          StoryChapter(id: 'a', title: '甲', text: '保留上章。'),
+          StoryChapter(id: 'b', title: '乙', text: '末段。'),
+        ],
+      );
+      c.importStoryBook('组合', book);
+      await tester.pumpAndSettle();
+      await _startRewrite(tester);
+      expect(c.excerpts.last, '末段。');
+      c.rewrites.last.complete('修改末段。');
+      await _advance(tester);
+      await _tap(tester, '替换原文');
+      expect(c.activeStory.book.chapter('a')?.text, '保留上章。');
+      expect(c.activeStory.book.chapter('b')?.text, '修改末段。');
+      await _waitForFeedback(tester, '已应用 AI 改写');
+
+      const text = '保留。\n  选中🌙\n另一行。\n  尾声。';
+      c.importStoryText(title: 'Other', content: text);
+      await tester.pumpAndSettle();
+      final field = tester
+          .widgetList<TextField>(find.byType(TextField))
+          .firstWhere((field) => field.controller?.text == text);
+      field.controller!.selection = TextSelection(
+        baseOffset: text.indexOf('\n'),
+        extentOffset: text.indexOf('尾声'),
+      );
+      await _startRewrite(tester);
+      expect(c.excerpts.last, '选中🌙\n另一行。');
+      c.rewrites.last.complete('新内容。');
+      await _advance(tester);
+      await _tap(tester, '替换原文');
+      expect(c.activeStory.content, '保留。\n  新内容。\n  尾声。');
+    },
+    variant: both,
+  );
+
+  testWidgets('Rewrite refuses a different chapter with identical prose', (
+    tester,
+  ) async {
+    final c = await _open(tester);
+    const book = StoryBook(
+      chapters: [
+        StoryChapter(id: 'first', title: '开头', text: '同一段'),
+        StoryChapter(id: 'other', title: '结尾', text: '同一段'),
+      ],
+    );
+    c.importStoryBook('测试', book);
+    c.selectChapter('first');
+    await tester.pumpAndSettle();
+    await _startRewrite(tester);
+    c.selectChapter('other');
+    c.rewrites.single.complete('错误覆盖');
+    await _advance(tester);
+    await _tap(tester, '替换原文');
+    expect(c.activeStory.content, book.content);
+    expect(c.activeChapterId, 'other');
+    await _waitForChangeWarning(tester);
   }, variant: both);
 
   testWidgets('Rewrite checks story identity and original text on apply', (

@@ -384,8 +384,8 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.library,
       '预设管理',
       'Manage presets',
-      '从创作参数或 PNG 保存预设，再在「词库 → 预设管理」编辑画风、主体、质量词、角色和生成参数。常用项可置顶或批量归类。删除分类会把其中的预设移到未分类。',
-      'Save a preset from Studio or a PNG. In Library → Presets, edit style, subject, quality tags, characters and generation settings. Pin favorites or categorize a selection. Removing a category moves its presets to Uncategorized.',
+      '从创作参数或 PNG 保存预设，选好主分类后可填写或选择子分类。在「词库 → 预设管理」编辑画风、角色和生成参数，置顶常用项或批量归类。删除子分类时预设回到主分类，删除主分类时预设移到「未分类」。',
+      'Save a preset from Studio or a PNG. Choose a category and optionally enter or select a subcategory. In Library → Presets, edit style, characters and generation settings, pin favorites or move several presets together. Removing a subcategory returns its presets to the parent. Removing a category moves all its presets to Uncategorized.',
     ),
     const _Topic(
       _Section.gallery,

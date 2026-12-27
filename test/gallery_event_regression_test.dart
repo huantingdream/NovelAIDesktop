@@ -291,6 +291,19 @@ void main() {
       await _tap(tester, find.text('存为预设'));
       expect(c.filterPresets(category: '').single.name, 'a');
       expect(c.presets, hasLength(2));
+      await _tap(tester, find.byTooltip('保存到预设分类'));
+      await _tap(tester, find.text('新建子分类'));
+      await _tap(tester, find.byTooltip('选择预设分类'));
+      await _tap(tester, find.text('Sky'));
+      await tester.enterText(field.last, 'Sun / Moon');
+      await tester.pumpAndSettle();
+      await _tap(tester, find.widgetWithText(FilledButton, '保存'));
+      final added = c
+          .filterPresets(category: 'Sky', subgroup: 'Sun / Moon')
+          .single;
+      expect(added.prompt, saved.prompt);
+      expect(added.seed, saved.seed);
+      expect(added.negative, saved.negative);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     },
@@ -346,6 +359,20 @@ void main() {
           'a',
         );
         expect(c.presets, hasLength(3));
+        c.createPresetFromStudio(
+          name: 'Sample',
+          group: 'Existing',
+          subgroup: 'Blue',
+        );
+        await tester.pumpAndSettle();
+        await _tap(tester, menu);
+        await _tap(tester, find.text('Blue'));
+        final nested = c
+            .filterPresets(category: 'Existing', subgroup: 'Blue', query: 'sky')
+            .single;
+        expect(nested.name, 'a');
+        expect(nested.seed, 420);
+        expect(nested.subgroup, 'Blue');
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
       },
