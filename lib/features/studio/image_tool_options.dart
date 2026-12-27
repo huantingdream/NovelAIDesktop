@@ -112,7 +112,7 @@ class ImageToolOptionsPanel extends StatelessWidget {
           StudioParamSlider(
             label: emotion
                 ? (zh ? '表情强度' : 'Emotion level')
-                : (zh ? '减淡强度' : 'Defry'),
+                : (zh ? 'Defry 柔和度' : 'Defry'),
             valueText: emotion
                 ? '${6 - value.defry} / 6'
                 : '${value.defry} / 5',

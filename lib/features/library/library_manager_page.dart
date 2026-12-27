@@ -948,8 +948,70 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                             selected:
                                                 _selectedCat == cat.name &&
                                                 _selectedSub == sub,
-                                            trailing: GestureDetector(
-                                              onTap: () {
+                                            trailing: IconButton(
+                                              tooltip: zh
+                                                  ? '删除子分组「$sub」'
+                                                  : 'Delete subgroup "$sub"',
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                              padding: EdgeInsets.zero,
+                                              constraints:
+                                                  const BoxConstraints.tightFor(
+                                                    width: 28,
+                                                    height: 28,
+                                                  ),
+                                              onPressed: () async {
+                                                final ok = await showDialog<bool>(
+                                                  context: context,
+                                                  builder: (ctx) => AlertDialog(
+                                                    insetPadding:
+                                                        const EdgeInsets.all(
+                                                          16,
+                                                        ),
+                                                    title: Text(
+                                                      zh
+                                                          ? '删除子分组「$sub」？'
+                                                          : 'Delete subgroup "$sub"?',
+                                                    ),
+                                                    content: Text(
+                                                      zh
+                                                          ? '分组内的词块会保留在「${cat.name}」的未分组下。'
+                                                          : 'Snippets inside will be kept under Ungrouped in "${cat.name}".',
+                                                    ),
+                                                    actions: [
+                                                      TextButton(
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                              ctx,
+                                                              false,
+                                                            ),
+                                                        child: Text(
+                                                          zh ? '取消' : 'Cancel',
+                                                        ),
+                                                      ),
+                                                      FilledButton(
+                                                        style:
+                                                            FilledButton.styleFrom(
+                                                              backgroundColor:
+                                                                  Theme.of(ctx)
+                                                                      .colorScheme
+                                                                      .error,
+                                                            ),
+                                                        onPressed: () =>
+                                                            Navigator.pop(
+                                                              ctx,
+                                                              true,
+                                                            ),
+                                                        child: Text(
+                                                          zh ? '删除' : 'Delete',
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                );
+                                                if (ok != true || !mounted) {
+                                                  return;
+                                                }
                                                 c.removeSubgroupFromCategory(
                                                   cat.name,
                                                   sub,
@@ -960,9 +1022,9 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                                   );
                                                 }
                                               },
-                                              child: Icon(
+                                              icon: Icon(
                                                 Icons.close_rounded,
-                                                size: 12,
+                                                size: 14,
                                                 color: palette.mutedText,
                                               ),
                                             ),
@@ -1163,22 +1225,33 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                               ),
                             ),
                             const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () => setState(() {
-                                if (_batchSelectedIds.length ==
-                                    visibleRoots.length) {
-                                  _batchSelectedIds.clear();
-                                } else {
-                                  _batchSelectedIds
-                                    ..clear()
-                                    ..addAll(visibleRoots.map((e) => e.id));
-                                }
-                              }),
-                              child: Text(
-                                _batchSelectedIds.length == visibleRoots.length
-                                    ? (zh ? '取消全选' : 'Clear')
-                                    : (zh ? '全选当前' : 'Select All'),
-                              ),
+                            Builder(
+                              builder: (_) {
+                                final visibleIdSet = visibleRoots
+                                    .map((e) => e.id)
+                                    .toSet();
+                                final allVisibleSelected =
+                                    visibleIdSet.isNotEmpty &&
+                                    visibleIdSet.every(
+                                      _batchSelectedIds.contains,
+                                    );
+                                return TextButton(
+                                  onPressed: () => setState(() {
+                                    if (allVisibleSelected) {
+                                      _batchSelectedIds.removeAll(visibleIdSet);
+                                    } else {
+                                      _batchSelectedIds
+                                        ..clear()
+                                        ..addAll(visibleIdSet);
+                                    }
+                                  }),
+                                  child: Text(
+                                    allVisibleSelected
+                                        ? (zh ? '取消全选' : 'Clear')
+                                        : (zh ? '全选当前' : 'Select All'),
+                                  ),
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -1199,16 +1272,55 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                             TextButton.icon(
                               onPressed: _batchSelectedIds.isEmpty
                                   ? null
-                                  : () {
-                                      final n = c.deleteSnippetsBatch(
-                                        _batchSelectedIds,
+                                  : () async {
+                                      final visibleIdSet = visibleRoots
+                                          .map((e) => e.id)
+                                          .toSet();
+                                      final targets = _batchSelectedIds
+                                          .where(visibleIdSet.contains)
+                                          .toSet();
+                                      if (targets.isEmpty) return;
+                                      final ok = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          insetPadding: const EdgeInsets.all(
+                                            16,
+                                          ),
+                                          title: Text(
+                                            zh
+                                                ? '批量删除 ${targets.length} 条词块？'
+                                                : 'Delete ${targets.length} snippets?',
+                                          ),
+                                          content: Text(
+                                            zh ? '删除后将同步移除所选词块，请确认。' : 'This will remove the selected snippets.',
+                                          ),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx, false),
+                                              child: Text(zh ? '取消' : 'Cancel'),
+                                            ),
+                                            FilledButton(
+                                              style: FilledButton.styleFrom(
+                                                backgroundColor: Theme.of(ctx)
+                                                    .colorScheme
+                                                    .error,
+                                              ),
+                                              onPressed: () =>
+                                                  Navigator.pop(ctx, true),
+                                              child: Text(zh ? '删除' : 'Delete'),
+                                            ),
+                                          ],
+                                        ),
                                       );
+                                      if (ok != true || !mounted) return;
+                                      final n = c.deleteSnippetsBatch(targets);
                                       setState(() {
                                         _batchSelectedIds.clear();
                                         _batchMode = false;
                                       });
                                       showStudioFeedback(
-                                        context,
+                                        this.context,
                                         zh
                                             ? '已批量删除 $n 条词块'
                                             : 'Deleted $n snippets',
@@ -1997,19 +2109,13 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
           _parentId.isEmpty || _branchGroupCtrl.text.trim().isEmpty,
       branchDefault: _parentId.isNotEmpty && _branchDefault,
     );
-    c.upsertSnippet(updated);
-    final saved = c.snippets.firstWhere(
-      (s) =>
-          s.id == updated.id || (updated.id.isEmpty && s.name == updated.name),
-      orElse: () => updated,
-    );
+    final saved = c.upsertSnippet(updated);
     setState(() => _dirty = false);
     widget.onSaved(saved.id);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 1400),
-        content: Text(zh ? '词块已保存' : 'Snippet saved'),
-      ),
+    showStudioFeedback(
+      context,
+      zh ? '词块已保存' : 'Snippet saved',
+      duration: const Duration(milliseconds: 1400),
     );
   }
 
@@ -3459,18 +3565,21 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
         customDirTemplate: _dirTplCtrl.text.trim().isEmpty
             ? null
             : edit(_dirTplCtrl),
+        clearCustomDirTemplate:
+            changed(_dirTplCtrl) && _dirTplCtrl.text.trim().isEmpty,
         customFileTemplate: _fileTplCtrl.text.trim().isEmpty
             ? null
             : edit(_fileTplCtrl),
+        clearCustomFileTemplate:
+            changed(_fileTplCtrl) && _fileTplCtrl.text.trim().isEmpty,
       ),
     );
     setState(() => _dirty = false);
     widget.onSaved(saved);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        duration: const Duration(milliseconds: 1400),
-        content: Text(zh ? '预设已保存' : 'Preset saved'),
-      ),
+    showStudioFeedback(
+      context,
+      zh ? '预设已保存' : 'Preset saved',
+      duration: const Duration(milliseconds: 1400),
     );
   }
 
@@ -3623,6 +3732,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   spacing: 8,
                   secondFlex: 1,
                   first: DropdownButtonFormField<NaiModel>(
+                    key: ValueKey('preset-model-${_model.name}'),
                     initialValue: _model,
                     isExpanded: true,
                     decoration: InputDecoration(
@@ -3649,6 +3759,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     },
                   ),
                   second: DropdownButtonFormField<NaiSampler>(
+                    key: ValueKey('preset-sampler-${_sampler.name}'),
                     initialValue: _sampler,
                     isExpanded: true,
                     decoration: InputDecoration(
@@ -3680,6 +3791,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   builder: (ctx, box) {
                     final wField = TextField(
                       controller: _widthCtrl,
+                      keyboardType: TextInputType.number,
                       style: StudioFonts.monoStyle(
                         size: 11.5,
                         color: Theme.of(context).colorScheme.onSurface,
@@ -3689,6 +3801,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     );
                     final hField = TextField(
                       controller: _heightCtrl,
+                      keyboardType: TextInputType.number,
                       style: StudioFonts.monoStyle(
                         size: 11.5,
                         color: Theme.of(context).colorScheme.onSurface,
@@ -3698,6 +3811,7 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     );
                     final stepsField = TextField(
                       controller: _stepsCtrl,
+                      keyboardType: TextInputType.number,
                       style: StudioFonts.monoStyle(
                         size: 11.5,
                         color: Theme.of(context).colorScheme.onSurface,
@@ -3709,6 +3823,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                     );
                     final cfgField = TextField(
                       controller: _cfgCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
                       style: StudioFonts.monoStyle(
                         size: 11.5,
                         color: Theme.of(context).colorScheme.onSurface,

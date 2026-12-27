@@ -666,10 +666,14 @@ class _FeatureGuideDialogState extends State<FeatureGuideDialog> {
                 if (!wide && !compact && query.isEmpty)
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: pad),
-                    child: DropdownButton<_Section>(
+                    child: DropdownButtonFormField<_Section>(
                       key: const ValueKey('feature-guide-sections'),
-                      value: _section,
+                      initialValue: _section,
                       isExpanded: true,
+                      isDense: true,
+                      decoration: InputDecoration(
+                        labelText: zh ? '指南章节' : 'Guide Section',
+                      ),
                       items: [
                         for (final group in _Section.values)
                           DropdownMenuItem(

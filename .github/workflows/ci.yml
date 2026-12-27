@@ -42,20 +42,11 @@ jobs:
       - name: Run tests
         run: flutter test
 
-  build-desktop:
-    name: Build (${{ matrix.os }})
+  build-windows:
+    name: Build (windows-latest)
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
     needs: analyze-and-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Use GitHub's other macOS pool when Apple Silicon runners are unavailable.
-          - os: ${{ vars.NOVELAI_USE_INTEL_MACOS == 'true' && 'macos-26-intel' || 'macos-latest' }}
-            platform: macos
-          - os: windows-latest
-            platform: windows
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -69,50 +60,10 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Target Apple silicon for the macOS app
-        if: matrix.platform == 'macos'
-        run: flutter config --enable-macos-arm64-only
-
-      - name: Build ${{ matrix.platform }} release
-        run: flutter build ${{ matrix.platform }} --release
-
-      - name: Verify Apple silicon release binaries
-        if: matrix.platform == 'macos'
-        run: |
-          contents=build/macos/Build/Products/Release/novel_ai_desktop.app/Contents
-          for binary in "$contents/MacOS/novel_ai_desktop" "$contents/Frameworks/App.framework/App"; do
-            archs=$(lipo -archs "$binary")
-            echo "$binary: $archs"
-            test "$archs" = arm64
-          done
-
-      - name: Build iOS release (iOS 16+ arm64 unsigned IPA for sideloading / AltStore / TrollStore)
-        if: matrix.platform == 'macos'
-        run: |
-          flutter build ios --release --no-codesign
-          archs=$(lipo -archs build/ios/iphoneos/Runner.app/Runner)
-          echo "iOS Runner: $archs"
-          test "$archs" = arm64
-          mkdir -p dist-artifacts ios-ipa-staging/Payload
-          cp -R build/ios/iphoneos/Runner.app ios-ipa-staging/Payload/Runner.app
-          (cd ios-ipa-staging && zip -qr ../dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa Payload)
-
-      - name: Package macOS DMG, ZIP & update installer
-        if: matrix.platform == 'macos'
-        run: |
-          mkdir -p dist-artifacts dmg-staging
-          cp -R build/macos/Build/Products/Release/novel_ai_desktop.app "dmg-staging/NovelAI Desktop.app"
-          ln -s /Applications dmg-staging/Applications
-          hdiutil create -volname "NovelAI Desktop" \
-            -srcfolder dmg-staging \
-            -ov -format UDZO \
-            dist-artifacts/NovelAI-Desktop-macOS.dmg
-          ditto -c -k --keepParent "dmg-staging/NovelAI Desktop.app" dist-artifacts/NovelAI-Desktop-macOS.zip
-          pkgbuild --component "dmg-staging/NovelAI Desktop.app" \
-            --install-location /Applications dist-artifacts/NovelAI-Desktop-macOS.pkg
+      - name: Build windows release
+        run: flutter build windows --release
 
       - name: Package Windows Installer EXE & Portable ZIP
-        if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
@@ -137,10 +88,80 @@ jobs:
           & $isccPath "/DAppVersion=$ver" "windows\packaging\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload desktop artifact
+      - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
-          name: novelai-desktop-${{ matrix.platform }}
+          name: novelai-desktop-windows
+          path: dist-artifacts/*
+          retention-days: 14
+
+  build-apple:
+    name: Build (macOS & iOS - CI fallback)
+    if: >-
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !github.event.deleted &&
+      vars.NOVELAI_CI_BUILD_APPLE == 'true'
+    needs: analyze-and-test
+    # Default: built locally on Apple Silicon via scripts/release_apple.sh to
+    # avoid slow GitHub macOS runner queues. Set repo var NOVELAI_CI_BUILD_APPLE=true
+    # to build macOS & iOS in CI instead.
+    runs-on: ${{ vars.NOVELAI_USE_INTEL_MACOS == 'true' && 'macos-26-intel' || 'macos-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Target Apple silicon for the macOS app
+        run: flutter config --enable-macos-arm64-only
+
+      - name: Build macos release
+        run: flutter build macos --release
+
+      - name: Verify Apple silicon release binaries
+        run: |
+          contents=build/macos/Build/Products/Release/novel_ai_desktop.app/Contents
+          for binary in "$contents/MacOS/novel_ai_desktop" "$contents/Frameworks/App.framework/App"; do
+            archs=$(lipo -archs "$binary")
+            echo "$binary: $archs"
+            test "$archs" = arm64
+          done
+
+      - name: Build iOS release (iOS 16+ arm64 unsigned IPA for sideloading / AltStore / TrollStore)
+        run: |
+          flutter build ios --release --no-codesign
+          archs=$(lipo -archs build/ios/iphoneos/Runner.app/Runner)
+          echo "iOS Runner: $archs"
+          test "$archs" = arm64
+          mkdir -p dist-artifacts ios-ipa-staging/Payload
+          cp -R build/ios/iphoneos/Runner.app ios-ipa-staging/Payload/Runner.app
+          (cd ios-ipa-staging && zip -qr ../dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa Payload)
+
+      - name: Package macOS DMG, ZIP & update installer
+        run: |
+          mkdir -p dist-artifacts dmg-staging
+          cp -R build/macos/Build/Products/Release/novel_ai_desktop.app "dmg-staging/NovelAI Desktop.app"
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "NovelAI Desktop" \
+            -srcfolder dmg-staging \
+            -ov -format UDZO \
+            dist-artifacts/NovelAI-Desktop-macOS.dmg
+          ditto -c -k --keepParent "dmg-staging/NovelAI Desktop.app" dist-artifacts/NovelAI-Desktop-macOS.zip
+          pkgbuild --component "dmg-staging/NovelAI Desktop.app" \
+            --install-location /Applications dist-artifacts/NovelAI-Desktop-macOS.pkg
+
+      - name: Upload Apple artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: novelai-desktop-macos
           path: dist-artifacts/*
           retention-days: 14
 
@@ -269,11 +290,20 @@ jobs:
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
-    needs: [build-desktop, sign-android]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: [build-windows, sign-android, build-apple]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.build-windows.result == 'success' &&
+      needs.sign-android.result == 'success' &&
+      (needs.build-apple.result == 'success' || needs.build-apple.result == 'skipped') &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !github.event.deleted
     runs-on: ubuntu-latest
     steps:
-      - name: Download macOS & iOS packages
+      - name: Download macOS & iOS packages (CI fallback)
+        if: needs.build-apple.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: novelai-desktop-macos
@@ -301,8 +331,9 @@ jobs:
           fail_on_unmatched_files: true
           tag_name: ${{ github.ref_name }}
           name: NovelAI Desktop ${{ github.ref_name }}
+          draft: ${{ needs.build-apple.result != 'success' }}
           prerelease: false
-          make_latest: true
+          make_latest: ${{ needs.build-apple.result == 'success' }}
           generate_release_notes: true
           body: |
             ### 多端安装包下载（macOS Apple 芯片 / Windows 11 / Android 64 位 / iOS 16+）

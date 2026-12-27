@@ -27,10 +27,31 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
   String _size(int? n) =>
       n == null ? '…' : '${(n / 1048576).toStringAsFixed(1)} MiB';
 
+  late final _thresholdCtrl = TextEditingController(
+    text: widget.controller.workflow.threshold.toString(),
+  );
+  final _thresholdFocus = FocusNode();
+
   @override
   void initState() {
     super.initState();
     _scan();
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkflowSettings oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.controller.workflow.threshold.toString();
+    if (!_thresholdFocus.hasFocus && _thresholdCtrl.text != next) {
+      _thresholdCtrl.text = next;
+    }
+  }
+
+  @override
+  void dispose() {
+    _thresholdCtrl.dispose();
+    _thresholdFocus.dispose();
+    super.dispose();
   }
 
   Future<void> _scan({bool clear = false, bool trim = false}) async {
@@ -59,6 +80,7 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
     List<int> values,
     ValueChanged<int> change,
   ) => DropdownButtonFormField<int>(
+    key: ValueKey('budget-$label-$value'),
     initialValue: value,
     isExpanded: true,
     decoration: InputDecoration(labelText: label),
@@ -81,7 +103,11 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
     final t = c.strings.t;
     final prefs = c.workflow;
     final local = c.localPreferences;
-    final desktop = DesktopPlatform.isWindows || DesktopPlatform.isMacOS;
+    final desktop = !DesktopPlatform.isMobile;
+    final nextThreshold = prefs.threshold.toString();
+    if (!_thresholdFocus.hasFocus && _thresholdCtrl.text != nextThreshold) {
+      _thresholdCtrl.text = nextThreshold;
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 14,
@@ -95,14 +121,11 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(t('超出费用阈值时确认', 'Confirm above the cost threshold')),
-                subtitle: Text(
-                  t(
-                    '按整批估算，也适用于图片工具。无法估价时也会询问。设为 0 可确认每笔预计付费的请求。',
-                    'Applies to each batch and image tool, including unknown prices. Set 0 to confirm all estimated charges.',
-                  ),
+              StudioSwitchRow(
+                label: t('超出费用阈值时确认', 'Confirm above the cost threshold'),
+                subtitle: t(
+                  '按整批估算，也适用于图片工具。无法估价时也会询问。设为 0 可确认每笔预计付费的请求。',
+                  'Applies to each batch and image tool, including unknown prices. Set 0 to confirm all estimated charges.',
                 ),
                 value: prefs.confirmCost,
                 onChanged: (v) =>
@@ -113,8 +136,9 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
                   padding: const EdgeInsets.symmetric(vertical: 10),
                   child: SizedBox(
                     width: 250,
-                    child: TextFormField(
-                      initialValue: prefs.threshold.toString(),
+                    child: TextField(
+                      controller: _thresholdCtrl,
+                      focusNode: _thresholdFocus,
                       keyboardType: TextInputType.number,
                       inputFormatters: [
                         FilteringTextInputFormatter.digitsOnly,
@@ -134,7 +158,7 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
             ],
           ),
         ),
-        if (desktop)
+        if (DesktopPlatform.isWindows || DesktopPlatform.isMacOS)
           SectionCard(
             title: t('批量生图完成提醒', 'Batch completion'),
             subtitle: t(
@@ -144,21 +168,20 @@ class _WorkflowSettingsState extends State<WorkflowSettings> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(t('系统通知', 'System notifications')),
+                StudioSwitchRow(
+                  label: t('系统通知', 'System notifications'),
                   value: local.notifications,
                   onChanged: (v) => c.updateLocalPreferences(
                     local.copyWith(notifications: v),
                   ),
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(t('提示音', 'Play a sound')),
+                StudioSwitchRow(
+                  label: t('提示音', 'Play a sound'),
                   value: local.sound,
                   onChanged: (v) =>
                       c.updateLocalPreferences(local.copyWith(sound: v)),
                 ),
+                const SizedBox(height: 6),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.notifications_none_rounded, size: 16),
                   label: Text(t('测试提醒', 'Test alert')),

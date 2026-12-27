@@ -11,6 +11,7 @@ import '../../core/models/studio_images.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/studio_image_codec.dart';
 import '../../core/services/vibe_files.dart';
+import '../../core/theme/app_theme.dart';
 import 'studio_controls.dart';
 
 const studioImageTypeGroup = XTypeGroup(
@@ -124,23 +125,31 @@ Future<void> addStudioImage(
       if (!context.mounted || controller.imageBaseUrl != endpoint) return;
     }
     controller.updateStudioImages(images);
+    final feedbackMessage = s.t(
+      '已添加${purpose.title(true)}，可在参数栏调整',
+      'Added ${purpose.title(false)}. Adjust in Params.',
+    );
     if (readBytes != null) {
       controller.setStudioMode(StudioWorkspaceMode.image);
       controller.selectDestination(AppDestination.studio);
       if (!controller.showParamsPane) controller.toggleParamsPane();
       final route = ModalRoute.of(context);
+      final messenger = ScaffoldMessenger.maybeOf(context);
       if (route is PopupRoute && route.isCurrent) {
         Navigator.of(context).pop();
+        messenger
+          ?..clearSnackBars()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(feedbackMessage),
+              duration: const Duration(milliseconds: 2200),
+              persist: false,
+            ),
+          );
         return;
       }
     }
-    showStudioFeedback(
-      context,
-      s.t(
-        '已添加${purpose.title(true)}，可在参数栏调整',
-        'Added ${purpose.title(false)}. Adjust in Params.',
-      ),
-    );
+    showStudioFeedback(context, feedbackMessage);
   } catch (_) {
     if (context.mounted) {
       showStudioFeedback(
@@ -162,34 +171,126 @@ Future<void> chooseStudioImageUse(
   final s = controller.strings;
   final purpose = await showDialog<ImagePurpose>(
     context: context,
-    builder: (ctx) => SimpleDialog(
-      title: Text(s.t('用于生图', 'Use for generation')),
-      children: [
-        for (final use in ImagePurpose.values)
-          ListTile(
-            leading: Icon(use.icon),
-            title: Text(use.title(s.zh)),
-            subtitle: Text(switch (use) {
-              ImagePurpose.base =>
-                controller.studioImages.base != null
-                    ? s.t('替换当前底图', 'Replace the current base image')
-                    : s.t(
-                        '保留构图，调整画面细节',
-                        'Keep the composition and vary details',
+    builder: (ctx) {
+      final palette = StudioPalette.of(ctx);
+      final primary = Theme.of(ctx).colorScheme.primary;
+      return Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        backgroundColor: palette.panelBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: palette.hairline),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        s.t('用于生图', 'Use for Generation'),
+                        style: Theme.of(ctx).textTheme.titleMedium,
                       ),
-              ImagePurpose.precise => s.t(
-                'V4.5 / V5 · 每张参考图另计 5 Anlas',
-                'V4.5 / V5 · 5 Anlas per reference per output',
-              ),
-              ImagePurpose.vibe => s.t(
-                'V3 / V4 / V4.5 · V4 起首次编码 2 Anlas',
-                'V3 / V4 / V4.5 · 2 Anlas per new V4+ encoding',
-              ),
-            }),
-            onTap: () => Navigator.pop(ctx, use),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                for (final use in ImagePurpose.values) ...[
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => Navigator.pop(ctx, use),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.elevatedBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.hairline),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: palette.accentSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Icon(use.icon, size: 18, color: primary),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  use.title(s.zh),
+                                  style: Theme.of(ctx).textTheme.titleSmall,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  switch (use) {
+                                    ImagePurpose.base =>
+                                      controller.studioImages.base != null
+                                          ? s.t(
+                                              '替换当前底图',
+                                              'Replace current base image',
+                                            )
+                                          : s.t(
+                                              '保留构图，调整画面细节',
+                                              'Keep composition and vary details',
+                                            ),
+                                    ImagePurpose.precise => s.t(
+                                      'V4.5 / V5 · 每张参考图另计 5 Anlas',
+                                      'V4.5 / V5 · 5 Anlas per reference',
+                                    ),
+                                    ImagePurpose.vibe => s.t(
+                                      'V3–V4.5 · 首次编码 2 Anlas',
+                                      'V3–V4.5 · 2 Anlas per new encoding',
+                                    ),
+                                  },
+                                  style: Theme.of(ctx).textTheme.labelSmall
+                                      ?.copyWith(color: palette.mutedText),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: palette.mutedText,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(s.t('取消', 'Cancel')),
+                  ),
+                ),
+              ],
+            ),
           ),
-      ],
-    ),
+        ),
+      );
+    },
   );
   if (purpose != null && context.mounted) {
     await addStudioImage(context, controller, purpose, readBytes: readBytes);

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -146,6 +148,7 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
   bool _refs = false;
   bool _custom = false;
   bool _busy = false;
+  bool _mobileInspector = false;
   int _magnitude = 3;
   double _infill = 1;
   double _strength = .5;
@@ -414,6 +417,7 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
                   onTap: () {
                     _prompt.text = meta.prompt;
                     _negative.text = meta.negative;
+                    setState(() => _error = null);
                   },
                 ),
               ),
@@ -519,7 +523,9 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
                   : c.strings.t('开始处理', 'Apply'),
               costBadge: price == null
                   ? c.strings.t('费用待定', 'Cost varies')
-                  : '≈ $price Anlas',
+                  : (price == 0
+                        ? c.strings.t('Opus 免费', 'Free')
+                        : '≈ $price Anlas'),
               loading: _busy,
               onTap: _run,
             ),
@@ -580,27 +586,48 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
               ),
             ],
           ),
-          StudioSegment<ImageTool>(
-            selected: _tool,
-            compact: compact,
-            items: [
-              for (final tool in ImageTool.values)
-                (
-                  value: tool,
-                  label: tool.title(zh),
-                  icon: compact ? null : tool.icon,
-                ),
-            ],
-            onChanged: (tool) {
-              if (tool == _tool) return;
-              _dialogFocus.requestFocus();
-              setState(() {
-                _tool = tool;
-                _visited.add(tool);
-                _error = null;
-              });
-            },
-          ),
+          const SizedBox(height: 6),
+          if (compact)
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final tool in ImageTool.values)
+                  StudioTopPill(
+                    icon: tool.icon,
+                    label: tool.title(zh),
+                    active: tool == _tool,
+                    accent: tool == _tool,
+                    onTap: () {
+                      if (tool == _tool) return;
+                      _dialogFocus.requestFocus();
+                      setState(() {
+                        _tool = tool;
+                        _visited.add(tool);
+                        _error = null;
+                      });
+                    },
+                  ),
+              ],
+            )
+          else
+            StudioSegment<ImageTool>(
+              selected: _tool,
+              compact: compact,
+              items: [
+                for (final tool in ImageTool.values)
+                  (value: tool, label: tool.title(zh), icon: tool.icon),
+              ],
+              onChanged: (tool) {
+                if (tool == _tool) return;
+                _dialogFocus.requestFocus();
+                setState(() {
+                  _tool = tool;
+                  _visited.add(tool);
+                  _error = null;
+                });
+              },
+            ),
         ],
       ),
     );
@@ -626,7 +653,7 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
             clipBehavior: Clip.antiAlias,
             child: SizedBox(
               width: 1060,
-              height: 720,
+              height: math.min(720.0, MediaQuery.sizeOf(context).height * 0.92),
               child: AbsorbPointer(
                 absorbing: _busy,
                 child: LayoutBuilder(
@@ -634,19 +661,40 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
                     final compact = box.maxWidth < 720;
                     final stacked = compact || box.maxHeight < 450;
                     if (stacked) {
-                      return SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _header(compact),
-                            SizedBox(
-                              height: box.maxHeight.clamp(350.0, 430.0),
-                              child: _canvas(),
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _header(compact),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+                            child: StudioSegment<bool>(
+                              items: [
+                                (
+                                  value: false,
+                                  label: c.strings.t('画布预览', 'Canvas'),
+                                  icon: Icons.brush_outlined,
+                                ),
+                                (
+                                  value: true,
+                                  label: c.strings.t('工具参数', 'Settings'),
+                                  icon: Icons.tune_rounded,
+                                ),
+                              ],
+                              selected: _mobileInspector,
+                              onChanged: (v) =>
+                                  setState(() => _mobileInspector = v),
                             ),
-                            _inspector(),
-                            _footer(),
-                          ],
-                        ),
+                          ),
+                          Expanded(
+                            child: _mobileInspector
+                                ? SingleChildScrollView(
+                                    key: ValueKey('mobile-$_tool'),
+                                    child: _inspector(),
+                                  )
+                                : _canvas(),
+                          ),
+                          _footer(),
+                        ],
                       );
                     }
                     return Column(

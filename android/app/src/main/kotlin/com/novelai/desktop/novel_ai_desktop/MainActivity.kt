@@ -102,6 +102,8 @@ class MainActivity : FlutterActivity() {
             "txt" -> "text/plain"
             "md" -> "text/markdown"
             "epub" -> "application/epub+zip"
+            "mp3" -> "audio/mpeg"
+            "png" -> "image/png"
             else -> return false
         }
         return try {
@@ -178,10 +180,14 @@ class MainActivity : FlutterActivity() {
             httpSpec
         }
         val enabled = httpSpec != null || httpsSpec != null
+        val bypass = System.getProperty("http.nonProxyHosts")?.trim().orEmpty()
         return mapOf(
             "enabled" to enabled,
             "http" to httpSpec,
             "https" to httpsSpec,
+            "httpProxy" to httpSpec,
+            "httpsProxy" to httpsSpec,
+            "bypass" to bypass,
             "proxy" to (httpsSpec ?: httpSpec),
         )
     }

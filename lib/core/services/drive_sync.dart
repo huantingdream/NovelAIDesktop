@@ -29,6 +29,7 @@ class DriveSyncPlan {
   final _presets = <String, Preset>{};
   final _snippets = <String, Snippet>{};
   final _categories = <String, SnippetCategory>{};
+  final _remoteSnippetCategoryNames = <String>{};
   final _events = <String, UsageEvent>{};
   final _stories = <String, StoryDocument>{};
   final _storyEvents = <String, StoryUsageEvent>{};
@@ -102,18 +103,23 @@ class DriveSyncPlan {
         }
       }
       for (final s in data.snippets) {
+        final rawCat = s.category.trim();
+        if (rawCat.isNotEmpty) _remoteSnippetCategoryNames.add(rawCat);
         if ((_snippets[s.id]?.updatedAt ?? -1) < (s.updatedAt ?? 0)) {
           _snippets[s.id] = s;
         }
       }
       for (final c in data.categories) {
-        final incomingTs = data.categoryUpdatedAt[c.name] ?? 0;
-        final existingTs = _categoryUpdatedAt[c.name] ?? 0;
-        if (!_categories.containsKey(c.name) || incomingTs > existingTs) {
-          _categories[c.name] = c;
-          if (incomingTs > 0) _categoryUpdatedAt[c.name] = incomingTs;
+        final name = c.name.trim();
+        if (name.isEmpty) continue;
+        final normalized = c.name == name ? c : c.copyWith(name: name);
+        final incomingTs = data.categoryUpdatedAt[name] ?? 0;
+        final existingTs = _categoryUpdatedAt[name] ?? 0;
+        if (!_categories.containsKey(name) || incomingTs > existingTs) {
+          _categories[name] = normalized;
+          if (incomingTs > 0) _categoryUpdatedAt[name] = incomingTs;
         } else if (incomingTs == existingTs) {
-          _categories[c.name] = _union(_categories[c.name]!, c);
+          _categories[name] = _union(_categories[name]!, normalized);
         }
       }
       for (final e in data.events) {
@@ -488,12 +494,21 @@ class DriveSyncPlan {
           }
         }
 
-        // On a first sync, preserve the previous rule: a newer live edit
-        // survives an older deletion, with no edit/delete prompt.
+        // On a first sync with automatic merge, a newer live edit survives an
+        // older deletion. Explicit full-side Keep Local / Use Remote always
+        // honors the user's chosen side and bumps timestamps so peers converge.
+        final explicitFullChoice =
+            !conflictsOnly &&
+            (decision == DriveConflictPolicy.local ||
+                decision == DriveConflictPolicy.remote);
         if (decision == DriveConflictPolicy.local) {
-          remove = deletedLocally && (previous != null || remove);
+          remove =
+              deletedLocally &&
+              (previous != null || explicitFullChoice || remove);
         } else if (decision == DriveConflictPolicy.remote) {
-          remove = !deletedLocally && (previous != null || remove);
+          remove =
+              !deletedLocally &&
+              (previous != null || explicitFullChoice || remove);
         }
         if (remove) {
           result.remove(id);
@@ -503,7 +518,9 @@ class DriveSyncPlan {
         } else {
           mergedDeleted.remove(id);
           result[id] =
-              previous != null && stamp != null && updatedAt <= deletedAt
+              (previous != null || explicitFullChoice) &&
+                  stamp != null &&
+                  updatedAt <= deletedAt
               ? stamp(item, _nextRevisionAfter(deletedAt))
               : item;
         }
@@ -765,7 +782,13 @@ class DriveSyncPlan {
       _mergeTombstones(deletedCategories, _deletedCategories);
       _mergeTombstones(categoryUpdatedAt, _categoryUpdatedAt);
 
-      final localByName = {for (final c in local.categories) c.name: c};
+      final localByName = {
+        for (final c in local.categories)
+          if (c.name.trim().isNotEmpty)
+            c.name.trim(): c.name == c.name.trim()
+                ? c
+                : c.copyWith(name: c.name.trim()),
+      };
       final localRoots = SnippetTreeHelper.buildTree(local.snippets).roots;
       final localNames = {
         ...localByName.keys,
@@ -774,13 +797,14 @@ class DriveSyncPlan {
 
       categories = combineSimple(
         'category',
-        local.categories,
+        localByName.values.toList(),
         _categories,
-        (c) => c.name,
+        (c) => c.name.trim(),
         _categoryContent,
         (a, b) {
-          final localTs = local.categoryUpdatedAt[a.name] ?? 0;
-          final remoteTs = _categoryUpdatedAt[b.name] ?? 0;
+          final name = a.name.trim();
+          final localTs = local.categoryUpdatedAt[name] ?? 0;
+          final remoteTs = _categoryUpdatedAt[name] ?? 0;
           if (localTs > 0 && remoteTs > 0 && localTs != remoteTs) {
             return remoteTs > localTs ? b : a;
           }
@@ -920,10 +944,12 @@ class DriveSyncPlan {
           .toSet();
       categories.removeWhere((c) {
         final name = c.name.trim();
-        if (inUse.contains(name) ||
-            restored.contains(name) ||
-            (useRemote && !conflictsOnly)) {
+        if (inUse.contains(name) || restored.contains(name)) {
           return false;
+        }
+        if (useRemote && !conflictsOnly) {
+          // Under Use Remote, drop stale empty local-only categories absent from remote.
+          return !_categories.containsKey(name);
         }
         final newerRecreation =
             (local.deletedCategoryTimestamps[name] ?? 0) > 0 &&
@@ -932,6 +958,16 @@ class DriveSyncPlan {
         if (((keepLocal || rejectedAssignments.contains(name)) &&
                 !localNames.contains(name)) ||
             (hiddenCategoryNames.contains(name) && !newerRecreation)) {
+          hiddenCategoryNames.add(name);
+          categoryUpdatedAt.remove(name);
+          return true;
+        }
+        // Under Merge, if a remote-only category originally held snippets on
+        // remote and became empty after snippet merging (legacy pre-tombstone
+        // rename/move), hide the emptied ghost shell locally.
+        if (!localNames.contains(name) &&
+            _remoteSnippetCategoryNames.contains(name) &&
+            !newerRecreation) {
           hiddenCategoryNames.add(name);
           categoryUpdatedAt.remove(name);
           return true;
@@ -995,10 +1031,36 @@ class DriveSyncPlan {
         ..._galleryImageCollectionsUpdatedAt.keys,
       };
       for (final key in allImgKeys) {
+        final localHas =
+            mergedGalleryMap.containsKey(key) ||
+            (mergedGalleryTs[key] ?? 0) > 0;
+        final remoteHas =
+            _galleryImageCollections.containsKey(key) ||
+            (_galleryImageCollectionsUpdatedAt[key] ?? 0) > 0;
         final localList = mergedGalleryMap[key] ?? const <String>[];
         final remoteList = _galleryImageCollections[key] ?? const <String>[];
         final localTs = mergedGalleryTs[key] ?? 0;
         final remoteTs = _galleryImageCollectionsUpdatedAt[key] ?? 0;
+
+        if (!conflictsOnly && localHas && remoteHas) {
+          if (policy == DriveConflictPolicy.local) {
+            if (jsonEncode(localList) != jsonEncode(remoteList) &&
+                localTs <= remoteTs) {
+              mergedGalleryTs[key] = _nextRevisionAfter(remoteTs);
+            }
+            continue;
+          }
+          if (policy == DriveConflictPolicy.remote) {
+            mergedGalleryMap[key] = List<String>.from(remoteList);
+            if (jsonEncode(localList) != jsonEncode(remoteList) &&
+                remoteTs <= localTs) {
+              mergedGalleryTs[key] = _nextRevisionAfter(localTs);
+            } else if (remoteTs > localTs) {
+              mergedGalleryTs[key] = remoteTs;
+            }
+            continue;
+          }
+        }
 
         if (localTs > 0 && remoteTs > 0) {
           if (remoteTs > localTs) {

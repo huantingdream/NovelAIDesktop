@@ -119,11 +119,18 @@ void main() {
         await tester.pump();
       }
 
-      expect(find.textContaining('V4.5 Curated'), findsWidgets);
+      if (mobile) {
+        await choose(find.text(zh ? '工具参数' : 'Settings'));
+        expect(find.textContaining('V4.5 Curated'), findsWidgets);
+        await choose(find.text(zh ? '画布预览' : 'Canvas'));
+      } else {
+        expect(find.textContaining('V4.5 Curated'), findsWidgets);
+      }
       await choose(find.text(zh ? '扩图' : 'Outpaint'));
       await ready();
       expect(find.byKey(const ValueKey('expand-0')), findsOneWidget);
       await choose(find.text(zh ? '增强' : 'Enhance'));
+      if (mobile) await choose(find.text(zh ? '工具参数' : 'Settings'));
       expect(find.text(zh ? '增强幅度' : 'Magnitude'), findsOneWidget);
       await choose(find.text(zh ? '超分放大' : 'Upscale'));
       expect(find.text(zh ? '预计输出尺寸' : 'Expected output'), findsOneWidget);

@@ -15,7 +15,7 @@ std::string StartupItemStatus(std::optional<bool> enable) {
   constexpr wchar_t kName[] = L"NovelAI Desktop";
   wchar_t path[MAX_PATH + 1]{};
   const DWORD length = ::GetModuleFileNameW(nullptr, path, MAX_PATH + 1);
-  if (length == 0 || length > MAX_PATH - 2) return "unavailable";
+  if (length == 0 || length > static_cast<DWORD>(MAX_PATH - 2)) return "unavailable";
   const std::wstring command = L"\"" + std::wstring(path, length) + L"\"";
   if (enable.has_value()) {
     if (*enable) {

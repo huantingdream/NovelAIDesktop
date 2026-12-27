@@ -228,6 +228,8 @@ void main() {
           ),
         ),
       );
+      await tester.tap(find.text('操作与快捷键'));
+      await tester.pumpAndSettle();
       expect(find.text('生图启动默认项'), findsOneWidget);
       final capture = find.text('使用当前创作参数');
       await tester.ensureVisible(capture);

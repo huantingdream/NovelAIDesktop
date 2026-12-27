@@ -444,7 +444,9 @@ class Preset {
     bool? useCoords,
     List<CharacterPrompt>? roles,
     String? customDirTemplate,
+    bool clearCustomDirTemplate = false,
     String? customFileTemplate,
+    bool clearCustomFileTemplate = false,
     int? createdAt,
     int? updatedAt,
   }) {
@@ -495,8 +497,12 @@ class Preset {
               if (clearSeed || seed != null) PresetField.seed,
               if (clearImg2Img || img2img != null) PresetField.img2img,
             },
-      customDirTemplate: customDirTemplate ?? this.customDirTemplate,
-      customFileTemplate: customFileTemplate ?? this.customFileTemplate,
+      customDirTemplate: clearCustomDirTemplate
+          ? null
+          : (customDirTemplate ?? this.customDirTemplate),
+      customFileTemplate: clearCustomFileTemplate
+          ? null
+          : (customFileTemplate ?? this.customFileTemplate),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );

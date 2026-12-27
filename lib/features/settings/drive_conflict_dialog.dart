@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/drive_models.dart';
@@ -106,9 +108,9 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
+        color: StudioPalette.of(context).elevatedBg,
         borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: theme.colorScheme.outline),
+        border: Border.all(color: StudioPalette.of(context).hairline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -190,7 +192,12 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
       content: SizedBox(
         width: 824,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 560),
+          constraints: BoxConstraints(
+            maxHeight: math.min(
+              560.0,
+              MediaQuery.sizeOf(context).height * 0.62,
+            ),
+          ),
           child: ListView.builder(
             shrinkWrap: true,
             itemCount: count + 1,

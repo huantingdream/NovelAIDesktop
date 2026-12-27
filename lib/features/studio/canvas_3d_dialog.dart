@@ -203,6 +203,8 @@ class _ModelDialogState extends State<_ModelDialog> {
     }
   }
 
+  bool _mobileControls = false;
+
   Widget _preview() => ColoredBox(
     color: StudioPalette.of(context).canvasBg,
     child: Center(
@@ -216,7 +218,9 @@ class _ModelDialogState extends State<_ModelDialog> {
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (event) {
                   if (bone == null) return;
-                  double best = 22;
+                  double best = MediaQuery.sizeOf(context).width < 680
+                      ? 32
+                      : 22;
                   for (final (i, pos) in markers.indexed) {
                     final d = (event.localPosition - pos).distance;
                     if (d < best) {
@@ -367,7 +371,7 @@ class _ModelDialogState extends State<_ModelDialog> {
             for (int i = 0; i < 3; i++)
               slider(
                 '${t("移动", "Move")} ${"XYZ"[i]}',
-                tr.move[i] / m.extent,
+                (tr.move[i] / m.extent).clamp(-1.0, 1.0),
                 -1,
                 1,
                 (v) => tr.move[i] = v * m.extent,
@@ -418,75 +422,121 @@ class _ModelDialogState extends State<_ModelDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => Dialog(
-    insetPadding: const EdgeInsets.all(16),
-    clipBehavior: Clip.antiAlias,
-    backgroundColor: StudioPalette.of(context).panelBg,
-    child: SizedBox(
-      width: 980,
-      height: 710,
-      child: AbsorbPointer(
-        absorbing: busy,
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      t('3D 模型', '3D model'),
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                  ),
-                  if (busy)
-                    const SizedBox.square(
-                      dimension: 17,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (_, box) => box.maxWidth < 680
-                    ? SingleChildScrollView(
-                        child: Column(
-                          children: [
-                            SizedBox(height: 320, child: _preview()),
-                            _controls(),
-                          ],
-                        ),
-                      )
-                    : Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: _preview()),
-                          SizedBox(width: 275, child: _controls()),
-                        ],
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final maxH = math.min(710.0, MediaQuery.sizeOf(context).height * 0.9);
+    return Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      clipBehavior: Clip.antiAlias,
+      backgroundColor: palette.panelBg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: palette.hairline),
+      ),
+      child: SizedBox(
+        width: 980,
+        height: maxH,
+        child: AbsorbPointer(
+          absorbing: busy,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        t('3D 模型', '3D Model'),
+                        style: Theme.of(context).textTheme.titleSmall,
                       ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(10),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: _apply,
-                  icon: const Icon(Icons.layers_outlined, size: 16),
-                  label: Text(t('添加到图层', 'Add to layers')),
+                    ),
+                    if (busy)
+                      const SizedBox.square(
+                        dimension: 17,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
                 ),
               ),
-            ),
-          ],
+              Container(height: 1, color: palette.hairline),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (_, box) {
+                    if (box.maxWidth < 680) {
+                      return Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                            child: StudioSegment<bool>(
+                              items: [
+                                (
+                                  value: false,
+                                  label: t('预览与摆姿', 'Preview'),
+                                  icon: Icons.view_in_ar_outlined,
+                                ),
+                                (
+                                  value: true,
+                                  label: t('参数设置', 'Controls'),
+                                  icon: Icons.tune_rounded,
+                                ),
+                              ],
+                              selected: _mobileControls,
+                              onChanged: (v) =>
+                                  setState(() => _mobileControls = v),
+                            ),
+                          ),
+                          Expanded(
+                            child: _mobileControls ? _controls() : _preview(),
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: _preview()),
+                        Container(width: 1, color: palette.hairline),
+                        SizedBox(width: 275, child: _controls()),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              Container(height: 1, color: palette.hairline),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(t('取消', 'Cancel')),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: _apply,
+                      icon: const Icon(Icons.layers_outlined, size: 16),
+                      label: Text(t('添加到图层', 'Add to Layers')),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _MeshPainter extends CustomPainter {
@@ -498,6 +548,18 @@ class _MeshPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     canvas.drawRect(Offset.zero & size, Paint()..color = bg);
+    final gridPaint = Paint()
+      ..color = bg.computeLuminance() < 0.5
+          ? const Color(0x14ffffff)
+          : const Color(0x12000000)
+      ..strokeWidth = 1;
+    final step = 32.0;
+    for (var x = step; x < size.width; x += step) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    }
+    for (var y = step; y < size.height; y += step) {
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
     final positions = view.render(canvas, size);
     markers(positions);
     if (bone == null) return;

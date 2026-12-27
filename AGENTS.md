@@ -70,5 +70,7 @@
 推送后通过 `gh run list` / `gh run watch` 核对 `.github/workflows/ci.yml` 中对应提交的运行结果。
 
 - 推送 `main` 或向 `main` 提交 PR 时只运行 `Format, Analyze & Test`。构建、签名和发布任务应跳过，不再创建或移动 `latest` 预发布标签。
-- 推送 `v主版本.次版本.修订号` 标签（如 `v1.2.8`）时，确认格式、分析与测试，macOS 与 iOS 构建，Windows 构建，Android 构建、签名校验及正式发布共 6 个任务均成功。核对正式版包含 macOS DMG、ZIP、PKG，Windows 安装程序和便携 ZIP，Android APK 及 iOS 未签名 IPA。
+- 推送 `v主版本.次版本.修订号` 标签（如 `v1.2.11`）时：
+  - **默认混合发版（推荐，免等 GitHub 苹果队列）**：CI 运行 `Format, Analyze & Test`、`Build (windows-latest)`、`Build (Android APK)`、`Sign and verify Android APK` 并创建包含 Windows + Android 的 **Draft Release**；本机 Apple Silicon Mac 并行执行 `./scripts/release_apple.sh v1.2.11`，编译校验 macOS（DMG / ZIP / PKG）和 iOS 未签名 IPA 后等待 CI 草稿就绪，一次性上传并原子发布正式版（`--draft=false --latest`），避免应用内更新检查命中缺少 `.pkg` 的半成品版本。可用 `--build-only` 仅本机试编。
+  - **云端兜底**：在 GitHub 仓库变量中设置 `NOVELAI_CI_BUILD_APPLE=true` 后，标签推送会自动启用 `build-apple` 并在 CI 内直接发布包含全部 7 个产物的正式版。
 - 手动运行默认只检查。在 `main` 上勾选 `android_only` 可额外构建并签名 Android APK，仅上传 Actions 产物，不发布 Release。

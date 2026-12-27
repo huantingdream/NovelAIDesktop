@@ -11,6 +11,7 @@ import 'package:novel_ai_desktop/core/services/window_chrome.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 import 'package:novel_ai_desktop/features/settings/settings_page.dart';
 import 'package:novel_ai_desktop/features/settings/startup_preferences.dart';
+import 'package:novel_ai_desktop/shared/widgets/studio_controls.dart';
 import 'package:path/path.dart' as p;
 
 class _Local extends StorageService {
@@ -143,6 +144,7 @@ void main() {
     addTearDown(c.dispose);
     await tester.pumpWidget(
       MaterialApp(
+        theme: AppTheme.build(AppThemePreset.obsidian),
         home: Scaffold(body: StartupPreferences(controller: c)),
       ),
     );
@@ -167,7 +169,7 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile).first).value,
+      tester.widget<StudioSwitchRow>(find.byType(StudioSwitchRow).first).value,
       isTrue,
     );
     expect(changes, hasLength(3));

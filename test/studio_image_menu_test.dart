@@ -127,7 +127,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(c.studioImages.base, isNotNull);
       if (DesktopPlatform.isMobile) {
-        await _tap(tester, find.text('参数设置'));
+        await _tap(tester, find.text('参数 (1)'));
       }
       expect(find.text('色彩校正'), findsOneWidget);
       expect(c.config.img2img?.strength, .7);

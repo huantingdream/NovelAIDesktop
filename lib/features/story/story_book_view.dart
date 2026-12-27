@@ -296,7 +296,7 @@ extension _BookView on StoryStudioPageState {
                 },
               ),
             ),
-            if (chapter != null && box.maxWidth >= 365)
+            if (chapter != null && box.maxWidth >= 330)
               icon(
                 Icons.chevron_left_rounded,
                 zh ? '上一章' : 'Previous chapter',
@@ -342,7 +342,7 @@ extension _BookView on StoryStudioPageState {
                 ),
               ),
             ),
-            if (chapter != null && box.maxWidth >= 365)
+            if (chapter != null && box.maxWidth >= 330)
               icon(
                 Icons.chevron_right_rounded,
                 zh ? '下一章' : 'Next chapter',

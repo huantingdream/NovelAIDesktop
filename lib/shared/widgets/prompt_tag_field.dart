@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -42,6 +43,9 @@ class PromptTagField extends StatefulWidget {
 class _PromptTagFieldState extends State<PromptTagField> {
   final _focus = FocusNode();
   final _highlight = GlobalKey();
+  final _layerLink = LayerLink();
+  final _overlay = OverlayPortalController();
+  bool _navigated = false;
   Timer? _debounce;
   int _serial = 0;
   int _index = 0;
@@ -93,6 +97,8 @@ class _PromptTagFieldState extends State<PromptTagField> {
     _debounce?.cancel();
     _serial++;
     _requestScope = null;
+    _navigated = false;
+    if (_overlay.isShowing) _overlay.hide();
     if (_items.isEmpty) return;
     _items = const [];
     if (rebuild) setState(() {});
@@ -140,8 +146,10 @@ class _PromptTagFieldState extends State<PromptTagField> {
       if (!current() || results.isEmpty) return;
       setState(() {
         _index = 0;
+        _navigated = false;
         _items = results;
       });
+      if (!_overlay.isShowing && mounted) _overlay.show();
       _reveal();
     });
   }
@@ -191,11 +199,16 @@ class _PromptTagFieldState extends State<PromptTagField> {
       case LogicalKeyboardKey.arrowDown:
         final previous = _index;
         final delta = event.logicalKey == LogicalKeyboardKey.arrowUp ? -1 : 1;
-        setState(() => _index = (_index + delta) % _items.length);
+        setState(() {
+          _index = (_index + delta) % _items.length;
+          _navigated = true;
+        });
         _reveal(backwards: _index < previous);
       case LogicalKeyboardKey.tab:
+        _accept(_index);
       case LogicalKeyboardKey.enter:
       case LogicalKeyboardKey.numpadEnter:
+        if (!_navigated) return KeyEventResult.ignored;
         _accept(_index);
       case LogicalKeyboardKey.escape:
         _cancel();
@@ -214,10 +227,83 @@ class _PromptTagFieldState extends State<PromptTagField> {
       skipTraversal: true,
       canRequestFocus: false,
       onKeyEvent: _onKey,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
+      child: OverlayPortal(
+        controller: _overlay,
+        overlayChildBuilder: (overlayCtx) {
+          if (_items.isEmpty) return const SizedBox.shrink();
+          return CompositedTransformFollower(
+            link: _layerLink,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.bottomLeft,
+            followerAnchor: Alignment.topLeft,
+            offset: const Offset(0, 4),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: math.min(
+                    MediaQuery.sizeOf(overlayCtx).width - 24,
+                    560,
+                  ),
+                ),
+                child: Material(
+                  color: palette.panelBg,
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(9),
+                  clipBehavior: Clip.antiAlias,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: palette.hairline),
+                    ),
+                    child: TextFieldTapRegion(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (var i = 0; i < _items.length; i++)
+                                    _chip(i, palette, color, zh),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (!DesktopPlatform.isMobile)
+                            Tooltip(
+                              message: zh
+                                  ? '↑↓ 选择，Tab 插入，Esc 收起'
+                                  : '↑↓ select, Tab insert, Esc dismiss',
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Text(
+                                  '↑↓ Tab',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    color: palette.mutedText,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+        child: CompositedTransformTarget(
+          link: _layerLink,
+          child: TextField(
             focusNode: _focus,
             controller: widget.controller,
             minLines: widget.minLines,
@@ -227,45 +313,7 @@ class _PromptTagFieldState extends State<PromptTagField> {
             style: widget.style,
             onChanged: _onChanged,
           ),
-          if (_items.isNotEmpty)
-            TextFieldTapRegion(
-              child: Padding(
-                padding: const EdgeInsets.only(top: 5),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: SingleChildScrollView(
-                        primary: false,
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (var i = 0; i < _items.length; i++)
-                              _chip(i, palette, color, zh),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (!DesktopPlatform.isMobile)
-                      Tooltip(
-                        message: zh
-                            ? '↑↓ 选择，Tab 或 Enter 插入，Esc 收起'
-                            : '↑↓ select, Tab or Enter insert, Esc dismiss',
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: Text(
-                            '↑↓ Tab',
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: palette.mutedText,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }

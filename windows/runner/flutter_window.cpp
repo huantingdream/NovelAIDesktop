@@ -268,14 +268,14 @@ void FlutterWindow::ShowTrayMenu(HWND hwnd) {
     RestoreFromTray(hwnd);
     return;
   }
-  constexpr UINT kRestore = 1;
-  constexpr UINT kQuit = 2;
-  ::AppendMenuW(menu, MF_STRING, kRestore,
+  constexpr int kRestore = 1;
+  constexpr int kQuit = 2;
+  ::AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(kRestore),
                 tray_zh_ ? L"\u663e\u793a\u4e3b\u7a97\u53e3" : L"Show window");
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  ::AppendMenuW(menu, MF_STRING, kQuit,
+  ::AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(kQuit),
                 tray_zh_ ? L"\u9000\u51fa" : L"Quit");
-  ::SetMenuDefaultItem(menu, kRestore, FALSE);
+  ::SetMenuDefaultItem(menu, static_cast<UINT>(kRestore), FALSE);
   POINT point{};
   ::GetCursorPos(&point);
   ::SetForegroundWindow(hwnd);

@@ -84,132 +84,222 @@ class _StudioImagesPanelState extends State<StudioImagesPanel> {
         ),
         if (problem != null) ...[
           const SizedBox(height: 6),
-          Text(
-            problem,
-            style: caption?.copyWith(color: theme.colorScheme.error),
-          ),
-          if (cfg.isV5Medium && images.precise.isNotEmpty)
-            TextButton(
-              onPressed: () =>
-                  c.updateConfig(cfg.copyWith(v5Effort: V5Effort.high)),
-              child: Text(s.t('切换至 High', 'Switch to High')),
-            ),
-        ],
-        if (open) ...[
-          const SizedBox(height: 5),
-          for (final purpose in ImagePurpose.values)
-            if (purpose.supported(cfg.model))
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  key: ValueKey('add-${purpose.name}'),
-                  icon: Icon(purpose.icon, size: 16),
-                  onPressed: () => addStudioImage(context, c, purpose),
-                  style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 30),
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  label: Text(
-                    purpose == ImagePurpose.base && images.base != null
-                        ? s.t('替换底图', 'Replace base image')
-                        : switch (purpose) {
-                            ImagePurpose.base => s.t('添加底图', 'Add base image'),
-                            ImagePurpose.precise => s.t(
-                              '添加精准参考',
-                              'Add precise reference',
-                            ),
-                            ImagePurpose.vibe => s.t('添加风格图', 'Add vibe'),
-                          },
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
-              label: Text(
-                s.t('图片工具 · 打开本地图片', 'Edit local image'),
-                style: const TextStyle(fontSize: 12),
-              ),
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 30),
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => showStudioImageTools(context, c),
-            ),
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => showCanvasEditor(context, c),
-              icon: const Icon(Icons.draw_outlined, size: 16),
-              label: Text(
-                s.t('新建空白画布', 'New canvas'),
-                style: const TextStyle(fontSize: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.error.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: theme.colorScheme.error.withValues(alpha: 0.35),
               ),
             ),
-          ),
-          if (showVibes)
-            Wrap(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextButton(
-                  onPressed: () => importVibes(context, c),
-                  child: Text(s.t('导入风格编码', 'Import vibes')),
+                Text(
+                  problem,
+                  style: caption?.copyWith(color: theme.colorScheme.error),
                 ),
-                if (images.vibes.isNotEmpty)
+                if (cfg.isV5Medium && images.precise.isNotEmpty)
                   TextButton(
-                    onPressed: () => exportVibes(context, c),
-                    child: Text(s.t('导出编码', 'Export vibes')),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 26),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () =>
+                        c.updateConfig(cfg.copyWith(v5Effort: V5Effort.high)),
+                    child: Text(s.t('切换至 High', 'Switch to High')),
+                  ),
+                if (!cfg.model.isV5 &&
+                    images.precise.any((i) => i.strength.abs() > 1))
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 26),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () => c.updateStudioImages(
+                      StudioImages(
+                        normalize: images.normalize,
+                        items: [
+                          for (final item in images.items)
+                            item.purpose == ImagePurpose.precise &&
+                                    item.strength.abs() > 1
+                                ? item.copyWith(
+                                    strength: item.strength.isNegative
+                                        ? -1.0
+                                        : 1.0,
+                                  )
+                                : item,
+                        ],
+                      ),
+                    ),
+                    child: Text(s.t('适配强度至 ±1.0', 'Clamp strengths to ±1.0')),
                   ),
               ],
             ),
-          Text(
-            s.t(
-              '仅在生成时发送至当前生图接口。',
-              'Images are sent to the configured endpoint on generation only.',
+          ),
+        ],
+        if (open) ...[
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (ctx, box) {
+              Widget tile({
+                Key? key,
+                required IconData icon,
+                required String label,
+                required VoidCallback onTap,
+                bool fullWidth = false,
+              }) {
+                final tileWidth = fullWidth
+                    ? box.maxWidth
+                    : ((box.maxWidth - 6) / 2).floorToDouble();
+                return SizedBox(
+                  width: tileWidth,
+                  child: Material(
+                    color: palette.inputBg,
+                    borderRadius: BorderRadius.circular(8),
+                    child: InkWell(
+                      key: key,
+                      borderRadius: BorderRadius.circular(8),
+                      hoverColor: palette.hoverBg,
+                      onTap: onTap,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: palette.hairline),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              icon,
+                              size: 14.5,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }
+
+              final supportedPurposes = [
+                for (final purpose in ImagePurpose.values)
+                  if (purpose.supported(cfg.model)) purpose,
+              ];
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final purpose in supportedPurposes)
+                    tile(
+                      key: ValueKey('add-${purpose.name}'),
+                      icon: purpose.icon,
+                      label: purpose == ImagePurpose.base && images.base != null
+                          ? s.t('替换底图', 'Replace base')
+                          : switch (purpose) {
+                              ImagePurpose.base => s.t('底图', 'Base'),
+                              ImagePurpose.precise => s.t('精准参考', 'Reference'),
+                              ImagePurpose.vibe => s.t('风格图', 'Vibe'),
+                            },
+                      onTap: () => addStudioImage(context, c, purpose),
+                    ),
+                  tile(
+                    icon: Icons.draw_outlined,
+                    label: s.t('空白画布', 'Canvas'),
+                    onTap: () => showCanvasEditor(context, c),
+                  ),
+                  tile(
+                    icon: Icons.auto_fix_high_outlined,
+                    label: s.t('图片工具', 'Image tools'),
+                    onTap: () => showStudioImageTools(context, c),
+                  ),
+                ],
+              );
+            },
+          ),
+          if (showVibes) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                StudioTopPill(
+                  icon: Icons.file_upload_outlined,
+                  label: s.t('导入风格编码', 'Import vibes'),
+                  onTap: () => importVibes(context, c),
+                ),
+                if (images.vibes.isNotEmpty)
+                  StudioTopPill(
+                    icon: Icons.file_download_outlined,
+                    label: s.t('导出编码', 'Export vibes'),
+                    onTap: () => exportVibes(context, c),
+                  ),
+              ],
             ),
-            style: caption,
+          ],
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Icon(Icons.shield_outlined, size: 12, color: palette.mutedText),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  s.t(
+                    '仅在生成时发送至当前接口',
+                    'Sent to your endpoint on generation only',
+                  ),
+                  style: caption?.copyWith(fontSize: 10.5),
+                ),
+              ),
+              Tooltip(
+                message: s.t(
+                  '• 精准参考：V4.5 / V5，每张每次 5 Anlas\n• 风格迁移：V3–V4.5，新编码 2 Anlas（超过 4 张每张 +2）\n• 图生图底图会按输出比例居中裁剪',
+                  '• Precise Reference: V4.5 / V5, 5 Anlas per image\n• Vibe Transfer: V3–V4.5, 2 Anlas per new encoding (+2 over 4)\n• Base image is center-cropped to output ratio',
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.info_outline_rounded,
+                    size: 13.5,
+                    color: palette.mutedText,
+                  ),
+                ),
+              ),
+            ],
           ),
           if (cfg.img2img != null && images.base == null)
-            Text(
-              s.t(
-                '已载入图生图参数，添加底图后生效。',
-                'Image settings loaded. Add a base image to use them.',
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                s.t(
+                  '已载入图生图参数，添加底图后生效。',
+                  'Image settings loaded. Add a base image to use them.',
+                ),
+                style: caption?.copyWith(color: theme.colorScheme.primary),
               ),
-              style: caption,
-            ),
-          if (cfg.model.isV5)
-            Text(
-              s.t(
-                '风格迁移可在 V3 至 V4.5 使用。',
-                'Vibe Transfer is available on V3 through V4.5.',
-              ),
-              style: caption,
-            ),
-          if (!StudioImages.allowsPrecise(cfg.model))
-            Text(
-              s.t(
-                '精准参考可在 V4.5 和 V5 使用。',
-                'Precise Reference is available on V4.5 and V5.',
-              ),
-              style: caption,
-            ),
-          if (images.precise.isNotEmpty)
-            Text(
-              s.t('每张参考图每次出图另计 5 Anlas。', '5 Anlas per reference per output.'),
-              style: caption,
             ),
           if (images.vibes.isNotEmpty && showVibes) ...[
-            Text(
-              s.t(
-                '每次新编码 2 Anlas，改变提取量会重新编码。超过 4 张后，每多一张另计 2 Anlas。',
-                '2 Anlas per new encoding or extraction level. Each vibe over four adds 2 Anlas.',
-              ),
-              style: caption,
-            ),
+            const SizedBox(height: 4),
             StudioSwitchRow(
               label: s.t('归一化参考强度', 'Normalize strengths'),
               value: images.normalize,
@@ -219,11 +309,7 @@ class _StudioImagesPanelState extends State<StudioImagesPanel> {
             ),
           ],
           for (final item in images.items)
-            _ImageSettings(
-              controller: c,
-              item: item,
-              key: ObjectKey(item.bytes),
-            ),
+            _ImageSettings(controller: c, item: item, key: ObjectKey(item)),
         ],
       ],
     );
@@ -271,9 +357,11 @@ class _ImageSettings extends StatelessWidget {
       double value,
       ValueChanged<double> onChanged, {
       double max = 1,
+      bool negative = false,
     }) => StudioParamSlider(
       label: label,
-      valueText: value.toStringAsFixed(2),
+      valueText:
+          '${negative && value > 0 ? '-' : ''}${value.toStringAsFixed(2)}',
       value: value.clamp(0, max),
       min: 0,
       max: max,
@@ -394,6 +482,7 @@ class _ImageSettings extends StatelessWidget {
                       ),
                     ),
               max: isRef && model.isV5 ? 5 : 1,
+              negative: isRef && item.strength.isNegative,
             ),
             if (isRef) ...[
               StudioSwitchRow(
@@ -409,7 +498,7 @@ class _ImageSettings extends StatelessWidget {
               ),
               if (model.isV5 && item.type.hasCharacter)
                 StudioSwitchRow(
-                  label: s.t('优先相同服装', 'Prefer same outfit'),
+                  label: s.t('保持原服装', 'Keep outfit'),
                   value: item.sameOutfit,
                   onChanged: (v) => update(item.copyWith(sameOutfit: v)),
                 ),

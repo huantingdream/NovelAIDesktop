@@ -51,6 +51,7 @@ Future<void> showCollectionEditor(
       builder: (ctx, setS) {
         final palette = StudioPalette.of(ctx);
         return AlertDialog(
+          insetPadding: const EdgeInsets.all(16),
           title: Text(
             existing == null
                 ? (zh ? '新建画廊分类' : 'New Gallery Album')
@@ -298,39 +299,23 @@ Future<void> showImageCollections(
                                     .collectionIdsForImageKey(k)
                                     .contains(col.id),
                               );
+                        final someHave =
+                            !isSingle &&
+                            !allHave &&
+                            imageKeys.any(
+                              (k) => c
+                                  .collectionIdsForImageKey(k)
+                                  .contains(col.id),
+                            );
                         return InkWell(
                           borderRadius: BorderRadius.circular(10),
                           onTap: () {
                             if (isSingle) {
                               c.toggleImageCollection(imageKeys.first, col.id);
-                              showStudioFeedback(
-                                context,
-                                allHave
-                                    ? (zh
-                                          ? '已移出分类「${col.name}」'
-                                          : 'Removed from "${col.name}"')
-                                    : (zh
-                                          ? '已加入分类「${col.name}」'
-                                          : 'Added to "${col.name}"'),
-                              );
+                            } else if (allHave) {
+                              c.removeImagesFromCollection(imageKeys, col.id);
                             } else {
-                              if (allHave) {
-                                c.removeImagesFromCollection(imageKeys, col.id);
-                                showStudioFeedback(
-                                  context,
-                                  zh
-                                      ? '已将 ${imageKeys.length} 张图片移出「${col.name}」'
-                                      : 'Removed ${imageKeys.length} from "${col.name}"',
-                                );
-                              } else {
-                                c.assignImagesToCollection(imageKeys, col.id);
-                                showStudioFeedback(
-                                  context,
-                                  zh
-                                      ? '已将 ${imageKeys.length} 张图片加入「${col.name}」'
-                                      : 'Added ${imageKeys.length} to "${col.name}"',
-                                );
-                              }
+                              c.assignImagesToCollection(imageKeys, col.id);
                             }
                           },
                           child: Container(
@@ -341,10 +326,14 @@ Future<void> showImageCollections(
                             decoration: BoxDecoration(
                               color: allHave
                                   ? color.withValues(alpha: 0.14)
+                                  : someHave
+                                  ? color.withValues(alpha: 0.08)
                                   : palette.elevatedBg,
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(
-                                color: allHave ? color : palette.hairline,
+                                color: (allHave || someHave)
+                                    ? color
+                                    : palette.hairline,
                               ),
                             ),
                             child: Row(
@@ -367,9 +356,13 @@ Future<void> showImageCollections(
                                 Icon(
                                   allHave
                                       ? Icons.check_circle_rounded
+                                      : someHave
+                                      ? Icons.indeterminate_check_box_outlined
                                       : Icons.radio_button_unchecked_rounded,
                                   size: 20,
-                                  color: allHave ? color : palette.mutedText,
+                                  color: (allHave || someHave)
+                                      ? color
+                                      : palette.mutedText,
                                 ),
                               ],
                             ),

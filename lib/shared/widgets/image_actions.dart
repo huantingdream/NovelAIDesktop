@@ -92,6 +92,7 @@ Future<void> showImageActions(
     (Icons.delete_outline_rounded, s.t('删除图片', 'Delete image'), onDelete),
   ];
 
+  final palette = StudioPalette.of(context);
   final error = Theme.of(context).colorScheme.error;
   Color? color(int i) => i == actions.length - 1 ? error : null;
   final choice = DesktopPlatform.isMobile
@@ -99,16 +100,53 @@ Future<void> showImageActions(
           context: context,
           useSafeArea: true,
           isScrollControlled: true,
+          backgroundColor: palette.panelBg,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          ),
           builder: (ctx) => SafeArea(
-            child: ListView.builder(
-              shrinkWrap: true,
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              itemCount: actions.length,
-              itemBuilder: (_, i) => ListTile(
-                leading: Icon(actions[i].$1, color: color(i)),
-                title: Text(actions[i].$2, style: TextStyle(color: color(i))),
-                onTap: () => Navigator.of(ctx).pop(i),
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 8),
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: palette.hairline,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                    itemCount: actions.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 2),
+                    itemBuilder: (_, i) => ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      dense: true,
+                      leading: Icon(
+                        actions[i].$1,
+                        size: 20,
+                        color: color(i) ?? palette.mutedText,
+                      ),
+                      title: Text(
+                        actions[i].$2,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: color(i),
+                        ),
+                      ),
+                      onTap: () => Navigator.of(ctx).pop(i),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         )

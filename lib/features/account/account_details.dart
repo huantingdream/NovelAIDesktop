@@ -83,10 +83,8 @@ class _AccountDetailsState extends State<AccountDetails> {
               ),
           ],
         ),
-        if (_expanded) ...[
-          _buildGroups(context),
-          OfficialAccountLinks(zh: c.strings.zh, signedIn: true),
-        ],
+        if (_expanded) _buildGroups(context),
+        OfficialAccountLinks(zh: c.strings.zh, signedIn: true),
       ],
     );
   }
@@ -110,7 +108,7 @@ class _AccountDetailsState extends State<AccountDetails> {
       'temporary' => t('临时限制', 'Temporary'),
       'permanent' => t('永久限制', 'Permanent'),
       'banned' => t('已封禁', 'Banned'),
-      'active' => 'active',
+      'active' => t('生效中', 'Active'),
       _ => null,
     };
     final processor = switch (sub?.paymentProcessor) {

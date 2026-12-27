@@ -123,8 +123,10 @@ class SystemProxySnapshot {
       );
     }
 
-    final httpsRaw = (map['httpsProxy'] ?? '').toString().trim();
-    final httpRaw = (map['httpProxy'] ?? '').toString().trim();
+    final httpsRaw = ((map['httpsProxy'] ?? map['https']) ?? '')
+        .toString()
+        .trim();
+    final httpRaw = ((map['httpProxy'] ?? map['http']) ?? '').toString().trim();
     return SystemProxySnapshot(
       httpProxy: NetworkProxyManager.tryParseProxyEndpoint(httpRaw),
       httpsProxy: NetworkProxyManager.tryParseProxyEndpoint(httpsRaw),

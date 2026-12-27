@@ -106,7 +106,7 @@ class _StoryInlineArtState extends State<StoryInlineArt> {
                           ),
                         ),
                       ),
-                      if (caption.isNotEmpty || _editable)
+                      if (caption.isNotEmpty || (_editable && _show))
                         Align(
                           alignment: alignment,
                           child: SizedBox(

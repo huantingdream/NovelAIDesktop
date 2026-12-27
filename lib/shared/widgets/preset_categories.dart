@@ -123,7 +123,7 @@ class PresetCategoryFilter extends StatelessWidget {
       itemBuilder: (ctx) => _choices(ctx, controller, value, showAll: true),
       onSelected: (choice) => onChanged(choice.name),
       child: Container(
-        height: DesktopPlatform.isMobile ? 44 : 40,
+        height: DesktopPlatform.isMobile ? 40 : 32,
         padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           color: active ? palette.accentSoft : palette.inputBg,

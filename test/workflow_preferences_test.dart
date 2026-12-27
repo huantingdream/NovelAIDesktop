@@ -47,7 +47,7 @@ void main() {
       await tester.tap(find.text('操作与快捷键'));
       await tester.pumpAndSettle();
       expect(c.settingsTabIndex, 4);
-      expect(find.byType(DropdownButtonFormField<int>), findsNWidgets(2));
+      expect(find.byType(DropdownButtonFormField<int>), findsNWidgets(3));
       expect(tester.takeException(), isNull);
     },
     variant: const TargetPlatformVariant({

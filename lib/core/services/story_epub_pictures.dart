@@ -21,14 +21,14 @@ String _checkRaster(Uint8List bytes) {
       data.getUint32(4) == 0x0d0a1a0a &&
       data.getUint32(8) == 13 &&
       data.getUint32(12) == 0x49484452 &&
-      data.getUint32(bytes.length - 8) == 0x49454e44) {
+      _hasPngIend(bytes, data)) {
     return accept('png', data.getUint32(16), data.getUint32(20));
   }
   if (bytes.length >= 25 &&
       data.getUint32(0) == 0x47494638 &&
       (bytes[4] == 0x37 || bytes[4] == 0x39) &&
       bytes[5] == 0x61 &&
-      bytes.last == 0x3b) {
+      _hasGifTrailer(bytes)) {
     return accept(
       'gif',
       data.getUint16(6, Endian.little),
@@ -37,7 +37,7 @@ String _checkRaster(Uint8List bytes) {
   }
   if (bytes.length >= 25 &&
       data.getUint32(0) == 0x52494646 &&
-      data.getUint32(4, Endian.little) == bytes.length - 8 &&
+      data.getUint32(4, Endian.little) <= bytes.length - 8 &&
       data.getUint32(8) == 0x57454250 &&
       data.getUint32(16, Endian.little) <= bytes.length - 20) {
     final tag = data.getUint32(12);
@@ -65,29 +65,71 @@ String _checkRaster(Uint8List bytes) {
       return accept('webp', dimension(24), dimension(27));
     }
   }
-  if (data.getUint16(0) == 0xffd8 &&
-      data.getUint16(bytes.length - 2) == 0xffd9) {
+  if (data.getUint16(0) == 0xffd8) {
     var pos = 2;
+    int? width;
+    int? height;
+    var hasSos = false;
     while (pos < bytes.length && bytes[pos] == 0xff) {
       while (pos < bytes.length && bytes[pos] == 0xff) {
         pos++;
       }
-      if (pos + 3 > bytes.length) break;
+      if (pos >= bytes.length) break;
       final tag = bytes[pos++];
-      if (tag == 0xda || tag == 0xd9) break;
+      if (tag == 0xd9) break;
       if (tag == 0x01 || (tag >= 0xd0 && tag <= 0xd7)) continue;
+      if (pos + 2 > bytes.length) break;
       final size = data.getUint16(pos);
       if (size < 2 || pos + size > bytes.length) break;
+      if (tag == 0xda) {
+        hasSos = true;
+        break;
+      }
       if (size >= 8 &&
           tag >= 0xc0 &&
           tag <= 0xcf &&
           !const {0xc4, 0xc8, 0xcc}.contains(tag)) {
-        return accept('jpg', data.getUint16(pos + 5), data.getUint16(pos + 3));
+        height = data.getUint16(pos + 3);
+        width = data.getUint16(pos + 5);
       }
       pos += size;
     }
+    if (width != null &&
+        height != null &&
+        (hasSos || _hasJpegEoi(bytes, pos))) {
+      return accept('jpg', width, height);
+    }
   }
   throw const FormatException('Unsupported image format');
+}
+
+bool _hasPngIend(Uint8List bytes, ByteData data) {
+  var pos = 8;
+  while (pos + 12 <= bytes.length) {
+    final len = data.getUint32(pos);
+    final type = data.getUint32(pos + 4);
+    if (type == 0x49454e44) {
+      return len == 0 && pos + 12 <= bytes.length;
+    }
+    if (len > bytes.length - pos - 12) return false;
+    pos += 12 + len;
+  }
+  return false;
+}
+
+bool _hasGifTrailer(Uint8List bytes) {
+  if (bytes.last == 0x3b) return true;
+  for (var i = bytes.length - 1; i >= 14; i--) {
+    if (bytes[i] == 0x3b) return true;
+  }
+  return false;
+}
+
+bool _hasJpegEoi(Uint8List bytes, int from) {
+  for (var i = bytes.length - 2; i >= from; i--) {
+    if (bytes[i] == 0xff && bytes[i + 1] == 0xd9) return true;
+  }
+  return false;
 }
 
 class _Raster {

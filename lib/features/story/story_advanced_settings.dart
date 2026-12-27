@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/story_models.dart';
 import '../../core/services/platform_opener.dart';
+import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 class StoryAdvancedSettings extends StatefulWidget {
@@ -151,29 +152,72 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             for (int i = 0; i < _rules.length; i++)
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      style: TextButton.styleFrom(
-                        alignment: Alignment.centerLeft,
+              Container(
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+                decoration: BoxDecoration(
+                  color: StudioPalette.of(context).elevatedBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: StudioPalette.of(context).hairline),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
                       ),
-                      onPressed: () => _edit(i),
+                      decoration: BoxDecoration(
+                        color: !_rules[i].enabled
+                            ? StudioPalette.of(context).hairline
+                            : (_rules[i].banned
+                                  ? Theme.of(context).colorScheme.error
+                                        .withValues(alpha: 0.16)
+                                  : StudioPalette.of(context).accentSoft),
+                        borderRadius: BorderRadius.circular(5),
+                      ),
                       child: Text(
-                        '${_rules[i].enabled ? '' : (zh ? '已停用 · ' : 'Off · ')}'
-                        '${_rules[i].banned ? (zh ? '禁词' : 'Ban') : _rules[i].bias}  '
-                        '${_rules[i].label.isEmpty ? _rules[i].ids : _rules[i].label}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                        !_rules[i].enabled
+                            ? (zh ? '停用' : 'Off')
+                            : (_rules[i].banned
+                                  ? (zh ? '禁词' : 'Ban')
+                                  : '${_rules[i].bias}'),
+                        style: StudioFonts.monoStyle(
+                          size: 10.5,
+                          weight: FontWeight.w600,
+                          color: !_rules[i].enabled
+                              ? StudioPalette.of(context).mutedText
+                              : (_rules[i].banned
+                                    ? Theme.of(context).colorScheme.error
+                                    : Theme.of(context).colorScheme.primary),
+                        ),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    onPressed: () => setState(() => _rules.removeAt(i)),
-                    tooltip: zh ? '删除规则' : 'Remove rule',
-                    icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => _edit(i),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            _rules[i].label.isEmpty
+                                ? '${_rules[i].ids}'
+                                : _rules[i].label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => setState(() => _rules.removeAt(i)),
+                      tooltip: zh ? '删除规则' : 'Remove rule',
+                      icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                    ),
+                  ],
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => _edit(),
@@ -346,11 +390,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             if (oa)
               OutlinedButton(
                 onPressed: _busy ? null : _encode,
-                child: Text(
-                  zh
-                      ? '将以上文字发送至 NovelAI 分词'
-                      : 'Send this text to NovelAI for tokenization',
-                ),
+                child: Text(zh ? '在线获取 Token ID' : 'Fetch token IDs'),
               )
             else
               TextButton.icon(
@@ -359,8 +399,8 @@ class _RuleDialogState extends State<_RuleDialog> {
                 icon: const Icon(Icons.open_in_new, size: 15),
                 label: Text(
                   zh
-                      ? '打开官方分词器，选择 ${widget.model.name}'
-                      : 'Open tokenizer and choose ${widget.model.name}',
+                      ? '打开官方分词器（选择 ${widget.model.enLabel}）'
+                      : 'Open tokenizer (${widget.model.enLabel})',
                 ),
               ),
             TextField(

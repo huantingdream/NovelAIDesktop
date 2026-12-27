@@ -529,7 +529,11 @@ class StudioPageState extends State<StudioPage> {
                       (
                         value: 2,
                         icon: Icons.tune_rounded,
-                        label: zh ? '参数设置' : 'Params',
+                        label: c.studioImages.items.isNotEmpty
+                            ? (zh
+                                  ? '参数 (${c.studioImages.items.length})'
+                                  : 'Params (${c.studioImages.items.length})')
+                            : (zh ? '参数设置' : 'Params'),
                       ),
                     ],
                     selected: _mobileSubTab,
@@ -551,13 +555,20 @@ class StudioPageState extends State<StudioPage> {
                           child: ListView(
                             padding: const EdgeInsets.all(10),
                             children: [
+                              if (MediaQuery.viewInsetsOf(context).bottom <
+                                  120) ...[
+                                SizedBox(
+                                  height: (totalH * 0.34).clamp(190.0, 320.0),
+                                  child: _buildCanvasStage(context),
+                                ),
+                                const SizedBox(height: 10),
+                              ],
                               SizedBox(
-                                height: (totalH * 0.36).clamp(210.0, 340.0),
-                                child: _buildCanvasStage(context),
-                              ),
-                              const SizedBox(height: 10),
-                              SizedBox(
-                                height: (totalH * 0.48).clamp(320.0, 480.0),
+                                height:
+                                    MediaQuery.viewInsetsOf(context).bottom >=
+                                        120
+                                    ? (totalH * 0.72).clamp(240.0, 480.0)
+                                    : (totalH * 0.48).clamp(320.0, 480.0),
                                 child: _buildPromptDock(context),
                               ),
                             ],
@@ -1710,17 +1721,9 @@ class StudioPageState extends State<StudioPage> {
                     const SizedBox(height: 5),
                     StudioSegment<V5Effort>(
                       compact: true,
-                      items: [
-                        (
-                          value: V5Effort.high,
-                          label: zh ? 'High 高精度' : 'High',
-                          icon: null,
-                        ),
-                        (
-                          value: V5Effort.medium,
-                          label: zh ? 'Medium 快速省额度' : 'Medium',
-                          icon: null,
-                        ),
+                      items: const [
+                        (value: V5Effort.high, label: 'High', icon: null),
+                        (value: V5Effort.medium, label: 'Medium', icon: null),
                       ],
                       selected: cfg.v5Effort,
                       onChanged: (v) =>
@@ -2108,19 +2111,31 @@ class StudioPageState extends State<StudioPage> {
                       style: textTheme.labelSmall,
                     ),
                     const SizedBox(height: 5),
-                    StudioSegment<int>(
-                      compact: true,
-                      items: [
-                        (value: 0, label: zh ? '重度' : 'Heavy', icon: null),
-                        (value: 1, label: zh ? '轻度' : 'Light', icon: null),
-                        (value: 2, label: zh ? '人物' : 'Human', icon: null),
-                        if (cfg.model.isV5)
-                          (value: 4, label: zh ? '兽人' : 'Furry', icon: null),
-                        (value: 3, label: zh ? '关闭' : 'None', icon: null),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: [
+                        for (final item in [
+                          (0, zh ? '重度' : 'Heavy', Icons.shield_outlined),
+                          (1, zh ? '轻度' : 'Light', Icons.tune_rounded),
+                          (
+                            2,
+                            zh ? '人物' : 'Human',
+                            Icons.person_outline_rounded,
+                          ),
+                          if (cfg.model.isV5)
+                            (4, zh ? '兽人' : 'Furry', Icons.pets_outlined),
+                          (3, zh ? '关闭' : 'None', Icons.block_rounded),
+                        ])
+                          StudioTopPill(
+                            icon: item.$3,
+                            label: item.$2,
+                            active: cfg.effectiveUcPreset == item.$1,
+                            accent: cfg.effectiveUcPreset == item.$1,
+                            onTap: () =>
+                                c.updateConfig(cfg.copyWith(ucPreset: item.$1)),
+                          ),
                       ],
-                      selected: cfg.effectiveUcPreset,
-                      onChanged: (v) =>
-                          c.updateConfig(cfg.copyWith(ucPreset: v)),
                     ),
                   ],
                   const SizedBox(height: 4),

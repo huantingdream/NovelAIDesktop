@@ -6,6 +6,8 @@ import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
@@ -20,6 +22,7 @@ internal object ImageClipboard {
     private val formats = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
     private val fileTypes = setOf("jpg", "jpeg", "gif", "png", "webp")
     private val worker = Executors.newSingleThreadScheduledExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val lifetime = TimeUnit.HOURS.toMillis(1)
 
     fun readImages(context: Context, result: MethodChannel.Result) {
@@ -54,7 +57,7 @@ internal object ImageClipboard {
                 images.add(data)
                 remaining -= data.size
             }
-            result.success(images)
+            mainHandler.post { result.success(images) }
         }
     }
 
@@ -121,40 +124,63 @@ internal object ImageClipboard {
     }
 
     fun copyPng(context: Context, bytes: ByteArray, result: MethodChannel.Result) {
-        // Serialize writes and expiry off the UI thread so a second copy cannot
-        // delete another in-flight image before it reaches the clipboard.
+        // Keep decoding and temp file I/O off the UI thread, then publish the
+        // clip and deliver MethodChannel.Result on the main thread.
         worker.execute {
-            val copied = try {
-                publish(context, bytes)
+            val prepared = try {
+                preparePng(context, bytes)
             } catch (_: Exception) {
-                false
+                null
             }
-            result.success(copied)
+            if (prepared == null) {
+                mainHandler.post { result.success(false) }
+                return@execute
+            }
+            val (dir, image, clip) = prepared
+            mainHandler.post {
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                val copied = if (clipboard == null) {
+                    false
+                } else {
+                    try {
+                        clipboard.setPrimaryClip(clip)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                result.success(copied)
+                worker.execute {
+                    if (copied) {
+                        expire(image, lifetime)
+                        dir.listFiles()?.forEach { if (it != image) it.delete() }
+                    } else {
+                        image.delete()
+                    }
+                }
+            }
         }
     }
 
-    private fun publish(context: Context, bytes: ByteArray): Boolean {
+    private fun preparePng(context: Context, bytes: ByteArray): Triple<File, File, ClipData>? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         if (options.outMimeType != "image/png" || options.outWidth <= 0 || options.outHeight <= 0) {
-            return false
+            return null
         }
-        val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+        if (context.getSystemService(ClipboardManager::class.java) == null) return null
         val dir = directory(context)
-        if (!dir.isDirectory && !dir.mkdirs()) return false
+        if (!dir.isDirectory && !dir.mkdirs()) return null
         val image = File.createTempFile("image-", ".png", dir)
-        try {
+        return try {
             image.writeBytes(bytes)
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", image)
             // ClipboardManager grants readers access to this URI only.
             val clip = ClipData("Image", arrayOf("image/png"), ClipData.Item(uri))
-            clipboard.setPrimaryClip(clip)
+            Triple(dir, image, clip)
         } catch (error: Exception) {
             image.delete()
             throw error
         }
-        expire(image, lifetime)
-        dir.listFiles()?.forEach { if (it != image) it.delete() }
-        return true
     }
 }

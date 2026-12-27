@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -11,6 +11,7 @@ import '../../app/app_controller.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/novelai_speech_service.dart';
 import '../../core/services/novelai_text_service.dart';
+import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 class StorySpeechDialog extends StatefulWidget {
@@ -44,6 +45,16 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
   bool _busy = false;
   bool _playing = false;
   String? _notice;
+  bool _noticeIsError = false;
+
+  static const _seedPresets = [
+    'Kayra',
+    'Aini',
+    'Orea',
+    'Clio',
+    'Crake',
+    'Rhea',
+  ];
 
   @override
   void dispose() {
@@ -59,6 +70,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
     setState(() {
       _audio = null;
       _notice = null;
+      _noticeIsError = false;
     });
   }
 
@@ -74,6 +86,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
     setState(() {
       _busy = true;
       _notice = null;
+      _noticeIsError = false;
     });
     try {
       final bytes = await _service.synthesize(
@@ -91,13 +104,23 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
           speechVersion: _version,
         ),
       );
+      if (!_supportsPlayback) {
+        _notice = zh
+            ? '语音已生成，请点击「分享 / 保存 MP3」收听。'
+            : 'Audio ready. Use Share / Save MP3 to listen.';
+        _noticeIsError = false;
+      }
     } on NovelAiTextException catch (e) {
-      if (mounted) _notice = e.message;
+      if (mounted) {
+        _notice = e.message;
+        _noticeIsError = true;
+      }
     } catch (_) {
       if (mounted) {
         _notice = zh
             ? '未能获取语音，请检查网络与文本接口。'
             : 'Could not get audio. Check your connection and text endpoint.';
+        _noticeIsError = true;
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -111,6 +134,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
     setState(() {
       _playing = true;
       _notice = null;
+      _noticeIsError = false;
     });
     try {
       if (!await _service.play(_audio!)) throw const FormatException();
@@ -125,6 +149,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
         _notice = zh
             ? '系统无法播放，可保存 MP3 后收听。'
             : 'Playback failed. Save the MP3 to listen externally.';
+        _noticeIsError = true;
       }
     } finally {
       if (mounted && attempt == _attempt) setState(() => _playing = false);
@@ -142,36 +167,58 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
     if (bytes == null) return;
     try {
       final name = 'NovelAI-${DateTime.now().millisecondsSinceEpoch}.mp3';
-      String? path;
       if (DesktopPlatform.isMobile) {
-        final dir = await getApplicationDocumentsDirectory();
-        path = p.join(dir.path, name);
-      } else {
-        final location = await getSaveLocation(
-          suggestedName: name,
-          acceptedTypeGroups: const [
-            XTypeGroup(
-              label: 'MP3',
-              extensions: ['mp3'],
-              mimeTypes: ['audio/mpeg'],
-              uniformTypeIdentifiers: ['public.mp3'],
-            ),
-          ],
-        );
-        if (location == null) return;
-        path = location.path;
+        final root = DesktopPlatform.isIOS
+            ? await getApplicationDocumentsDirectory()
+            : await getApplicationSupportDirectory();
+        final dir = Directory(p.join(root.path, 'Books'));
+        await dir.create(recursive: true);
+        final file = File(p.join(dir.path, name));
+        await file.writeAsBytes(bytes, flush: true);
+        var shared = false;
+        try {
+          shared =
+              await const MethodChannel('novelai_desktop/window')
+                  .invokeMethod<bool>('shareBook', name) ??
+              false;
+        } catch (_) {}
+        if (mounted) {
+          setState(() {
+            _noticeIsError = false;
+            _notice = shared
+                ? (zh ? '已打开系统分享面板' : 'Opened share sheet')
+                : (zh ? '已保存至 ${file.path}' : 'Saved to ${file.path}');
+          });
+        }
+        return;
       }
-      await File(path).writeAsBytes(bytes, flush: true);
+      final location = await getSaveLocation(
+        suggestedName: name,
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'MP3',
+            extensions: ['mp3'],
+            mimeTypes: ['audio/mpeg'],
+            uniformTypeIdentifiers: ['public.mp3'],
+          ),
+        ],
+      );
+      if (location == null) return;
+      await File(location.path).writeAsBytes(bytes, flush: true);
       if (mounted) {
-        setState(() => _notice = zh ? '已保存至 $path' : 'Saved to $path');
+        setState(() {
+          _noticeIsError = false;
+          _notice = zh ? '已保存至 ${location.path}' : 'Saved to ${location.path}';
+        });
       }
     } catch (_) {
       if (mounted) {
-        setState(
-          () => _notice = zh
+        setState(() {
+          _noticeIsError = true;
+          _notice = zh
               ? '无法保存 MP3，请检查写入权限。'
-              : 'Could not save MP3. Check write access.',
-        );
+              : 'Could not save MP3. Check write access.';
+        });
       }
     }
   }
@@ -179,10 +226,13 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
   @override
   Widget build(BuildContext context) {
     final enabled = !_playing && !_busy;
+    final palette = StudioPalette.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final overLimit = _text.text.length > NovelAiSpeechService.maxCharacters;
     return AlertDialog(
       scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
-      title: Text(zh ? 'NovelAI 语音朗读' : 'NovelAI text to speech'),
+      insetPadding: const EdgeInsets.all(16),
+      title: Text(zh ? 'NovelAI 语音朗读' : 'NovelAI Text to Speech'),
       content: SizedBox(
         width: 500,
         child: Column(
@@ -191,9 +241,37 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
           spacing: 12,
           children: [
             Text(
-              zh ? '点击生成时，只把当前片段和音色种子发送到配置的 NovelAI 文本接口。这里的编辑不会修改故事。' : 'Generating sends only this excerpt and voice seed to the configured NovelAI text endpoint. Edits here leave your story unchanged.',
+              zh ? '仅发送当前朗读片段至 NovelAI 生成语音，此处的临时修改不会影响故事正文。' : 'Only this excerpt is sent to NovelAI. Edits here leave your story unchanged.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (!_supportsPlayback)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: palette.hairline),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 15,
+                      color: palette.mutedText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        zh ? '移动端暂不支持内置播放，生成后可通过系统分享保存或收听 MP3。' : 'In-app playback is desktop-only. Share or save the MP3 after generating.',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             if (_parts.length > 1)
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -205,7 +283,14 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
                     tooltip: zh ? '上一段' : 'Previous part',
                     icon: const Icon(Icons.chevron_left),
                   ),
-                  Text('${_part + 1} / ${_parts.length}'),
+                  Text(
+                    '${_part + 1} / ${_parts.length}',
+                    style: StudioFonts.monoStyle(
+                      size: 12,
+                      weight: FontWeight.w600,
+                      color: scheme.onSurface,
+                    ),
+                  ),
                   IconButton(
                     onPressed: enabled && _part + 1 < _parts.length
                         ? () => _go(_part + 1)
@@ -225,6 +310,9 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
                 labelText: zh ? '朗读片段' : 'Excerpt',
                 counterText:
                     '${_text.text.length} / ${NovelAiSpeechService.maxCharacters}',
+                errorText: overLimit
+                    ? (zh ? '超出单次最大字数限制' : 'Exceeds character limit')
+                    : null,
               ),
             ),
             AbsorbPointer(
@@ -241,17 +329,89 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
                 },
               ),
             ),
-            TextField(
-              controller: _seed,
-              enabled: enabled,
-              onChanged: (_) => _changed(),
-              decoration: InputDecoration(
-                labelText: zh ? '音色种子' : 'Voice seed',
-                hintText: 'Kayra',
-              ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 6,
+              children: [
+                TextField(
+                  controller: _seed,
+                  enabled: enabled,
+                  onChanged: (_) => _changed(),
+                  decoration: InputDecoration(
+                    labelText: zh ? '音色种子' : 'Voice Seed',
+                    hintText: 'Kayra',
+                  ),
+                ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in _seedPresets)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: enabled
+                            ? () {
+                                _seed.text = preset;
+                                _changed();
+                              }
+                            : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _seed.text.trim() == preset
+                                ? palette.accentSoft
+                                : palette.inputBg,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: _seed.text.trim() == preset
+                                  ? scheme.primary
+                                  : palette.hairline,
+                            ),
+                          ),
+                          child: Text(
+                            preset,
+                            style: StudioFonts.monoStyle(
+                              size: 11,
+                              color: _seed.text.trim() == preset
+                                  ? scheme.primary
+                                  : palette.mutedText,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
             ),
             if (_busy) const LinearProgressIndicator(),
-            if (_notice != null) SelectableText(_notice!),
+            if (_notice != null)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: _noticeIsError
+                      ? scheme.error.withValues(alpha: 0.12)
+                      : scheme.secondary.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: _noticeIsError
+                        ? scheme.error.withValues(alpha: 0.45)
+                        : scheme.secondary.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: SelectableText(
+                  _notice!,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _noticeIsError ? scheme.error : scheme.onSurface,
+                  ),
+                ),
+              ),
             if (_audio != null)
               Wrap(
                 spacing: 8,
@@ -274,8 +434,17 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
                     ),
                   OutlinedButton.icon(
                     onPressed: _save,
-                    icon: const Icon(Icons.download_outlined, size: 17),
-                    label: Text(zh ? '保存 MP3' : 'Save MP3'),
+                    icon: Icon(
+                      DesktopPlatform.isMobile
+                          ? Icons.ios_share_rounded
+                          : Icons.download_outlined,
+                      size: 17,
+                    ),
+                    label: Text(
+                      DesktopPlatform.isMobile
+                          ? (zh ? '分享 / 保存 MP3' : 'Share / Save MP3')
+                          : (zh ? '保存 MP3' : 'Save MP3'),
+                    ),
                   ),
                 ],
               ),
@@ -292,11 +461,11 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
             onPressed:
                 enabled &&
                     _text.text.trim().isNotEmpty &&
-                    _text.text.length <= NovelAiSpeechService.maxCharacters &&
+                    !overLimit &&
                     _seed.text.trim().isNotEmpty
                 ? _generate
                 : null,
-            child: Text(zh ? '生成语音' : 'Generate speech'),
+            child: Text(zh ? '生成语音' : 'Generate Speech'),
           ),
       ],
     );

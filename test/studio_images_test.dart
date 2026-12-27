@@ -305,7 +305,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('优先相同服装'), findsOneWidget);
+      expect(find.text('保持原服装'), findsOneWidget);
       await tester.tap(find.text('切换至 High'));
       await tester.pumpAndSettle();
       expect(c.config.isV5Medium, false);

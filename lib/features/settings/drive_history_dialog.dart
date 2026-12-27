@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/models/drive_models.dart';
 import '../../core/services/drive_history.dart';
+import '../../core/theme/app_theme.dart';
 
 class DriveHistoryDialog extends StatefulWidget {
   const DriveHistoryDialog({
@@ -132,7 +135,14 @@ class _DriveHistoryDialogState extends State<DriveHistoryDialog> {
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 10,
           children: [
-            Text(_date(entry), style: theme.textTheme.titleMedium),
+            Text(
+              _date(entry),
+              style: StudioFonts.monoStyle(
+                size: 13,
+                weight: FontWeight.w600,
+                color: theme.colorScheme.onSurface,
+              ),
+            ),
             Text(
               _stage(entry),
               style: theme.textTheme.labelLarge?.copyWith(color: color),
@@ -254,7 +264,12 @@ class _DriveHistoryDialogState extends State<DriveHistoryDialog> {
       content: SizedBox(
         width: 620,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 480),
+          constraints: BoxConstraints(
+            maxHeight: math.min(
+              480.0,
+              MediaQuery.sizeOf(context).height * 0.62,
+            ),
+          ),
           child: ListenableBuilder(
             listenable: controller,
             builder: (_, _) => _body(),

@@ -1545,7 +1545,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
               constraints.maxWidth -
               (c.showStoryShelfPane ? 257 : 0) -
               (c.showStoryInspectorPane ? 325 : 0);
-          final isCompact = constraints.maxWidth < 820 || editorWidth < 620;
+          final isCompact = constraints.maxWidth < 760 || editorWidth < 460;
           if (isCompact) {
             return _buildEditorColumn(
               context,

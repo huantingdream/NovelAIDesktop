@@ -464,37 +464,35 @@ extension _CanvasControls on _CanvasEditorState {
           (v) => refresh(() => intensity = v),
           suffix: '${(intensity * 100).round()}%',
         ),
-        Row(
-          children: [
-            Expanded(
-              child: DropdownButton<BrushTip>(
-                style: Theme.of(context).textTheme.bodyMedium,
-                isExpanded: true,
-                value: tip,
-                items: [
-                  for (final item in BrushTip.values)
-                    DropdownMenuItem(
-                      value: item,
-                      child: Text(switch (item) {
-                        BrushTip.round => t('圆头', 'Round'),
-                        BrushTip.soft => t('柔边', 'Soft'),
-                        BrushTip.square => t('方头', 'Square'),
-                      }),
-                    ),
-                ],
-                onChanged: (v) {
-                  if (v != null) refresh(() => tip = v);
-                },
+        DropdownButtonFormField<BrushTip>(
+          key: ValueKey('brush-tip-${tip.name}'),
+          initialValue: tip,
+          isExpanded: true,
+          isDense: true,
+          decoration: InputDecoration(labelText: t('笔刷形状', 'Brush Tip')),
+          style: Theme.of(context).textTheme.bodyMedium,
+          items: [
+            for (final item in BrushTip.values)
+              DropdownMenuItem(
+                value: item,
+                child: Text(switch (item) {
+                  BrushTip.round => t('圆头', 'Round'),
+                  BrushTip.soft => t('柔边', 'Soft'),
+                  BrushTip.square => t('方头', 'Square'),
+                }),
               ),
-            ),
-            const SizedBox(width: 6),
-            Checkbox(
-              value: pressure,
-              onChanged: (v) => refresh(() => pressure = v ?? false),
-            ),
-            _text(t('压感', 'Pressure')),
           ],
+          onChanged: (v) {
+            if (v != null) refresh(() => tip = v);
+          },
         ),
+        const SizedBox(height: 4),
+        StudioSwitchRow(
+          label: t('压感支持', 'Pressure sensitivity'),
+          value: pressure,
+          onChanged: (v) => refresh(() => pressure = v),
+        ),
+        const SizedBox(height: 4),
         Wrap(
           spacing: 4,
           runSpacing: 4,
@@ -562,20 +560,23 @@ extension _CanvasControls on _CanvasEditorState {
             ),
             Tooltip(
               message: t('添加 3D 投影', 'Add 3D projection'),
-              child: TextButton.icon(
-                icon: const Icon(Icons.view_in_ar_outlined, size: 17),
-                label: Text(t('3D 投影', '3D layer')),
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                ),
-                onPressed: doc.canAdd ? () => importLayer(true) : null,
+              child: _icon(
+                Icons.view_in_ar_outlined,
+                t('添加 3D 投影', 'Add 3D projection'),
+                doc.canAdd ? () => importLayer(true) : null,
               ),
             ),
           ],
         ),
         if (!doc.canAdd)
           _text(t('已达当前画幅的图层上限。', 'Layer limit reached for this size.')),
-        DropdownButton<BlendMode>(
+        const SizedBox(height: 6),
+        DropdownButtonFormField<BlendMode>(
+          key: ValueKey('layer-blend-${doc.index}-${active.mode.name}'),
+          initialValue: active.mode,
+          isExpanded: true,
+          isDense: true,
+          decoration: InputDecoration(labelText: t('混合模式', 'Blend Mode')),
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
             fontFamily: zh
                 ? (DesktopPlatform.isMacOS || DesktopPlatform.isIOS
@@ -584,8 +585,6 @@ extension _CanvasControls on _CanvasEditorState {
                 : StudioFonts.ui,
             fontFamilyFallback: StudioFonts.cjkFallback,
           ),
-          isExpanded: true,
-          value: active.mode,
           items: [
             for (final item in _blends.entries)
               DropdownMenuItem(
@@ -673,8 +672,8 @@ extension _CanvasControls on _CanvasEditorState {
       color: i == doc.index ? palette.accentSoft : palette.panelBg,
       borderRadius: BorderRadius.circular(8),
       child: InkWell(
+        borderRadius: BorderRadius.circular(8),
         onTap: () => mutate(() => doc.select(i), reset: true),
-        onDoubleTap: () => _rename(i),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
           child: Row(

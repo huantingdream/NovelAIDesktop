@@ -82,12 +82,14 @@ void showStudioFeedback(
   if (messenger == null) return;
   final hasAction = actionLabel != null && onAction != null;
   messenger.clearSnackBars();
+  final width = MediaQuery.sizeOf(context).width;
+  final side = ((width - 368) / 2).clamp(14.0, double.infinity);
   messenger.showSnackBar(
     SnackBar(
       content: Text(message, maxLines: 4, overflow: TextOverflow.ellipsis),
       behavior: bottomClearance > 0 ? SnackBarBehavior.floating : null,
       margin: bottomClearance > 0
-          ? EdgeInsets.fromLTRB(14, 10, 14, bottomClearance + 10)
+          ? EdgeInsets.fromLTRB(side, 10, side, bottomClearance + 10)
           : null,
       persist: false,
       duration: duration ?? Duration(milliseconds: hasAction ? 4000 : 2200),
@@ -164,7 +166,7 @@ class StudioParamSlider extends StatelessWidget {
         SizedBox(
           height: 24,
           child: Slider(
-            value: value,
+            value: value.clamp(min, max).toDouble(),
             min: min,
             max: max,
             divisions: divisions,
@@ -178,49 +180,61 @@ class StudioParamSlider extends StatelessWidget {
 
 /// Sleek 34×19 macOS-inspired toggle switch replacing bulky Material switches.
 class StudioSwitch extends StatelessWidget {
-  const StudioSwitch({super.key, required this.value, required this.onChanged});
+  const StudioSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.enabled = true,
+  });
 
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
+    final interactive = enabled && onChanged != null;
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: () => onChanged(!value),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
-          width: 34,
-          height: 19,
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            color: value ? primary : palette.hairline,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: AnimatedAlign(
+    return Opacity(
+      opacity: interactive ? 1.0 : 0.45,
+      child: MouseRegion(
+        cursor: interactive
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: GestureDetector(
+          onTap: interactive ? () => onChanged!(!value) : null,
+          child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             curve: Curves.easeOutCubic,
-            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 15,
-              height: 15,
-              decoration: BoxDecoration(
-                color: value
-                    ? Theme.of(context).colorScheme.onPrimary
-                    : Colors.white.withValues(alpha: 0.9),
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.2),
-                    blurRadius: 3,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
+            width: 34,
+            height: 19,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              color: value ? primary : palette.hairline,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: 15,
+                height: 15,
+                decoration: BoxDecoration(
+                  color: value
+                      ? Theme.of(context).colorScheme.onPrimary
+                      : Colors.white.withValues(alpha: 0.9),
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.2),
+                      blurRadius: 3,
+                      offset: const Offset(0, 1),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -238,18 +252,21 @@ class StudioSwitchRow extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.subtitle,
+    this.enabled = true,
   });
 
   final String label;
   final String? subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
+  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
+    final interactive = enabled && onChanged != null;
     return InkWell(
-      onTap: () => onChanged(!value),
+      onTap: interactive ? () => onChanged!(!value) : null,
       borderRadius: BorderRadius.circular(8),
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
@@ -261,8 +278,10 @@ class StudioSwitchRow extends StatelessWidget {
                 children: [
                   Text(
                     label,
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(fontWeight: FontWeight.w500),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      fontWeight: FontWeight.w500,
+                      color: interactive ? null : palette.mutedText,
+                    ),
                   ),
                   if (subtitle != null)
                     Text(
@@ -274,7 +293,11 @@ class StudioSwitchRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            StudioSwitch(value: value, onChanged: onChanged),
+            StudioSwitch(
+              value: value,
+              onChanged: onChanged,
+              enabled: interactive,
+            ),
           ],
         ),
       ),

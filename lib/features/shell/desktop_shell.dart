@@ -340,21 +340,24 @@ class _DesktopShellState extends State<DesktopShell>
       final keyboard = MediaQuery.viewInsetsOf(context).bottom;
       final hideTopBar =
           keyboard > 0 && MediaQuery.sizeOf(context).height - keyboard < 240;
-      return Scaffold(
-        backgroundColor: palette.canvasBg,
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            children: [
-              if (!hideTopBar) ...[
-                _MobileTopBar(controller: c, onOpenGuide: _openGuide),
-                Container(height: 1, color: palette.hairline),
+      return CallbackShortcuts(
+        bindings: shortcuts,
+        child: Scaffold(
+          backgroundColor: palette.canvasBg,
+          body: SafeArea(
+            bottom: false,
+            child: Column(
+              children: [
+                if (!hideTopBar) ...[
+                  _MobileTopBar(controller: c, onOpenGuide: _openGuide),
+                  Container(height: 1, color: palette.hairline),
+                ],
+                Expanded(child: pageStack),
               ],
-              Expanded(child: pageStack),
-            ],
+            ),
           ),
+          bottomNavigationBar: _MobileBottomNavBar(controller: c),
         ),
-        bottomNavigationBar: _MobileBottomNavBar(controller: c),
       );
     }
 
@@ -446,10 +449,6 @@ class _DesktopShellState extends State<DesktopShell>
         ),
       ],
     );
-
-    if (DesktopPlatform.isMobile) {
-      return desktopBody;
-    }
 
     return DropTarget(
       onDragEntered: (event) {
@@ -767,6 +766,10 @@ class _FramelessTopBar extends StatelessWidget {
     final toggleKey = ShortcutBindings(controller.workflow.shortcuts)
         .label(ShortcutAction.toggleLibrary);
 
+    final width = MediaQuery.sizeOf(context).width;
+    final compactBar = width < 1040;
+    final showSubtitle = width >= 1080;
+
     return Container(
       height: 42,
       color: palette.sidebarBg,
@@ -798,7 +801,9 @@ class _FramelessTopBar extends StatelessWidget {
             if (controller.studioMode == StudioWorkspaceMode.image) ...[
               StudioTopPill(
                 icon: Icons.view_sidebar_outlined,
-                label: zh ? '词块与预设' : 'Library',
+                label: compactBar
+                    ? (zh ? '词库' : 'Lib')
+                    : (zh ? '词块与预设' : 'Library'),
                 tooltip: toggleKey,
                 active: controller.showLibraryPane,
                 onTap: controller.toggleLibraryPane,
@@ -806,15 +811,18 @@ class _FramelessTopBar extends StatelessWidget {
               const SizedBox(width: 5),
               StudioTopPill(
                 icon: Icons.tune_rounded,
-                label: zh ? '参数栏' : 'Inspector',
+                label: compactBar
+                    ? (zh ? '参数' : 'Params')
+                    : (zh ? '参数栏' : 'Inspector'),
                 active: controller.showParamsPane,
                 onTap: controller.toggleParamsPane,
               ),
               if (controller.canUndoStudio) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 StudioTopPill(
                   icon: Icons.undo_rounded,
-                  label: zh ? '撤回' : 'Undo',
+                  label: compactBar ? '' : (zh ? '撤回' : 'Undo'),
+                  tooltip: zh ? '撤回' : 'Undo',
                   accent: true,
                   onTap: controller.undoStudioChange,
                 ),
@@ -822,7 +830,9 @@ class _FramelessTopBar extends StatelessWidget {
             ] else ...[
               StudioTopPill(
                 icon: Icons.menu_book_outlined,
-                label: zh ? '故事书架' : 'Stories',
+                label: compactBar
+                    ? (zh ? '书架' : 'Books')
+                    : (zh ? '故事书架' : 'Stories'),
                 tooltip: toggleKey,
                 active: controller.showStoryShelfPane,
                 onTap: controller.toggleStoryShelfPane,
@@ -830,15 +840,18 @@ class _FramelessTopBar extends StatelessWidget {
               const SizedBox(width: 5),
               StudioTopPill(
                 icon: Icons.tune_rounded,
-                label: zh ? '设定与参数' : 'Inspector',
+                label: compactBar
+                    ? (zh ? '参数' : 'Params')
+                    : (zh ? '设定与参数' : 'Inspector'),
                 active: controller.showStoryInspectorPane,
                 onTap: controller.toggleStoryInspectorPane,
               ),
               if (controller.canUndoStory) ...[
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
                 StudioTopPill(
                   icon: Icons.undo_rounded,
-                  label: zh ? '撤回' : 'Undo',
+                  label: compactBar ? '' : (zh ? '撤回' : 'Undo'),
+                  tooltip: zh ? '撤回' : 'Undo',
                   accent: true,
                   onTap: controller.undoLastStoryContinuation,
                 ),
@@ -847,22 +860,32 @@ class _FramelessTopBar extends StatelessWidget {
                 const SizedBox(width: 4),
                 StudioTopPill(
                   icon: Icons.redo_rounded,
-                  label: zh ? '重做' : 'Redo',
+                  label: compactBar ? '' : (zh ? '重做' : 'Redo'),
+                  tooltip: zh ? '重做' : 'Redo',
                   onTap: controller.redoLastStoryChange,
                 ),
               ],
             ],
           ] else ...[
             Text(dest.label(zh), style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(width: 8),
-            Text(
-              dest.subtitle(zh),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall,
-            ),
+            if (showSubtitle) ...[
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  dest.subtitle(zh),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+              ),
+            ],
           ],
-          const Expanded(child: WindowDragArea(child: SizedBox.expand())),
+          Expanded(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 24),
+              child: const WindowDragArea(child: SizedBox.expand()),
+            ),
+          ),
           // Tier-differentiated Account & Anlas capsule (Opus Gold / Scroll Violet / Tablet Cyan / Paper Silver)
           TopBarAccountCapsule(
             isLoggedIn: controller.isLoggedIn,
@@ -924,7 +947,7 @@ class _FramelessTopBar extends StatelessWidget {
                 )
                 .toList(),
             child: Container(
-              height: 26,
+              height: 28,
               padding: const EdgeInsets.symmetric(horizontal: 8),
               decoration: BoxDecoration(
                 color: palette.elevatedBg,
@@ -1050,6 +1073,26 @@ class _MobileTopBar extends StatelessWidget {
                   controller.undoLastStoryContinuation();
                 }
                 showStudioFeedback(context, zh ? '已撤回上一步改动' : 'Undone');
+              },
+            ),
+            const SizedBox(width: 2),
+          ],
+          if (dest == AppDestination.studio &&
+              controller.studioMode == StudioWorkspaceMode.story &&
+              controller.canRedoStory) ...[
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              tooltip: zh ? '重做' : 'Redo',
+              icon: Icon(
+                Icons.redo_rounded,
+                size: 18,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              onPressed: () {
+                controller.redoLastStoryChange();
+                showStudioFeedback(context, zh ? '已重做上一步改动' : 'Redone');
               },
             ),
             const SizedBox(width: 2),

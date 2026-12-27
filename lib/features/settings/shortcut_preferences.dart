@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/shortcut_bindings.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
@@ -80,7 +81,20 @@ class ShortcutPreferences extends StatelessWidget {
                   OutlinedButton(
                     key: ValueKey('shortcut-${action.name}'),
                     onPressed: () => _record(context, action),
-                    child: Text(bindings.label(action)),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: StudioPalette.of(context).inputBg,
+                      side: BorderSide(
+                        color: StudioPalette.of(context).hairline,
+                      ),
+                    ),
+                    child: Text(
+                      bindings.label(action),
+                      style: StudioFonts.monoStyle(
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                    ),
                   ),
                   IconButton(
                     key: ValueKey('reset-shortcut-${action.name}'),
@@ -191,11 +205,33 @@ class _RecorderState extends State<_Recorder> {
                     ? '按住 $mod，再按字母、数字、Enter 或 F1–F12。可以同时按 Shift 或 $alt。按 Esc 取消。'
                     : 'Hold $mod and press a letter, number, Enter or F1–F12. Add Shift or $alt if needed. Press Esc to cancel.',
               ),
-              Text(
-                _candidate == null
-                    ? (zh ? '等待按键…' : 'Listening…')
-                    : ShortcutBindings.display(_candidate!),
-                style: Theme.of(context).textTheme.titleLarge,
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 16,
+                ),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: StudioPalette.of(context).elevatedBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: _candidate == null
+                        ? StudioPalette.of(context).hairline
+                        : (valid
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.error),
+                  ),
+                ),
+                child: Text(
+                  _candidate == null
+                      ? (zh ? '等待按键…' : 'Listening…')
+                      : ShortcutBindings.display(_candidate!),
+                  style: StudioFonts.monoStyle(
+                    size: 18,
+                    weight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.onSurface,
+                  ),
+                ),
               ),
               if (_error != null)
                 Text(

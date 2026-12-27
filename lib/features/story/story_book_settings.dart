@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/story_models.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/studio_controls.dart';
 
 Future<StoryBook?> showStoryBookSettings(
   BuildContext context,
@@ -201,36 +202,75 @@ class _BookSettingsState extends State<_BookSettings> {
                             'Configure an AI provider in Settings first.',
                           )
                         : t(
-                            '点击后发送本章至 ${profile.name}。长章节会分段请求。',
-                            'Sends this chapter to ${profile.name}. Long chapters use multiple requests.',
+                            '使用 ${profile.name} 总结本章（长章节自动分段）',
+                            'Uses ${profile.name} to summarize this chapter (long chapters split automatically).',
                           ),
                     style: muted,
                   ),
                 ],
               ),
               if (error != null)
-                Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              if (suggestion != null) ...[
-                SelectableText(suggestion!),
-                Wrap(
-                  children: [
-                    TextButton(
-                      onPressed: () => setState(() {
-                        summary.text = suggestion!;
-                        suggestion = null;
-                      }),
-                      child: Text(t('采用新摘要', 'Use new summary')),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.error
+                        .withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.error
+                          .withValues(alpha: 0.4),
                     ),
-                    TextButton(
-                      onPressed: () => setState(() => suggestion = null),
-                      child: Text(t('保留原摘要', 'Keep existing')),
+                  ),
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.error,
                     ),
-                  ],
+                  ),
                 ),
-              ],
+              if (suggestion != null)
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: StudioPalette.of(context).elevatedBg,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(
+                      color: StudioPalette.of(context).hairline,
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 8,
+                    children: [
+                      Text(
+                        t('AI 生成的摘要建议', 'Suggested summary'),
+                        style: Theme.of(context).textTheme.labelSmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      SelectableText(suggestion!),
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          FilledButton.tonal(
+                            onPressed: () => setState(() {
+                              summary.text = suggestion!;
+                              suggestion = null;
+                            }),
+                            child: Text(t('采用新摘要', 'Use new summary')),
+                          ),
+                          TextButton(
+                            onPressed: () => setState(() => suggestion = null),
+                            child: Text(t('保留原摘要', 'Keep existing')),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               const Divider(height: 1),
               Text(
                 t(
@@ -239,19 +279,15 @@ class _BookSettingsState extends State<_BookSettings> {
                 ),
                 style: muted,
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
+              StudioSwitchRow(
                 value: ownMemory,
-                title: Text(t('独立核心记忆', 'Override memory')),
+                label: t('独立核心记忆', 'Override memory'),
                 onChanged: (v) => setState(() => ownMemory = v),
               ),
               if (ownMemory) field(memory, t('本章记忆', 'Chapter memory')),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
+              StudioSwitchRow(
                 value: ownNote,
-                title: Text(t('独立作者注', 'Override author’s note')),
+                label: t('独立作者注', 'Override author’s note'),
                 onChanged: (v) => setState(() => ownNote = v),
               ),
               if (ownNote) field(note, t('本章作者注', 'Chapter author’s note')),

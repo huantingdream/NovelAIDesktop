@@ -360,13 +360,14 @@ class _BookPanelState extends State<StoryBookPanel> {
     };
     final total = sizes.values.fold<int>(0, (n, v) => n + v);
     final rows = [
-      for (final (i, section) in groups.entries.indexed) ...[
-        if (volumes.isNotEmpty)
-          (key: 'volume-${section.key}', volume: i - 1, chapter: -1),
-        if (volumes.isEmpty || !_collapsed.contains(section.key))
-          for (final (j, c) in section.value.indexed)
-            (key: 'chapter-${c.id}', volume: i - 1, chapter: j),
-      ],
+      for (final (i, section) in groups.entries.indexed)
+        if (!(volumes.isNotEmpty && i == 0 && section.value.isEmpty)) ...[
+          if (volumes.isNotEmpty)
+            (key: 'volume-${section.key}', volume: i - 1, chapter: -1),
+          if (volumes.isEmpty || !_collapsed.contains(section.key))
+            for (final (j, c) in section.value.indexed)
+              (key: 'chapter-${c.id}', volume: i - 1, chapter: j),
+        ],
     ];
     final extent = 20 + MediaQuery.textScalerOf(context).scale(14) * 2.5;
     if (_reveal) {

@@ -56,7 +56,7 @@ import UIKit
           }
           let folder = documents.resolvingSymlinksInPath().appendingPathComponent("Books", isDirectory: true)
           let file = folder.appendingPathComponent(name)
-          guard ["txt", "md", "epub"].contains(file.pathExtension),
+          guard ["txt", "md", "epub", "mp3", "png"].contains(file.pathExtension),
                 file.resolvingSymlinksInPath().path == file.path,
                 (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             result(false)
@@ -117,6 +117,7 @@ import UIKit
        port > 0 {
       let spec = "\(host):\(port)"
       payload["http"] = spec
+      payload["httpProxy"] = spec
       payload["proxy"] = spec
       payload["enabled"] = true
     }
@@ -129,10 +130,15 @@ import UIKit
        port > 0 {
       let spec = "\(host):\(port)"
       payload["https"] = spec
+      payload["httpsProxy"] = spec
       if payload["proxy"] == nil {
         payload["proxy"] = spec
       }
       payload["enabled"] = true
+    }
+
+    if let exceptions = cfDict["ExceptionsList"] as? [String], !exceptions.isEmpty {
+      payload["bypass"] = exceptions.joined(separator: ",")
     }
 
     return payload

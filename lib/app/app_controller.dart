@@ -1863,8 +1863,17 @@ class AppController extends ChangeNotifier {
           bumpContentVersion: true,
         );
       }
-      final source = custom ? workingDoc : current;
-      final direction = custom && workingDoc.adventureMode ? '' : cleanGuidance;
+      final customAdventure =
+          workingDoc.adventureMode && cleanGuidance.isNotEmpty;
+      final nonActionAdventure =
+          customAdventure &&
+          (runner?.adventureMode == 'story' ||
+              runner?.adventureMode == 'dialogue');
+      final source = (custom || nonActionAdventure) ? workingDoc : current;
+      final direction =
+          ((custom && workingDoc.adventureMode) || nonActionAdventure)
+          ? ''
+          : cleanGuidance;
       final limit = _subscription?.perks?.contextTokens;
       final assembled = runner == null
           ? StoryContextBuilder.forGeneration(
@@ -3248,7 +3257,7 @@ class AppController extends ChangeNotifier {
 
   // ---- Snippets & Parent-Branch Management ----
 
-  void upsertSnippet(Snippet snippet) {
+  Snippet upsertSnippet(Snippet snippet) {
     final idx = _snippets.indexWhere((s) => s.id == snippet.id);
     final now = _nextEdit(
       idx < 0 ? _deletedSnippetIds[snippet.id] : _snippets[idx].updatedAt,
@@ -3280,6 +3289,7 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
     unawaited(_persist());
+    return clean;
   }
 
   Snippet? deleteSnippet(String id) {

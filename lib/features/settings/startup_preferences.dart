@@ -108,20 +108,24 @@ class _StartupPreferencesState extends State<StartupPreferences>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(t('开机自启动', 'Launch at login')),
-          subtitle: Text(detail),
+        StudioSwitchRow(
+          label: t('开机自启动', 'Launch at login'),
+          subtitle: detail,
           value: _status == StartupStatus.enabled,
+          enabled: !_busy && editable,
           onChanged: _busy || !editable ? null : _refresh,
         ),
         if (_failed)
-          Text(
-            t(
-              '未能更新登录项，请检查系统权限后重试。',
-              'Could not update the login item. Check system permissions and retry.',
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              t(
+                '未能更新登录项，请检查系统权限后重试。',
+                'Could not update the login item. Check system permissions and retry.',
+              ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
             ),
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         if (_status == StartupStatus.blocked ||
             _status == StartupStatus.unsupported ||
@@ -145,20 +149,17 @@ class _StartupPreferencesState extends State<StartupPreferences>
                 ),
             ],
           ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: Text(t('启动时最小化', 'Start minimized')),
-          subtitle: Text(
-            DesktopPlatform.isMacOS
-                ? t(
-                    '下次启动时最小化到 Dock，点窗口图标恢复。',
-                    'Restore the minimized window from the Dock.',
-                  )
-                : t(
-                    '下次启动时最小化到任务栏，点应用图标恢复。',
-                    'Restore the minimized window from the taskbar.',
-                  ),
-          ),
+        StudioSwitchRow(
+          label: t('启动时最小化', 'Start minimized'),
+          subtitle: DesktopPlatform.isMacOS
+              ? t(
+                  '下次启动时最小化到 Dock，点窗口图标恢复。',
+                  'Restore the minimized window from the Dock.',
+                )
+              : t(
+                  '下次启动时最小化到任务栏，点应用图标恢复。',
+                  'Restore the minimized window from the taskbar.',
+                ),
           value: c.startMinimized,
           onChanged: c.setStartMinimized,
         ),

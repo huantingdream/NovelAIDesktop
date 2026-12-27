@@ -18,6 +18,7 @@ import '../../core/services/canvas_document.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/studio_image_codec.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/studio_image_picker.dart';
 import 'canvas_3d_dialog.dart';
 
@@ -261,22 +262,34 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
   Future<void> export() => run(() async {
     await commitTransform();
     final name = 'canvas_${DateTime.now().millisecondsSinceEpoch}.png';
-    final File file;
+    final bytes = await doc.png();
     if (DesktopPlatform.isMobile) {
-      final root = await getApplicationDocumentsDirectory();
-      final dir = await Directory(p.join(root.path, 'Exports'))
+      final root = DesktopPlatform.isIOS
+          ? await getApplicationDocumentsDirectory()
+          : await getApplicationSupportDirectory();
+      final dir = await Directory(p.join(root.path, 'Books'))
           .create(recursive: true);
-      file = File(p.join(dir.path, name));
-    } else {
-      final location = await getSaveLocation(
-        suggestedName: name,
-        acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
-      );
-      if (location == null) return;
-      file = File(location.path);
+      final file = File(p.join(dir.path, name));
+      await file.writeAsBytes(bytes, flush: true);
+      var shared = false;
+      try {
+        shared =
+            await const MethodChannel('novelai_desktop/window')
+                .invokeMethod<bool>('shareBook', name) ??
+            false;
+      } catch (_) {}
+      message = shared
+          ? t('已打开系统分享面板', 'Opened share sheet')
+          : t('已导出 ${file.path}', 'Saved ${file.path}');
+      return;
     }
-    await file.writeAsBytes(await doc.png(), flush: true);
-    message = t('已导出 ${file.path}', 'Saved ${file.path}');
+    final location = await getSaveLocation(
+      suggestedName: name,
+      acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
+    );
+    if (location == null) return;
+    await File(location.path).writeAsBytes(bytes, flush: true);
+    message = t('已导出 ${location.path}', 'Saved ${location.path}');
   });
 
   void importLayer(bool from3d) {
@@ -330,6 +343,9 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
         shift: true,
       ): () =>
           history(true),
+      if (!mac)
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true): () =>
+            history(true),
       const SingleActivator(LogicalKeyboardKey.bracketLeft): () =>
           mutate(() => diameter = math.max(1, diameter - 4)),
       const SingleActivator(LogicalKeyboardKey.bracketRight): () =>

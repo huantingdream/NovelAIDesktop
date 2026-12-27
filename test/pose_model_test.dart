@@ -197,6 +197,10 @@ void main() {
         height: 1216,
       );
       await tester.pumpAndSettle();
+      if (size.width < 680) {
+        await tester.tap(find.text(size.width > 400 ? '参数设置' : 'Controls'));
+        await tester.pumpAndSettle();
+      }
       final toggle = find.text(size.width > 400 ? '调整骨骼姿势' : 'Pose joints');
       await tester.ensureVisible(toggle);
       await tester.tap(toggle);

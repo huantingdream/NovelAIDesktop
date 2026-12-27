@@ -275,6 +275,8 @@ extension _CanvasView on _CanvasEditorState {
                     : null,
                 diameter: diameter,
                 opacity: layerOpacity,
+                backdrop: StudioPalette.of(context).canvasBg,
+                isDark: Theme.of(context).brightness == Brightness.dark,
               ),
             ),
           ),
@@ -295,6 +297,8 @@ class _Paper extends CustomPainter {
     required this.hover,
     required this.diameter,
     required this.opacity,
+    required this.backdrop,
+    required this.isDark,
   });
   final CanvasDocument doc;
   final Rect frame;
@@ -304,21 +308,44 @@ class _Paper extends CustomPainter {
   final Offset? source, hover;
   final double diameter;
   final double? opacity;
+  final Color backdrop;
+  final bool isDark;
+
+  static int _cachedW = 0;
+  static int _cachedH = 0;
+  static Path? _cachedChecker;
+
+  static Path _checkerPath(Size size) {
+    final w = size.width.ceil();
+    final h = size.height.ceil();
+    if (_cachedChecker != null && _cachedW == w && _cachedH == h) {
+      return _cachedChecker!;
+    }
+    final path = Path();
+    for (var y = 0.0; y < h; y += 10) {
+      for (var x = y % 20; x < w; x += 20) {
+        path.addRect(Rect.fromLTWH(x, y, 10, 10));
+      }
+    }
+    _cachedW = w;
+    _cachedH = h;
+    _cachedChecker = path;
+    return path;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     final view = Offset.zero & size;
-    final p = Paint()..color = const Color(0xff16181f);
+    final p = Paint()..color = backdrop;
     canvas.drawRect(view, p);
     canvas.save();
     canvas.clipRect(frame);
-    canvas.drawRect(view, p..color = const Color(0xffc9cbd0));
-    p.color = const Color(0xffa9abb0);
-    for (var y = 0.0; y < size.height; y += 10) {
-      for (var x = y % 20; x < size.width; x += 20) {
-        canvas.drawRect(Rect.fromLTWH(x, y, 10, 10), p);
-      }
-    }
+    canvas.drawRect(
+      view,
+      p..color = isDark ? const Color(0xff2c3040) : const Color(0xffe6e8ee),
+    );
+    p.color = isDark ? const Color(0xff232634) : const Color(0xffd2d6e0);
+    canvas.drawPath(_checkerPath(size), p);
     canvas.restore();
     final ratio = frame.width / doc.width;
     canvas.save();

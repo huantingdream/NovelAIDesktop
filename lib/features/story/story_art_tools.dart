@@ -409,6 +409,7 @@ extension _StoryArtTools on StoryStudioPageState {
             zh: widget.controller.strings.zh,
             cacheWidth: 256,
             fit: BoxFit.cover,
+            loadCloud: widget.controller.loadCloudImageBytesById,
           ),
         ),
       ),

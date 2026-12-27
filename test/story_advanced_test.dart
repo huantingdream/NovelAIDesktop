@@ -375,7 +375,7 @@ void main() {
       ),
     );
     expect(requests, 0);
-    await tester.tap(find.text(zh ? '生成语音' : 'Generate speech'));
+    await tester.tap(find.text(zh ? '生成语音' : 'Generate Speech'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
     expect(commands, containsAllInOrder(['play', 'isPlaying']));

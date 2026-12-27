@@ -490,11 +490,17 @@ class _GalleryPageState extends State<GalleryPage> {
     showStudioFeedback(context, message, bottomClearance: height ?? 0);
   }
 
-  Future<void> _confirmBatchDeleteLocal() async {
-    if (_batchSelectedIds.isEmpty) return;
+  void _resetGalleryScroll() {
+    if (_scrollCtrl.hasClients) _scrollCtrl.jumpTo(0);
+  }
+
+  Future<void> _confirmBatchDeleteLocal([Set<String>? visibleIds]) async {
+    final targets = visibleIds == null
+        ? _batchSelectedIds.toSet()
+        : _batchSelectedIds.where(visibleIds.contains).toSet();
+    if (targets.isEmpty) return;
     final c = widget.controller;
     final zh = c.strings.zh;
-    final targets = _batchSelectedIds.toSet();
     final count = targets.length;
     final ok = await showDialog<bool>(
       context: context,
@@ -539,13 +545,17 @@ class _GalleryPageState extends State<GalleryPage> {
   bool _sameDrive(AppController c, GoogleDriveConfig drive) =>
       c == widget.controller && c.isCurrentDrive(drive);
 
-  Future<void> _confirmBatchDeleteCloud() async {
+  Future<void> _confirmBatchDeleteCloud([Set<String>? visibleIds]) async {
     if (_trashingCloud || _sourceTab != 1 || _batchSelectedIds.isEmpty) return;
     final c = widget.controller;
     final zh = c.strings.zh;
     final drive = c.drive;
     final targets = c.cloudImages
-        .where((image) => _batchSelectedIds.contains(image.id))
+        .where(
+          (image) =>
+              _batchSelectedIds.contains(image.id) &&
+              (visibleIds == null || visibleIds.contains(image.id)),
+        )
         .toList(growable: false);
     final count = targets.length;
     if (count == 0) return;
@@ -953,6 +963,7 @@ class _GalleryPageState extends State<GalleryPage> {
                             _batchSelectedIds.clear();
                             _visibleCount = 60;
                           });
+                          _resetGalleryScroll();
                           if (v == 1 && c.drive.isConnected) {
                             if (c.cloudImages.isEmpty &&
                                 !c.isLoadingCloudImages) {
@@ -1896,12 +1907,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 c,
                 zh,
                 isCloud: false,
-                visibleIds: paged.map((e) => e.path).toList(),
-                onAssignCategory: () => _openAssignCollectionsModal(
-                  imageKeys: _batchSelectedIds
-                      .map(c.galleryKeyForLocalPath)
-                      .toList(),
-                ),
+                visibleIds: filtered.map((e) => e.path).toList(),
+                onAssignCategory: () {
+                  final visible = filtered.map((e) => e.path).toSet();
+                  _openAssignCollectionsModal(
+                    imageKeys: _batchSelectedIds
+                        .where(visible.contains)
+                        .map(c.galleryKeyForLocalPath)
+                        .toList(),
+                  );
+                },
               ),
           ],
         );
@@ -2230,12 +2245,16 @@ class _GalleryPageState extends State<GalleryPage> {
                 c,
                 zh,
                 isCloud: true,
-                visibleIds: paged.map((e) => e.id).toList(),
-                onAssignCategory: () => _openAssignCollectionsModal(
-                  imageKeys: _batchSelectedIds
-                      .map(c.galleryKeyForCloudId)
-                      .toList(),
-                ),
+                visibleIds: filtered.map((e) => e.id).toList(),
+                onAssignCategory: () {
+                  final visible = filtered.map((e) => e.id).toSet();
+                  _openAssignCollectionsModal(
+                    imageKeys: _batchSelectedIds
+                        .where(visible.contains)
+                        .map(c.galleryKeyForCloudId)
+                        .toList(),
+                  );
+                },
               ),
           ],
         );
@@ -2282,9 +2301,11 @@ class _GalleryPageState extends State<GalleryPage> {
   }) {
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
-    final selectedCount = _batchSelectedIds.length;
+    final visibleSet = visibleIds.toSet();
+    final activeIds = _batchSelectedIds.where(visibleSet.contains).toSet();
+    final selectedCount = activeIds.length;
     final allSelected =
-        visibleIds.isNotEmpty && visibleIds.every(_batchSelectedIds.contains);
+        visibleSet.isNotEmpty && visibleSet.every(activeIds.contains);
 
     return Container(
       key: _batchBarKey,
@@ -2351,9 +2372,9 @@ class _GalleryPageState extends State<GalleryPage> {
                     ? null
                     : () {
                         if (isCloud) {
-                          c.favoriteCloudImages(_batchSelectedIds);
+                          c.favoriteCloudImages(activeIds);
                         } else {
-                          c.setFavoriteImagesBatch(_batchSelectedIds, true);
+                          c.setFavoriteImagesBatch(activeIds, true);
                         }
                         _batchFeedback(
                           zh
@@ -2368,8 +2389,8 @@ class _GalleryPageState extends State<GalleryPage> {
                 onPressed: selectedCount == 0 || (isCloud && _trashingCloud)
                     ? null
                     : isCloud
-                    ? _confirmBatchDeleteCloud
-                    : _confirmBatchDeleteLocal,
+                    ? () => _confirmBatchDeleteCloud(visibleSet)
+                    : () => _confirmBatchDeleteLocal(visibleSet),
                 icon: Icon(
                   Icons.delete_outline_rounded,
                   size: 15,
@@ -2722,6 +2743,29 @@ class _GalleryPageState extends State<GalleryPage> {
                       style: textTheme.labelSmall,
                     ),
                   ],
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: zh ? '关联为故事插图/封面' : 'Attach to Story',
+                onPressed: () => _openAttachToStoryDialog(
+                  cloudFileId: item.id,
+                  caption: item.name,
+                ),
+                icon: const Icon(Icons.auto_stories_outlined, size: 17),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: c.isCloudFavorite(item)
+                    ? (zh ? '取消收藏' : 'Unfavorite')
+                    : (zh ? '收藏' : 'Favorite'),
+                onPressed: () => c.toggleCloudFavorite(item),
+                icon: Icon(
+                  c.isCloudFavorite(item)
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  size: 17,
+                  color: c.isCloudFavorite(item) ? Colors.pinkAccent : null,
                 ),
               ),
               IconButton(
@@ -3230,7 +3274,7 @@ class _ThumbActions extends StatelessWidget {
                 color: favorite ? Colors.pinkAccent : Colors.white,
               ),
             ),
-          _ImageMenuButton(zh: zh, onMenu: onMenu),
+          if (!batchMode) _ImageMenuButton(zh: zh, onMenu: onMenu),
         ],
       ),
     );
@@ -4678,10 +4722,19 @@ class _CloudImageLightboxState
         },
         bottomActionsFor: (ctx, i) {
           final item = _items[i];
+          final fav = c.isCloudFavorite(item);
           final colCount = c
               .collectionIdsForImageKey(c.galleryKeyForCloudImage(item))
               .length;
           return [
+            _LightboxDockButton(
+              icon: fav
+                  ? Icons.favorite_rounded
+                  : Icons.favorite_border_rounded,
+              color: fav ? Colors.pinkAccent : Colors.white,
+              label: fav ? (zh ? '已收藏' : 'Favd') : (zh ? '收藏' : 'Fav'),
+              onTap: () => c.toggleCloudFavorite(item),
+            ),
             _LightboxDockButton(
               icon: Icons.folder_special_outlined,
               label: colCount > 0

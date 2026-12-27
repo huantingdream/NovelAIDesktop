@@ -539,8 +539,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   value: 4,
                   icon: Icons.tune_rounded,
                   label: DesktopPlatform.isMobile
-                      ? (zh ? '操作与缓存' : 'Workflow')
-                      : (zh ? '操作与快捷键' : 'Workflow & keys'),
+                      ? (zh ? '操作与默认项' : 'Workflow')
+                      : (zh ? '操作与快捷键' : 'Workflow & Keys'),
                 ),
               ],
               selected: _section,
@@ -558,17 +558,17 @@ class _SettingsPageState extends State<SettingsPage> {
               MediaQuery.sizeOf(context).width < 520 ? 12 : 20,
             ),
             child: switch (_section) {
-              0 => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildAppearanceTab(context, c, zh),
-                  const SizedBox(height: 14),
-                  GenerationDefaultsCard(controller: c),
-                ],
-              ),
+              0 => _buildAppearanceTab(context, c, zh),
               1 => _buildArchiveTab(context, c, zh),
               2 => _buildAiTab(context, c, zh),
-              4 => WorkflowSettings(controller: c),
+              4 => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 14,
+                children: [
+                  GenerationDefaultsCard(controller: c),
+                  WorkflowSettings(controller: c),
+                ],
+              ),
               _ => _buildBackupTab(context, c, zh),
             },
           ),
@@ -703,53 +703,39 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           if (DesktopPlatform.isWindows || DesktopPlatform.isMacOS) ...[
             const SizedBox(height: 14),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                zh ? '关闭窗口后继续运行' : 'Keep running when the window closes',
-              ),
-              subtitle: Text(
-                DesktopPlatform.isWindows
-                    ? (zh
-                          ? '点 × 隐藏到系统托盘。单击托盘图标恢复，右键可退出。'
-                          : 'Click × to hide in the system tray. Click the tray icon to restore or right-click to quit.')
-                    : (zh
-                          ? '点红色关闭按钮隐藏应用。点 Dock 图标恢复，按 ⌘Q 退出。'
-                          : 'Click the red close button to hide. Click the Dock icon to restore or press ⌘Q to quit.'),
-              ),
+            StudioSwitchRow(
+              label: zh ? '关闭窗口后继续运行' : 'Keep running when the window closes',
+              subtitle: DesktopPlatform.isWindows
+                  ? (zh
+                        ? '点 × 隐藏到系统托盘。单击托盘图标恢复，右键可退出。'
+                        : 'Click × to hide in the system tray. Click the tray icon to restore or right-click to quit.')
+                  : (zh
+                        ? '点红色关闭按钮隐藏应用。点 Dock 图标恢复，按 ⌘Q 退出。'
+                        : 'Click the red close button to hide. Click the Dock icon to restore or press ⌘Q to quit.'),
               value: c.closeToTray,
               onChanged: c.setCloseToTray,
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                DesktopPlatform.isWindows
-                    ? (zh ? '常驻系统托盘图标' : 'Always show the tray icon')
-                    : (zh ? '常驻菜单栏图标' : 'Always show the menu bar icon'),
-              ),
-              subtitle: Text(
-                DesktopPlatform.isWindows
-                    ? (zh
-                          ? '关闭此项后，仅在窗口隐藏到托盘时显示图标。'
-                          : 'When off, the icon only appears while the window is hidden in the tray.')
-                    : (zh
-                          ? '可从菜单栏显示窗口或退出应用。关闭此项后仍可从 Dock 恢复窗口。'
-                          : 'Show the window or quit from the menu bar. The Dock remains available when this is off.'),
-              ),
+            StudioSwitchRow(
+              label: DesktopPlatform.isWindows
+                  ? (zh ? '常驻系统托盘图标' : 'Always show the tray icon')
+                  : (zh ? '常驻菜单栏图标' : 'Always show the menu bar icon'),
+              subtitle: DesktopPlatform.isWindows
+                  ? (zh
+                        ? '关闭此项后，仅在窗口隐藏到托盘时显示图标。'
+                        : 'When off, the icon only appears while the window is hidden in the tray.')
+                  : (zh
+                        ? '可从菜单栏显示窗口或退出应用。关闭此项后仍可从 Dock 恢复窗口。'
+                        : 'Show the window or quit from the menu bar. The Dock remains available when this is off.'),
               value: c.alwaysShowTrayIcon,
               onChanged: c.setAlwaysShowTrayIcon,
             ),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(
-                zh ? '记住窗口位置和大小' : 'Remember window position and size',
-              ),
-              subtitle: Text(
-                zh ? '下次启动时恢复本机上次使用的显示器、窗口大小和最大化状态。' : 'Reopen on the last display with the previous size and maximized state on this device.',
-              ),
+            StudioSwitchRow(
+              label: zh ? '记住窗口位置和大小' : 'Remember window position and size',
+              subtitle: zh ? '下次启动时恢复本机上次使用的显示器、窗口大小和最大化状态。' : 'Reopen on the last display with the previous size and maximized state on this device.',
               value: c.rememberWindow,
               onChanged: c.setRememberWindow,
             ),
+            const SizedBox(height: 6),
             Align(
               alignment: Alignment.centerLeft,
               child: OutlinedButton.icon(
@@ -769,15 +755,13 @@ class _SettingsPageState extends State<SettingsPage> {
                 label: Text(zh ? '重置窗口并居中' : 'Reset and center window'),
               ),
             ),
+            const SizedBox(height: 6),
             StartupPreferences(controller: c),
           ],
-          const SizedBox(height: 12),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(zh ? '标签自动联想' : 'Tag suggestions'),
-            subtitle: Text(
-              zh ? '登录后，输入提示词时会将光标所在的标签片段发送到已配置的图片接口。' : 'While signed in, typing a prompt sends the current tag fragment to your configured image endpoint.',
-            ),
+          const SizedBox(height: 8),
+          StudioSwitchRow(
+            label: zh ? '标签自动联想' : 'Tag suggestions',
+            subtitle: zh ? '登录后，输入提示词时会将光标所在的标签片段发送到已配置的图片接口。' : 'While signed in, typing a prompt sends the current tag fragment to your configured image endpoint.',
             value: c.tagSuggestionsEnabled,
             onChanged: c.setTagSuggestionsEnabled,
           ),

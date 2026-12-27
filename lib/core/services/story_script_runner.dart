@@ -22,12 +22,15 @@ class StoryScriptRunner {
   String? adventureInput;
   String adventureMode = 'action';
   static const _deadline = Duration(seconds: 2);
+  static const _compileDeadline = Duration(seconds: 4);
   static const _runtimeOptions = JsRuntimeOptions(
     memoryLimit: 24 * 1024 * 1024,
     maxStackSize: 384 * 1024,
     timeout: Duration(milliseconds: 700),
   );
   static const _maxText = 1024 * 1024;
+  static final _compiledCache = <String, String>{};
+  static const _maxCompiledCache = 64;
   static const _init = r"""
     const callbacks = new Map();
     const api = Object.freeze({v1: Object.freeze({
@@ -67,6 +70,23 @@ class StoryScriptRunner {
     zh ? '写作脚本出错、超时或用了不支持的接口。请检查脚本，或停用后重试。' : 'A script failed, timed out or called an unsupported API. Check or disable the script and retry.',
   );
 
+  NovelAiTextException _scriptError(String name, String stage, Object error) {
+    final lower = error.toString().toLowerCase();
+    final kind = error is TimeoutException || lower.contains('timeout')
+        ? (zh ? '执行超时' : 'timed out')
+        : (lower.contains('syntax')
+              ? (zh ? '语法错误' : 'syntax error')
+              : (lower.contains('unsupported')
+                    ? (zh ? '使用了不支持的接口' : 'used an unsupported API')
+                    : (zh ? '运行出错' : 'failed')));
+    final stageLabel = zh ? stage : stage;
+    return NovelAiTextException(
+      zh
+          ? '写作脚本「$name」$stageLabel$kind。请检查脚本，或停用后重试。'
+          : 'Script "$name" $kind during $stageLabel. Check or disable it and retry.',
+    );
+  }
+
   Future<void> start(
     List<StoryScript> scripts,
     StoryDocument doc, {
@@ -76,31 +96,54 @@ class StoryScriptRunner {
     if (scripts.isEmpty) return;
     _model = model ?? '';
     JsIsolateRuntime? compiler;
+    var currentName = '';
+    var currentStage = zh ? '编译' : 'compilation';
     try {
       if (doc.content.length + doc.memory.length + doc.authorsNote.length >
           _maxText) {
         throw _error;
       }
-      // Sucrase's recursive parser needs more stack than an individual hook.
-      // Never run the compiled script in the compiler's runtime.
-      compiler = await JsRuntime.spawn(
-        options: _runtimeOptions.copyWith(maxStackSize: 640 * 1024),
-      );
-      final library = await rootBundle.loadString(
-        'assets/scripts/typescript.js',
-      );
-      await compiler.evaluate(library).timeout(_deadline);
-      // Keep the compiler isolated from the user script and the story.
-      for (final script in [
+      final applicable = [
         ...scripts.where((s) => s.storyId == null),
         ...scripts.where((s) => s.storyId != null),
-      ]) {
-        if (!script.appliesTo(doc.id)) continue;
-        if (_workers.length >= StoryScript.maxActive) throw _error;
-        final program = await compiler
-            .call('transpile', [script.source])
-            .timeout(_deadline);
-        if (program is! String || program.length > _maxText) throw _error;
+      ].where((s) => s.appliesTo(doc.id)).toList();
+      if (applicable.length > StoryScript.maxActive) throw _error;
+
+      for (final script in applicable) {
+        currentName = script.name.trim().isEmpty
+            ? script.id
+            : script.name.trim();
+        final cacheKey = '${script.id}\u0000${script.source}';
+        var program = _compiledCache[cacheKey];
+        if (program == null) {
+          currentStage = zh ? '编译' : 'compilation';
+          if (compiler == null) {
+            // Sucrase's recursive parser needs more stack than an individual
+            // hook and a more generous cold-start timeout on mobile devices.
+            compiler = await JsRuntime.spawn(
+              options: _runtimeOptions.copyWith(
+                maxStackSize: 640 * 1024,
+                timeout: _compileDeadline,
+              ),
+            );
+            final library = await rootBundle.loadString(
+              'assets/scripts/typescript.js',
+            );
+            await compiler.evaluate(library).timeout(_compileDeadline);
+          }
+          final compiled = await compiler
+              .call('transpile', [script.source])
+              .timeout(_compileDeadline);
+          if (compiled is! String || compiled.length > _maxText) {
+            throw const FormatException('Invalid compiled output');
+          }
+          program = compiled;
+          if (_compiledCache.length >= _maxCompiledCache) {
+            _compiledCache.remove(_compiledCache.keys.first);
+          }
+          _compiledCache[cacheKey] = program;
+        }
+        currentStage = zh ? '初始化' : 'initialization';
         final js = await JsRuntime.spawn(options: _runtimeOptions);
         _workers.add(js);
         _held.add([]);
@@ -115,8 +158,12 @@ class StoryScriptRunner {
             .evaluate('(async()=>{"use strict";\n$program\n})()')
             .timeout(_deadline);
       }
-    } catch (_) {
+    } catch (e) {
       await dispose();
+      if (e is NovelAiTextException) rethrow;
+      if (currentName.isNotEmpty) {
+        throw _scriptError(currentName, currentStage, e);
+      }
       throw _error;
     } finally {
       await compiler?.dispose();

@@ -292,7 +292,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('studio-negative-tab')));
       await tester.pumpAndSettle();
       expect(find.text('noise'), findsOneWidget);
-      await tap('Medium 快速省额度');
+      await tap('Medium');
       expect(find.text(c.mediumNegativeNotice), findsOneWidget);
       expect(find.text('自动负面预设 (UC Preset)'), findsNothing);
       expect(find.text('透明背景'), findsOneWidget);

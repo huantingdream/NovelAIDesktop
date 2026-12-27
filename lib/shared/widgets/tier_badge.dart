@@ -233,7 +233,7 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          height: 26,
+          height: 28,
           padding: const EdgeInsets.symmetric(horizontal: 9),
           decoration: BoxDecoration(
             gradient: LinearGradient(
@@ -241,7 +241,7 @@ class _TopBarAccountCapsuleState extends State<TopBarAccountCapsule> {
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
-            borderRadius: BorderRadius.circular(13),
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: _hovered ? style.accent : style.border,
               width: isOpus ? 1.25 : 1.0,

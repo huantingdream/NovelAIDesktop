@@ -255,9 +255,13 @@ class _InpaintEditorState extends State<InpaintEditor> {
 
   Offset get _centre => _viewport.center(Offset.zero);
   Rect _frame(InpaintLayout layout) {
-    final scale = math.min(
-      (_viewport.width - 12) / layout.outputWidth,
-      (_viewport.height - 12) / layout.outputHeight,
+    if (_viewport.width <= 12 || _viewport.height <= 12) return Rect.zero;
+    final scale = math.max(
+      0.0001,
+      math.min(
+        (_viewport.width - 12) / layout.outputWidth,
+        (_viewport.height - 12) / layout.outputHeight,
+      ),
     );
     return Rect.fromCenter(
       center: _centre + _pan,
@@ -286,6 +290,7 @@ class _InpaintEditorState extends State<InpaintEditor> {
   Offset _point(Offset pos) {
     final layout = _layout!;
     final frame = _frame(layout);
+    if (frame.isEmpty || frame.width <= 0) return Offset.zero;
     return (pos - frame.topLeft) * (layout.outputWidth / frame.width) -
         layout.source.topLeft;
   }
@@ -336,7 +341,6 @@ class _InpaintEditorState extends State<InpaintEditor> {
   void _end() {
     _start = null;
     _moving = false;
-    _hover = null;
     _commit();
   }
 
@@ -387,8 +391,14 @@ class _InpaintEditorState extends State<InpaintEditor> {
                   cursor: _tool == _Tool.brush || _tool == _Tool.erase
                       ? _hover
                       : null,
-                  radius: _brush * frame.width / layout.outputWidth / 2,
+                  radius: frame.isEmpty
+                      ? 0
+                      : _brush * frame.width / layout.outputWidth / 2,
                   focus: _focus,
+                  backdrop:
+                      Theme.of(context).extension<StudioPalette>()?.canvasBg ??
+                      const Color(0xff14151b),
+                  isDark: Theme.of(context).brightness == Brightness.dark,
                 ),
                 size: box.biggest,
               ),
@@ -448,6 +458,14 @@ class _InpaintEditorState extends State<InpaintEditor> {
             selected: _focus,
           ),
         const Spacer(),
+        Container(
+          width: 1,
+          height: 18,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          color:
+              Theme.of(context).extension<StudioPalette>()?.hairline ??
+              Theme.of(context).colorScheme.outlineVariant,
+        ),
         _button(
           Icons.undo_rounded,
           _t('撤销', 'Undo'),
@@ -509,24 +527,38 @@ class _InpaintEditorState extends State<InpaintEditor> {
           children: [
             for (var i = 0; i < 4; i++)
               Expanded(
-                child: TextButton(
-                  key: ValueKey('expand-$i'),
-                  onPressed: () => setState(() => _side = i),
-                  style: TextButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    minimumSize: const Size(0, 30),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    foregroundColor: _side == i
-                        ? colors.primary
-                        : colors.onSurfaceVariant,
-                    backgroundColor: colors.primary.withValues(
-                      alpha: _side == i ? .13 : 0,
+                child: Padding(
+                  padding: EdgeInsets.only(right: i < 3 ? 6 : 0),
+                  child: OutlinedButton(
+                    key: ValueKey('expand-$i'),
+                    onPressed: () => setState(() => _side = i),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      minimumSize: const Size(0, 30),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      foregroundColor: _side == i
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                      backgroundColor: _side == i
+                          ? colors.primary.withValues(alpha: .14)
+                          : (Theme.of(context)
+                                    .extension<StudioPalette>()
+                                    ?.inputBg ??
+                                colors.surfaceContainerLow),
+                      side: BorderSide(
+                        color: _side == i
+                            ? colors.primary
+                            : (Theme.of(context)
+                                      .extension<StudioPalette>()
+                                      ?.hairline ??
+                                  colors.outlineVariant),
+                      ),
                     ),
-                  ),
-                  child: FittedBox(
-                    child: Text(
-                      '${names[i]} +${_margins[i]}',
-                      style: const TextStyle(fontSize: 11),
+                    child: FittedBox(
+                      child: Text(
+                        '${names[i]} +${_margins[i]}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
                     ),
                   ),
                 ),
@@ -643,6 +675,8 @@ class _Preview extends CustomPainter {
     required this.cursor,
     required this.radius,
     required this.focus,
+    required this.backdrop,
+    required this.isDark,
   });
   final ui.Image source;
   final InpaintLayout layout;
@@ -651,23 +685,41 @@ class _Preview extends CustomPainter {
   final Offset? cursor;
   final double radius;
   final bool focus;
+  final Color backdrop;
+  final bool isDark;
+
+  static int _cachedW = 0;
+  static int _cachedH = 0;
+  static Path? _cachedChecker;
+
+  static Path _checkerPath(Size size) {
+    final w = size.width.ceil();
+    final h = size.height.ceil();
+    if (_cachedChecker != null && _cachedW == w && _cachedH == h) {
+      return _cachedChecker!;
+    }
+    final path = Path();
+    for (var y = 0.0; y < h; y += 10) {
+      for (var x = y % 20; x < w; x += 20) {
+        path.addRect(Rect.fromLTWH(x, y, 10, 10));
+      }
+    }
+    _cachedW = w;
+    _cachedH = h;
+    _cachedChecker = path;
+    return path;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     final area = Offset.zero & size;
-    final paint = Paint()..color = const Color(0xff14151b);
+    final paint = Paint()..color = backdrop;
     canvas.drawRect(area, paint);
+    if (frame.isEmpty) return;
     canvas.save();
     canvas.clipRect(frame);
-    paint.color = const Color(0xff262936);
-    for (var y = 0; y < size.height; y += 10) {
-      for (var x = y % 20; x < size.width; x += 20) {
-        canvas.drawRect(
-          Rect.fromLTWH(x.toDouble(), y.toDouble(), 10, 10),
-          paint,
-        );
-      }
-    }
+    paint.color = isDark ? const Color(0xff232634) : const Color(0xffd2d6e0);
+    canvas.drawPath(_checkerPath(size), paint);
     final scale = frame.width / layout.outputWidth;
     canvas.translate(frame.left, frame.top);
     canvas.scale(scale);

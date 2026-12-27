@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -222,6 +223,12 @@ class _ScriptsState extends State<_Scripts> {
           ),
           FilledButton(
             key: const ValueKey('script-confirm'),
+            style: remove
+                ? FilledButton.styleFrom(
+                    backgroundColor: Theme.of(ctx).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.onError,
+                  )
+                : null,
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(
               remove ? t('删除', 'Delete') : t('信任并启用', 'Trust and enable'),
@@ -251,7 +258,7 @@ class _ScriptsState extends State<_Scripts> {
         insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
         child: SizedBox(
           width: 690,
-          height: 600,
+          height: math.min(600.0, MediaQuery.sizeOf(context).height * 0.88),
           child: Column(
             children: [
               Padding(
@@ -355,10 +362,11 @@ class _ScriptsState extends State<_Scripts> {
 
   Widget _item(StoryScript script) => Container(
     margin: const EdgeInsets.only(top: 8),
-    padding: const EdgeInsets.fromLTRB(12, 5, 6, 4),
+    padding: const EdgeInsets.fromLTRB(12, 8, 8, 6),
     decoration: BoxDecoration(
       color: StudioPalette.of(context).elevatedBg,
       borderRadius: BorderRadius.circular(10),
+      border: Border.all(color: StudioPalette.of(context).hairline),
     ),
     child: Column(
       children: [
@@ -372,9 +380,10 @@ class _ScriptsState extends State<_Scripts> {
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
+            const SizedBox(width: 8),
             Tooltip(
               message: t('启用脚本', 'Enable script'),
-              child: Switch(
+              child: StudioSwitch(
                 key: ValueKey('script-enabled-${script.id}'),
                 value: script.enabled,
                 onChanged: (enabled) {
@@ -387,6 +396,7 @@ class _ScriptsState extends State<_Scripts> {
                 },
               ),
             ),
+            const SizedBox(width: 4),
           ],
         ),
         Row(
@@ -454,7 +464,7 @@ class _ScriptEditorState extends State<_ScriptEditor> {
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
       child: SizedBox(
         width: 750,
-        height: 670,
+        height: math.min(670.0, MediaQuery.sizeOf(context).height * 0.88),
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(

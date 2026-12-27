@@ -30,6 +30,7 @@ Future<_BookName?> _editBookName(
           }
 
           return AlertDialog(
+            insetPadding: const EdgeInsets.all(16),
             title: Text(title),
             scrollable: true,
             content: SizedBox(
@@ -108,30 +109,66 @@ Future<String?> _chooseVolume(
   String current,
 ) => showDialog<String>(
   context: context,
-  builder: (ctx) => SimpleDialog(
-    title: Text(zh ? '移至卷末尾' : 'Move to end of volume'),
-    children: [
-      if (current.isNotEmpty)
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(ctx, ''),
-          child: Text(zh ? '未分卷' : 'Ungrouped'),
-        ),
-      for (final v in volumes)
-        if (v.id != current)
-          SimpleDialogOption(
-            key: ValueKey('book-move-${v.id}'),
-            onPressed: () => Navigator.pop(ctx, v.id),
-            child: Text(v.title),
-          ),
-      SimpleDialogOption(
-        onPressed: () => Navigator.pop(ctx),
-        child: Text(
-          zh ? '取消' : 'Cancel',
-          style: TextStyle(color: StudioPalette.of(ctx).mutedText),
+  builder: (ctx) {
+    final palette = StudioPalette.of(ctx);
+    return AlertDialog(
+      insetPadding: const EdgeInsets.all(16),
+      scrollable: true,
+      title: Text(zh ? '移至卷末尾' : 'Move to End of Volume'),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 6,
+          children: [
+            if (current.isNotEmpty)
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => Navigator.pop(ctx, ''),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: palette.elevatedBg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: palette.hairline),
+                  ),
+                  child: Text(zh ? '未分卷' : 'Ungrouped'),
+                ),
+              ),
+            for (final v in volumes)
+              if (v.id != current)
+                InkWell(
+                  key: ValueKey('book-move-${v.id}'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () => Navigator.pop(ctx, v.id),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.elevatedBg,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: palette.hairline),
+                    ),
+                    child: Text(v.title),
+                  ),
+                ),
+          ],
         ),
       ),
-    ],
-  ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: Text(zh ? '取消' : 'Cancel'),
+        ),
+      ],
+    );
+  },
 );
 
 Future<bool> _confirmBookAction(
@@ -144,6 +181,7 @@ Future<bool> _confirmBookAction(
     await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        insetPadding: const EdgeInsets.all(16),
         scrollable: true,
         title: Text(title),
         content: Text(details),

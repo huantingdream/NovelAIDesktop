@@ -322,13 +322,16 @@ class _BookMerge {
         }
       }
       if (localChanges.isNotEmpty) {
-        final decision = conflict!(
-          'story',
-          a.story.id,
-          localChanges,
-          remoteChanges,
-          label: a.story.title,
-        );
+        final handler = conflict;
+        final decision = handler == null
+            ? DriveConflictPolicy.merge
+            : handler(
+                'story',
+                a.story.id,
+                localChanges,
+                remoteChanges,
+                label: a.story.title,
+              );
         final local =
             decision == DriveConflictPolicy.local ||
             (decision != DriveConflictPolicy.remote && l.time >= r.time);
