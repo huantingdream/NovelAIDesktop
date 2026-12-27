@@ -45,6 +45,7 @@ extension _StoryPortraits on StoryStudioPageState {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         decoration: BoxDecoration(
+          color: StudioPalette.of(context).inputBg,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(color: StudioPalette.of(context).hairline),
         ),
@@ -153,8 +154,12 @@ extension _StoryPortraits on StoryStudioPageState {
                     doc,
                     image.copyWith(caption: entry.name),
                   ),
-                  child: SizedBox(
+                  child: Container(
                     width: 68,
+                    foregroundDecoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: StudioPalette.of(ctx).hairline),
+                    ),
                     child: StoryArtImage(
                       image: image,
                       zh: c.strings.zh,

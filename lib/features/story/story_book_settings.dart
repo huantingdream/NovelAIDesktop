@@ -89,6 +89,7 @@ class ChapterTargetField extends StatelessWidget {
                 }
 
                 return AlertDialog(
+                  insetPadding: const EdgeInsets.all(16),
                   title: Text(title),
                   content: TextFormField(
                     key: field,

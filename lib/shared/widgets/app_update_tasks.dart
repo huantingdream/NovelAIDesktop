@@ -139,10 +139,20 @@ class _UpdateTask {
   }
 
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    return Padding(
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    final palette = theme.extension<StudioPalette>();
+    return Container(
       key: ValueKey('update-task-$id'),
-      padding: const EdgeInsets.only(top: 12),
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette?.elevatedBg ?? theme.colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: palette?.hairline ?? theme.colorScheme.outlineVariant,
+        ),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -152,7 +162,14 @@ class _UpdateTask {
             Text(detail!, style: text.bodySmall),
           ],
           const SizedBox(height: 6),
-          LinearProgressIndicator(semanticsLabel: label, value: fraction),
+          LinearProgressIndicator(
+            semanticsLabel: label,
+            value: fraction,
+            minHeight: 4.5,
+            backgroundColor:
+                palette?.hairline ?? theme.colorScheme.outlineVariant,
+            borderRadius: BorderRadius.circular(3),
+          ),
         ],
       ),
     );

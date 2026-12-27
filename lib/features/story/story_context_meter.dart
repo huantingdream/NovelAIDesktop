@@ -33,6 +33,16 @@ class _StoryContextMeterState extends State<StoryContextMeter> {
   bool _busy = false, _failed = false;
   int? _count;
 
+  @override
+  void didUpdateWidget(covariant StoryContextMeter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.assembled.promptText != widget.assembled.promptText ||
+        oldWidget.config.model != widget.config.model) {
+      _count = null;
+      _failed = false;
+    }
+  }
+
   Future<void> _countPreview() async {
     if (_busy) return;
     final c = widget.controller;
@@ -93,15 +103,21 @@ class _StoryContextMeterState extends State<StoryContextMeter> {
         children: [
           Text(
             '$label $measured / $input tokens',
-            style: theme.textTheme.labelMedium?.copyWith(
-              fontWeight: FontWeight.w600,
+            style: StudioFonts.monoStyle(
+              size: 11.5,
+              weight: FontWeight.w600,
+              color: theme.colorScheme.onSurface,
             ),
           ),
           const SizedBox(height: 7),
           LinearProgressIndicator(
             value: fraction,
+            minHeight: 5,
+            backgroundColor: palette.hairline,
             semanticsLabel: t('上下文输入占用', 'Input context used'),
-            color: left < 0 ? theme.colorScheme.error : null,
+            color: left < 0
+                ? theme.colorScheme.error
+                : (fraction >= 0.85 ? const Color(0xFFF59E0B) : null),
             borderRadius: BorderRadius.circular(3),
           ),
           const SizedBox(height: 6),

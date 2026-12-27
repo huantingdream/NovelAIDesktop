@@ -9,6 +9,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
+import '../../core/theme/app_theme.dart';
 
 part 'app_update_tasks.dart';
 
@@ -183,6 +184,7 @@ abstract final class AppUpdateDialog {
               return PopScope(
                 canPop: !loading,
                 child: AlertDialog(
+                  insetPadding: const EdgeInsets.all(16),
                   scrollable: true,
                   title: Text(
                     zh
@@ -198,6 +200,8 @@ abstract final class AppUpdateDialog {
                         const SizedBox(height: 14),
                         LinearProgressIndicator(
                           value: progress.verifying ? null : progress.fraction,
+                          minHeight: 5,
+                          borderRadius: BorderRadius.circular(3),
                         ),
                       ],
                       if (tasks.isNotEmpty) ...[
