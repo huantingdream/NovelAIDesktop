@@ -62,13 +62,13 @@ class TierVisualStyle {
           zhPerks: const [
             'V4.5及以下无限免费',
             'V5 享自动恢复免费额度',
-            'GLM-4.6 & Erato 解锁',
+            'Xialong、GLM-4.6 与 Erato',
             '10,000 月度 Anlas',
           ],
           enPerks: const [
             'Unlimited V4.5 & Older',
             'V5 Recharging Quota',
-            'GLM-4.6 & Erato',
+            'Xialong, GLM-4.6 and Erato',
             '10,000 Monthly Anlas',
           ],
           prestigious: true,
@@ -87,8 +87,8 @@ class TierVisualStyle {
           icon: Icons.stars_rounded,
           zhTitle: 'Scroll 高级会员',
           enTitle: 'Scroll Tier',
-          zhPerks: const ['Kayra & Clio 写文', '1,000 月度 Anlas'],
-          enPerks: const ['Kayra & Clio Story', '1,000 Monthly Anlas'],
+          zhPerks: const ['Kayra 写文', '1,000 月度 Anlas'],
+          enPerks: const ['Kayra Story', '1,000 Monthly Anlas'],
           prestigious: true,
         );
       case SubscriptionTier.tablet:
@@ -105,8 +105,8 @@ class TierVisualStyle {
           icon: Icons.auto_awesome_rounded,
           zhTitle: 'Tablet 进阶会员',
           enTitle: 'Tablet Tier',
-          zhPerks: const ['Kayra & Clio 写文', '1,000 月度 Anlas'],
-          enPerks: const ['Kayra & Clio Story', '1,000 Monthly Anlas'],
+          zhPerks: const ['Kayra 写文', '1,000 月度 Anlas'],
+          enPerks: const ['Kayra Story', '1,000 Monthly Anlas'],
           prestigious: false,
         );
       case SubscriptionTier.paper:

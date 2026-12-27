@@ -19,6 +19,7 @@ import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
+import '../../shared/widgets/prompt_tag_field.dart';
 
 /// Docked Left Creation Library right inside Studio:
 /// `词块` (Snippets + Parent-Branch Outfit Switcher + Drag/Click Insert)
@@ -219,7 +220,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
       weights: weights ?? const {},
       replace: _replaceMode,
       targetCharacterIndex: c.activeCharacterIndex,
+      onRejected: (reason) => showStudioFeedback(context, reason),
     );
+    if (resolved < 0) return;
     final roleName = hasChar && resolved < c.config.characters.length
         ? (c.config.characters[resolved].name.trim().isNotEmpty
               ? c.config.characters[resolved].name.trim()
@@ -413,7 +416,8 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     },
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  PromptTagField(
+                    app: c,
                     controller: contentCtrl,
                     minLines: 3,
                     maxLines: 6,
@@ -916,34 +920,46 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Row(
             children: [
-              _MiniToggleChip(
-                label: _composerMode
-                    ? (zh ? '多选拼装' : 'Compose')
-                    : (zh ? '单击直插' : '1-Click'),
-                active: _composerMode,
-                onTap: () => setState(() => _composerMode = !_composerMode),
-              ),
-              const SizedBox(width: 4),
-              _MiniToggleChip(
-                label: _replaceMode
-                    ? (zh ? '覆盖' : 'Replace')
-                    : (zh ? '追加' : 'Append'),
-                active: _replaceMode,
-                onTap: () => setState(() => _replaceMode = !_replaceMode),
-              ),
-              const SizedBox(width: 4),
-              _MiniToggleChip(
-                label: _reorderMode != null
-                    ? (zh ? '完成排序' : 'Done')
-                    : (zh ? '排序' : 'Sort'),
-                active: _reorderMode != null,
-                onTap: () => setState(
-                  () => _reorderMode = _reorderMode == null
-                      ? _ReorderMode.snippets
-                      : null,
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _MiniToggleChip(
+                        label: _composerMode
+                            ? (zh ? '多选拼装' : 'Compose')
+                            : (zh ? '单击直插' : '1-Click'),
+                        active: _composerMode,
+                        onTap: () =>
+                            setState(() => _composerMode = !_composerMode),
+                      ),
+                      const SizedBox(width: 4),
+                      _MiniToggleChip(
+                        label: _replaceMode
+                            ? (zh ? '覆盖' : 'Replace')
+                            : (zh ? '追加' : 'Append'),
+                        active: _replaceMode,
+                        onTap: () =>
+                            setState(() => _replaceMode = !_replaceMode),
+                      ),
+                      const SizedBox(width: 4),
+                      _MiniToggleChip(
+                        label: _reorderMode != null
+                            ? (zh ? '完成排序' : 'Done')
+                            : (zh ? '排序' : 'Sort'),
+                        active: _reorderMode != null,
+                        onTap: () => setState(
+                          () => _reorderMode = _reorderMode == null
+                              ? _ReorderMode.snippets
+                              : null,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              const Spacer(),
               StudioTopPill(
                 icon: Icons.casino_outlined,
                 tooltip: zh ? '从当前筛选随机抽选' : 'Random Pick',
@@ -985,16 +1001,18 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                               CharacterStage2D.tokenColors.length],
                     ),
                     const SizedBox(width: 4),
-                    Text(
-                      zh ? '人物词写入目标' : 'Character Target',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: palette.mutedText,
+                    Expanded(
+                      child: Text(
+                        zh ? '人物词写入目标' : 'Character Target',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: palette.mutedText,
+                        ),
                       ),
                     ),
-                    const Spacer(),
-                    if (c.config.characters.length < 6)
+                    if (c.config.characters.length <
+                        c.config.model.maxCharacters)
                       MouseRegion(
                         cursor: SystemMouseCursors.click,
                         child: GestureDetector(
@@ -1022,7 +1040,14 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   ],
                 ),
                 const SizedBox(height: 5),
-                if (c.config.characters.isEmpty)
+                if (!c.config.model.isV4Family)
+                  Text(
+                    zh
+                        ? '独立角色需要 V4 或更高版本'
+                        : 'Character prompts require V4 or later',
+                    style: TextStyle(fontSize: 10.5, color: palette.mutedText),
+                  )
+                else if (c.config.characters.isEmpty)
                   Text(
                     zh
                         ? '点击任意「人物」词块将自动创建 角色 #1'
@@ -1030,9 +1055,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     style: TextStyle(fontSize: 10.5, color: palette.mutedText),
                   )
                 else
-                  Wrap(
-                    spacing: 5,
-                    runSpacing: 5,
+                  _RoleTargetStrip(
                     children: [
                       for (var i = 0; i < c.config.characters.length; i++)
                         Builder(
@@ -1044,7 +1067,8 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                                     CharacterStage2D.tokenColors.length];
                             final shortName =
                                 role.name.trim().isEmpty ||
-                                    role.name.trim() == '角色 #${i + 1}'
+                                    role.name.trim() == '角色 #${i + 1}' ||
+                                    role.name.trim() == 'Role #${i + 1}'
                                 ? '#${i + 1}'
                                 : '#${i + 1} ${role.name.trim()}';
                             return MouseRegion(
@@ -2350,7 +2374,11 @@ class _InlineAiViewState extends State<_InlineAiView> {
 
   void _applyConversion(AiConvertResult result, {required bool replace}) {
     final c = widget.controller;
-    c.applyAiResultToStudio(result, replace: replace);
+    final rejection = c.applyAiResultToStudio(result, replace: replace);
+    if (rejection != null) {
+      showStudioFeedback(context, rejection);
+      return;
+    }
     showStudioFeedback(
       context,
       replace
@@ -2492,19 +2520,22 @@ class _InlineAiViewState extends State<_InlineAiView> {
           const SizedBox(height: 6),
           Row(
             children: [
-              _MiniToggleChip(
-                label: zh ? '含反向词' : 'Negative',
-                active: _includeNegative,
-                onTap: () =>
-                    setState(() => _includeNegative = !_includeNegative),
-              ),
-              const SizedBox(width: 6),
-              _MiniToggleChip(
-                label: zh ? '拆分多角色' : 'Multi-Role',
-                active: _splitCharacters,
-                onTap: () =>
-                    setState(() => _splitCharacters = !_splitCharacters),
-              ),
+              if (!c.config.isV5Medium) ...[
+                _MiniToggleChip(
+                  label: zh ? '含反向词' : 'Negative',
+                  active: _includeNegative,
+                  onTap: () =>
+                      setState(() => _includeNegative = !_includeNegative),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (c.config.model.isV4Family)
+                _MiniToggleChip(
+                  label: zh ? '拆分多角色' : 'Multi-Role',
+                  active: _splitCharacters,
+                  onTap: () =>
+                      setState(() => _splitCharacters = !_splitCharacters),
+                ),
             ],
           ),
           const SizedBox(height: 8),
@@ -3207,6 +3238,22 @@ class _CategoryOrderList extends StatelessWidget {
       },
     );
   }
+}
+
+/// Leave room for the snippet list even with 22 named character slots.
+class _RoleTargetStrip extends StatelessWidget {
+  const _RoleTargetStrip({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+    constraints: const BoxConstraints(maxHeight: 85),
+    child: SingleChildScrollView(
+      primary: false,
+      child: Wrap(spacing: 5, runSpacing: 5, children: children),
+    ),
+  );
 }
 
 class _MiniToggleChip extends StatelessWidget {

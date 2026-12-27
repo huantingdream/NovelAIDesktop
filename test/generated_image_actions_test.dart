@@ -7,6 +7,7 @@ import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/gallery_models.dart';
 import 'package:novel_ai_desktop/core/models/generation_models.dart';
+import 'package:novel_ai_desktop/core/models/studio_images.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/services/google_drive_service.dart';
 import 'package:novel_ai_desktop/core/services/novelai_api.dart';
@@ -25,6 +26,7 @@ class _Images extends NovelAiImageService {
   Future<List<GeneratedImageResult>> generate({
     required String token,
     required GenerationConfig config,
+    StudioImages images = const StudioImages(),
   }) async => [
     GeneratedImageResult(
       bytes: Uint8List.fromList([1, 2, 3]),

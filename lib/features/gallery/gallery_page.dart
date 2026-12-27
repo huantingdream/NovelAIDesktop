@@ -9,6 +9,7 @@ import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/models/drive_models.dart';
 import '../../core/models/gallery_models.dart';
+import '../../core/models/generation_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
@@ -2833,36 +2834,33 @@ class _GalleryMetadataSection extends StatelessWidget {
           spacing: 5,
           runSpacing: 5,
           children: [
-            if (meta!.modelLabel.isNotEmpty)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text(meta!.modelLabel),
-              ),
-            if (meta!.width != null && meta!.height != null)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text('${meta!.width}×${meta!.height}'),
-              ),
-            if (meta!.steps != null)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text('Steps ${meta!.steps}'),
-              ),
-            if (meta!.scale != null)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text('CFG ${meta!.scale}'),
-              ),
-            if (meta!.sampler.isNotEmpty)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text(meta!.sampler),
-              ),
-            if (meta!.seed != null)
-              Chip(
-                visualDensity: VisualDensity.compact,
-                label: Text('Seed ${meta!.seed}'),
-              ),
+            for (final label in [
+              if (parsedMeta.modelLabel.isNotEmpty)
+                parsedMeta.v5Effort == V5Effort.medium
+                    ? '${parsedMeta.modelLabel} Medium'
+                    : parsedMeta.modelLabel,
+              if (parsedMeta.width != null && parsedMeta.height != null)
+                '${parsedMeta.width}×${parsedMeta.height}',
+              if (parsedMeta.steps != null) 'Steps ${parsedMeta.steps}',
+              if (parsedMeta.scale != null) 'CFG ${parsedMeta.scale}',
+              if (parsedMeta.sampler.isNotEmpty) parsedMeta.sampler,
+              if (parsedMeta.seed != null) 'Seed ${parsedMeta.seed}',
+              if (parsedMeta.noiseSchedule case final schedule?)
+                zh ? '噪声 ${schedule.label}' : 'Noise ${schedule.label}',
+              if (parsedMeta.cfgRescale case final rescale?)
+                'CFG Rescale $rescale',
+              if (parsedMeta.qualityToggle == true &&
+                  parsedMeta.v5Quality != null)
+                parsedMeta.v5Quality == V5Quality.light
+                    ? (zh ? '质量词 · 轻度' : 'Quality · Light')
+                    : (zh ? '质量词 · 标准' : 'Quality · Standard'),
+              if (parsedMeta.transparentBackground == true)
+                zh ? '透明背景' : 'Transparent',
+              if (parsedMeta.varietyPlus == true) 'Variety+',
+              if (parsedMeta.smea == true)
+                parsedMeta.smeaDyn == true ? 'SMEA DYN' : 'SMEA',
+            ])
+              Chip(visualDensity: VisualDensity.compact, label: Text(label)),
           ],
         ),
         const SizedBox(height: 10),

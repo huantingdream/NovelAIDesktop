@@ -1,11 +1,53 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import 'png_metadata.dart';
+import 'story_book_files.dart';
 
-/// Publishes the original PNG, including any embedded generation metadata.
+/// Image-only clipboard operations. Never interpret clipboard text as a file
+/// name or a URL, or read clipboard content to decide whether to show a menu.
 abstract final class ImageClipboard {
   static const _channel = MethodChannel('novelai_desktop/window');
+  static const maxImages = 16;
+  static const maxTotalBytes = 96 * 1024 * 1024;
 
+  /// Call only after an explicit paste action. Native readers preserve the
+  /// encoded bytes when available and convert system bitmaps to PNG.
+  static Future<List<Uint8List>> readImages() async {
+    final Object? response;
+    try {
+      response = await _channel.invokeMethod<Object>('readImages');
+    } on MissingPluginException {
+      return const [];
+    } on PlatformException {
+      return const [];
+    }
+    return filterPastedImages(response);
+  }
+
+  @visibleForTesting
+  static List<Uint8List> filterPastedImages(Object? response) {
+    if (response is! List) return const [];
+    final images = <Uint8List>[];
+    var remaining = maxTotalBytes;
+    for (final bytes in response.whereType<Uint8List>()) {
+      if (images.length == maxImages || remaining == 0) break;
+      if (bytes.length > remaining || bytes.length > 32 * 1024 * 1024) continue;
+      try {
+        // Bound dimensions from the encoded header before any pixel decode.
+        if (BookPicture.validate(bytes) == 'png' && !_hasPngData(bytes)) {
+          continue;
+        }
+      } on FormatException {
+        continue;
+      }
+      images.add(bytes);
+      remaining -= bytes.length;
+    }
+    return images;
+  }
+
+  /// Publishes the original PNG, including any embedded generation metadata.
   static Future<void> copyPng(Uint8List bytes) async {
     if (!_hasPngData(bytes)) {
       throw const FormatException('Invalid or incomplete PNG image');

@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/story_models.dart';
 import '../../core/theme/app_theme.dart';
+import 'story_illustrations.dart';
+
+part 'story_reader_drop.dart';
 
 /// Zero-dependency, theme-aware Markdown renderer tailored for long-form
 /// Chinese & bilingual stories (NovelAI Storyteller).
@@ -14,7 +18,7 @@ import '../../core/theme/app_theme.dart';
 /// - Ornamental scene dividers (`---`, `***`, `___`)
 /// - Unordered (`- `, `* `) and ordered (`1. `) lists
 /// - Fenced code blocks (```` ``` ````)
-class StoryMarkdownView extends StatelessWidget {
+class StoryMarkdownView extends StatefulWidget {
   const StoryMarkdownView({
     super.key,
     required this.content,
@@ -27,6 +31,10 @@ class StoryMarkdownView extends StatelessWidget {
     this.isStreaming = false,
     this.onSelectionChanged,
     this.emptyHint,
+    this.illustrations = const [],
+    this.illustrationBuilder,
+    this.storyId = '',
+    this.onDropIllustration,
   });
 
   final String content;
@@ -39,9 +47,19 @@ class StoryMarkdownView extends StatelessWidget {
   final bool isStreaming;
   final ValueChanged<String>? onSelectionChanged;
   final String? emptyHint;
+  final List<StoryArtPosition> illustrations;
+  final Widget Function(StoryArtPosition)? illustrationBuilder;
+  final String storyId;
+  final void Function(String illustrationId, int offset)? onDropIllustration;
 
   @override
-  Widget build(BuildContext context) {
+  StoryMarkdownViewState createState() => StoryMarkdownViewState();
+
+  Widget _build(
+    BuildContext context,
+    List<StoryMdBlock> blocks,
+    StoryMarkdownViewState owner,
+  ) {
     final palette = StudioPalette.of(context);
     final fg = Theme.of(context).colorScheme.onSurface;
     final primary = Theme.of(context).colorScheme.primary;
@@ -57,7 +75,7 @@ class StoryMarkdownView extends StatelessWidget {
       height: lineHeight,
     );
 
-    if (content.trim().isEmpty) {
+    if (blocks.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(32),
@@ -73,8 +91,6 @@ class StoryMarkdownView extends StatelessWidget {
         ),
       );
     }
-
-    final blocks = parseStoryMarkdownBlocks(content);
 
     return SelectionArea(
       onSelectionChanged: onSelectionChanged == null
@@ -123,19 +139,23 @@ class StoryMarkdownView extends StatelessWidget {
           }
 
           final block = blocks[index];
-          return Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: _buildBlock(
-                  context,
-                  block,
-                  baseStyle: baseStyle,
-                  strut: strut,
-                  palette: palette,
-                  primary: primary,
-                  fg: fg,
+          return _ReaderAnchor(
+            owner: owner,
+            block: block,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: _buildBlock(
+                    context,
+                    block,
+                    baseStyle: baseStyle,
+                    strut: strut,
+                    palette: palette,
+                    primary: primary,
+                    fg: fg,
+                  ),
                 ),
               ),
             ),
@@ -155,6 +175,8 @@ class StoryMarkdownView extends StatelessWidget {
     required Color fg,
   }) {
     switch (block.kind) {
+      case StoryMdBlockKind.illustration:
+        return illustrationBuilder?.call(block.art!) ?? const SizedBox.shrink();
       case StoryMdBlockKind.heading:
         final scale = switch (block.level) {
           1 => 1.55,
@@ -366,6 +388,7 @@ class StoryMarkdownView extends StatelessWidget {
 }
 
 enum StoryMdBlockKind {
+  illustration,
   heading,
   paragraph,
   blockquote,
@@ -380,12 +403,20 @@ class StoryMdBlock {
     this.text = '',
     this.level = 0,
     this.marker = '',
+    this.art,
+    this.sourceStart = 0,
+    this.sourceEnd = 0,
   });
 
   final StoryMdBlockKind kind;
   final String text;
   final int level;
   final String marker;
+  final StoryArtPosition? art;
+  // Original UTF-16 boundaries include Markdown syntax, excluding the
+  // trailing line separator. They are independent of display formatting.
+  final int sourceStart;
+  final int sourceEnd;
 }
 
 final RegExp _headingRe = RegExp(r'^\s{0,3}(#{1,4})\s+(.+?)\s*#*\s*$');
@@ -394,26 +425,107 @@ final RegExp _unorderedRe = RegExp(r'^\s{0,3}[-*+]\s+(.+)$');
 final RegExp _orderedRe = RegExp(r'^\s{0,3}(\d+\.)\s+(.+)$');
 
 /// Parses raw story text into structured Markdown blocks.
-List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
-  final lines = raw.replaceAll('\r\n', '\n').split('\n');
+List<StoryMdBlock> parseStoryMarkdownBlocks(
+  String raw, {
+  List<StoryArtPosition> illustrations = const [],
+}) {
+  final lines = raw.split('\n');
   final blocks = <StoryMdBlock>[];
   final paraLines = <String>[];
-
-  void flushParagraph() {
-    if (paraLines.isEmpty) return;
+  final starts = <int>[0];
+  for (var index = 0; index < lines.length; index++) {
+    final line = lines[index];
+    starts.add(starts.last + line.length + 1);
+    if (line.endsWith('\r')) lines[index] = line.substring(0, line.length - 1);
+  }
+  var i = 0;
+  var image = 0;
+  int lineEnd(int line) => starts[line] + lines[line].length;
+  void emitImage() {
+    final placement = illustrations[image++];
     blocks.add(
       StoryMdBlock(
-        kind: StoryMdBlockKind.paragraph,
-        text: paraLines.join('\n'),
+        kind: StoryMdBlockKind.illustration,
+        art: placement,
+        sourceStart: placement.offset,
+        sourceEnd: placement.offset,
       ),
     );
-    paraLines.clear();
   }
 
-  var i = 0;
+  void beforeLine() {
+    while (image < illustrations.length &&
+        illustrations[image].offset <= starts[i]) {
+      emitImage();
+    }
+  }
+
+  void flushParagraph() {
+    if (paraLines.isNotEmpty) {
+      if (image >= illustrations.length ||
+          illustrations[image].offset >= starts[i]) {
+        blocks.add(
+          StoryMdBlock(
+            kind: StoryMdBlockKind.paragraph,
+            text: paraLines.join('\n'),
+            sourceStart: starts[i - paraLines.length],
+            sourceEnd: lineEnd(i - 1),
+          ),
+        );
+      } else {
+        // Only split prose. Headings, quotes, lists and fenced code stay
+        // intact. Keep original CRLF coordinates until the last split.
+        final first = starts[i - paraLines.length];
+        final end = starts[i].clamp(first, raw.length);
+        var cursor = first;
+        final tokens = _inlineTokenRe
+            .allMatches(raw.substring(first, end))
+            .iterator;
+        var more = tokens.moveNext();
+        void prose(int cut) {
+          final slice = raw.substring(cursor, cut);
+          final text = slice.trim();
+          if (text.isNotEmpty) {
+            final start = cursor + slice.length - slice.trimLeft().length;
+            blocks.add(
+              StoryMdBlock(
+                kind: StoryMdBlockKind.paragraph,
+                text: text.replaceAll('\r\n', '\n'),
+                sourceStart: start,
+                sourceEnd: start + text.length,
+              ),
+            );
+          }
+          cursor = cut;
+        }
+
+        while (image < illustrations.length &&
+            illustrations[image].offset < starts[i]) {
+          var cut = safeStoryOffset(
+            raw,
+            illustrations[image].offset,
+          ).clamp(cursor, end);
+          while (more && first + tokens.current.end <= cut) {
+            more = tokens.moveNext();
+          }
+          if (more && first + tokens.current.start < cut) {
+            cut = first + tokens.current.end;
+          }
+          prose(cut);
+          emitImage();
+        }
+        prose(end);
+      }
+      paraLines.clear();
+    }
+    beforeLine();
+  }
+
   while (i < lines.length) {
+    if (paraLines.isEmpty) beforeLine();
     final line = lines[i];
     final trimmed = line.trim();
+    final start = starts[i];
 
     // Fenced code block
     if (trimmed.startsWith('```')) {
@@ -429,6 +541,8 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
         StoryMdBlock(
           kind: StoryMdBlockKind.codeBlock,
           text: codeLines.join('\n'),
+          sourceStart: start,
+          sourceEnd: lineEnd(i - 1),
         ),
       );
       continue;
@@ -450,6 +564,8 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
           kind: StoryMdBlockKind.heading,
           level: hMatch.group(1)!.length,
           text: hMatch.group(2)!,
+          sourceStart: start,
+          sourceEnd: lineEnd(i),
         ),
       );
       i++;
@@ -459,7 +575,13 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
     // Scene divider
     if (_dividerRe.hasMatch(line)) {
       flushParagraph();
-      blocks.add(const StoryMdBlock(kind: StoryMdBlockKind.divider));
+      blocks.add(
+        StoryMdBlock(
+          kind: StoryMdBlockKind.divider,
+          sourceStart: start,
+          sourceEnd: lineEnd(i),
+        ),
+      );
       i++;
       continue;
     }
@@ -477,6 +599,8 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
         StoryMdBlock(
           kind: StoryMdBlockKind.blockquote,
           text: quoteLines.join('\n'),
+          sourceStart: start,
+          sourceEnd: lineEnd(i - 1),
         ),
       );
       continue;
@@ -491,6 +615,8 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
           kind: StoryMdBlockKind.listItem,
           marker: '•',
           text: uMatch.group(1)!,
+          sourceStart: start,
+          sourceEnd: lineEnd(i),
         ),
       );
       i++;
@@ -506,6 +632,8 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
           kind: StoryMdBlockKind.listItem,
           marker: oMatch.group(1)!,
           text: oMatch.group(2)!,
+          sourceStart: start,
+          sourceEnd: lineEnd(i),
         ),
       );
       i++;
@@ -517,6 +645,10 @@ List<StoryMdBlock> parseStoryMarkdownBlocks(String raw) {
   }
 
   flushParagraph();
+  // Split view can briefly display an edit ahead of the debounced model.
+  while (image < illustrations.length) {
+    emitImage();
+  }
   return blocks;
 }
 

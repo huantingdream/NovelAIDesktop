@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
+import '../../shared/widgets/prompt_tag_field.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'prompt_blocks_editor.dart';
 
@@ -137,11 +138,13 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                       : SnippetTarget.character;
                   return s.copyWith(target: target);
                 }).toList();
-                c.applySnippetsToStudio(
+                final resolved = c.applySnippetsToStudio(
                   items: mapped,
                   replace: false,
                   targetCharacterIndex: i,
+                  onRejected: (reason) => showStudioFeedback(context, reason),
                 );
+                if (resolved < 0) return;
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     duration: const Duration(milliseconds: 1600),
@@ -200,17 +203,10 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                 const SizedBox(width: 6),
                 Text(
                   zh
-                      ? '多角色与 2D 站位 (${roles.length}/6)'
-                      : 'Characters & 2D Stage (${roles.length}/6)',
+                      ? '多角色与 2D 站位 (${roles.length}/${config.model.maxCharacters})'
+                      : 'Characters & 2D Stage (${roles.length}/${config.model.maxCharacters})',
                   style: Theme.of(context).textTheme.labelLarge,
                 ),
-                if (!config.model.isV4Family) ...[
-                  const SizedBox(width: 8),
-                  Text(
-                    zh ? '仅 V4/V4.5/V5 生效' : 'V4/V4.5/V5 only',
-                    style: Theme.of(context).textTheme.labelSmall,
-                  ),
-                ],
               ],
             ),
             Row(
@@ -268,7 +264,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: roles.length >= 6
+                  onPressed: roles.length >= config.model.maxCharacters
                       ? null
                       : () {
                           c.addCharacter();
@@ -287,7 +283,25 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
           ],
         ),
         const SizedBox(height: 8),
-        if (roles.isEmpty)
+        if (!config.model.isV4Family ||
+            roles.length > config.model.maxCharacters)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              c.characterLimitNotice,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        if (config.isV5Medium)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              c.mediumNegativeNotice,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
+        if (roles.isEmpty && config.model.isV4Family)
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -307,7 +321,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           )
-        else if (config.useCoords)
+        else if (roles.isNotEmpty && config.useCoords)
           LayoutBuilder(
             builder: (ctx, box) {
               if (box.maxWidth >= 560) {
@@ -722,6 +736,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                 const SizedBox(height: 7),
                 if (c.useBlocksMode)
                   PromptBlocksList(
+                    app: c,
                     blocks: roleBlocks,
                     zh: zh,
                     compact: true,
@@ -742,7 +757,8 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                         ),
                   )
                 else ...[
-                  TextField(
+                  PromptTagField(
+                    app: c,
                     controller: _posCtrl,
                     minLines: 2,
                     maxLines: 4,
@@ -768,8 +784,10 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                   ),
                 ],
                 const SizedBox(height: 7),
-                TextField(
+                PromptTagField(
+                  app: c,
                   controller: _negCtrl,
+                  enabled: !c.config.isV5Medium,
                   minLines: 1,
                   maxLines: 2,
                   style: StudioFonts.monoStyle(

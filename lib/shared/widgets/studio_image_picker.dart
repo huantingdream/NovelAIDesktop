@@ -1,0 +1,331 @@
+import 'dart:typed_data';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../app/app_destinations.dart';
+import '../../core/models/generation_models.dart';
+import '../../core/models/story_models.dart';
+import '../../core/models/studio_images.dart';
+import '../../core/services/file_transfer_service.dart';
+import '../../core/services/studio_image_codec.dart';
+import '../../core/services/vibe_files.dart';
+import 'studio_controls.dart';
+
+const studioImageTypeGroup = XTypeGroup(
+  label: 'PNG / JPEG / WebP',
+  extensions: ['png', 'jpg', 'jpeg', 'webp'],
+  mimeTypes: ['image/png', 'image/jpeg', 'image/webp'],
+  uniformTypeIdentifiers: ['public.png', 'public.jpeg', 'org.webmproject.webp'],
+);
+const _vibes = XTypeGroup(
+  label: 'NovelAI Vibe',
+  extensions: ['naiv4vibe', 'naiv4vibebundle'],
+  mimeTypes: ['application/json', 'application/octet-stream'],
+  uniformTypeIdentifiers: ['public.data'],
+);
+
+extension ImagePurposeUi on ImagePurpose {
+  String title(bool zh) => switch (this) {
+    ImagePurpose.base => zh ? '图生图底图' : 'Base image',
+    ImagePurpose.precise => zh ? '精准参考' : 'Precise Reference',
+    ImagePurpose.vibe => zh ? '风格迁移' : 'Vibe Transfer',
+  };
+
+  IconData get icon => switch (this) {
+    ImagePurpose.base => Icons.add_photo_alternate_outlined,
+    ImagePurpose.precise => Icons.person_search_outlined,
+    ImagePurpose.vibe => Icons.palette_outlined,
+  };
+
+  bool supported(NaiModel model) => switch (this) {
+    ImagePurpose.base => true,
+    ImagePurpose.precise => StudioImages.allowsPrecise(model),
+    ImagePurpose.vibe => !model.isV5,
+  };
+}
+
+Future<void> addStudioImage(
+  BuildContext context,
+  AppController controller,
+  ImagePurpose purpose, {
+  Future<Uint8List?> Function()? readBytes,
+}) async {
+  final s = controller.strings;
+  final model = controller.config.model;
+  final endpoint = controller.imageBaseUrl;
+  try {
+    final List<({Future<Uint8List?> Function() read, String name})> files = [];
+    if (readBytes != null) {
+      files.add((read: readBytes, name: s.t('所选图片', 'Selected image')));
+    } else {
+      final picked = purpose == ImagePurpose.base
+          ? [
+              if (await openFile(
+                    acceptedTypeGroups: const [studioImageTypeGroup],
+                  )
+                  case final XFile file)
+                file,
+            ]
+          : await openFiles(acceptedTypeGroups: const [studioImageTypeGroup]);
+      if (picked.isEmpty || !context.mounted) return;
+      if (picked.length > 16) throw const FormatException();
+      for (final file in picked) {
+        if (await file.length() > StudioImageCodec.maxBytes) {
+          throw const FormatException();
+        }
+        files.add((
+          read: file.readAsBytes,
+          name: FileTransferService.resolveDisplayName(file),
+        ));
+      }
+    }
+    final additions = <StudioImage>[];
+    for (final file in files) {
+      final source = await file.read();
+      if (source == null || !context.mounted) throw const FormatException();
+      final bytes = await StudioImageCodec.importImage(source);
+      additions.add(
+        StudioImage(
+          bytes: bytes,
+          name: file.name,
+          purpose: purpose,
+          strength: switch (purpose) {
+            ImagePurpose.base => .7,
+            ImagePurpose.precise => 1.0,
+            ImagePurpose.vibe => .6,
+          },
+          information: model == NaiModel.v45Full ? .7 : 1,
+        ),
+      );
+    }
+    if (!context.mounted || controller.imageBaseUrl != endpoint) return;
+    var images = controller.studioImages;
+    for (final item in additions) {
+      images = images.add(item);
+    }
+    if (purpose == ImagePurpose.base && controller.config.img2img == null) {
+      final added = additions.single;
+      controller.updateConfig(
+        controller.config.copyWith(
+          img2img: Img2ImgSettings(
+            strength: added.strength,
+            noise: added.noise,
+            colorCorrect: added.colorCorrect,
+          ),
+        ),
+      );
+    }
+    if (purpose == ImagePurpose.vibe && model.isV4Family && !model.isV5) {
+      for (final item in additions) {
+        await controller.vibeCache.read(item, model, endpoint);
+      }
+      if (!context.mounted || controller.imageBaseUrl != endpoint) return;
+    }
+    controller.updateStudioImages(images);
+    if (readBytes != null) {
+      controller.setStudioMode(StudioWorkspaceMode.image);
+      controller.selectDestination(AppDestination.studio);
+      if (!controller.showParamsPane) controller.toggleParamsPane();
+      final route = ModalRoute.of(context);
+      if (route is PopupRoute && route.isCurrent) {
+        Navigator.of(context).pop();
+        return;
+      }
+    }
+    showStudioFeedback(
+      context,
+      s.t(
+        '已添加${purpose.title(true)}，可在参数栏调整',
+        'Added ${purpose.title(false)}. Adjust in Params.',
+      ),
+    );
+  } catch (_) {
+    if (context.mounted) {
+      showStudioFeedback(
+        context,
+        s.t(
+          '无法载入图片。请选择 PNG、JPEG 或 WebP，单张不超过 32 MB，一次最多 16 张。',
+          'Choose up to 16 PNG, JPEG or WebP files, each up to 32 MB.',
+        ),
+      );
+    }
+  }
+}
+
+Future<void> chooseStudioImageUse(
+  BuildContext context,
+  AppController controller,
+  Future<Uint8List?> Function() readBytes,
+) async {
+  final s = controller.strings;
+  final purpose = await showDialog<ImagePurpose>(
+    context: context,
+    builder: (ctx) => SimpleDialog(
+      title: Text(s.t('用于生图', 'Use for generation')),
+      children: [
+        for (final use in ImagePurpose.values)
+          ListTile(
+            leading: Icon(use.icon),
+            title: Text(use.title(s.zh)),
+            subtitle: Text(switch (use) {
+              ImagePurpose.base =>
+                controller.studioImages.base != null
+                    ? s.t('替换当前底图', 'Replace the current base image')
+                    : s.t(
+                        '保留构图，调整画面细节',
+                        'Keep the composition and vary details',
+                      ),
+              ImagePurpose.precise => s.t(
+                'V4.5 / V5 · 每张参考图另计 5 Anlas',
+                'V4.5 / V5 · 5 Anlas per reference per output',
+              ),
+              ImagePurpose.vibe => s.t(
+                'V3 / V4 / V4.5 · V4 起首次编码 2 Anlas',
+                'V3 / V4 / V4.5 · 2 Anlas per new V4+ encoding',
+              ),
+            }),
+            onTap: () => Navigator.pop(ctx, use),
+          ),
+      ],
+    ),
+  );
+  if (purpose != null && context.mounted) {
+    await addStudioImage(context, controller, purpose, readBytes: readBytes);
+  }
+}
+
+Future<void> importVibes(
+  BuildContext context,
+  AppController c, {
+  Uint8List? bytes,
+}) async {
+  final s = c.strings;
+  try {
+    final data =
+        bytes ??
+        (await FileTransferService.pickBinaryFile(
+          acceptedTypeGroups: const [_vibes, FileTransferService.pngTypeGroup],
+        ))?.bytes;
+    if (data == null || !context.mounted) return;
+    final model = c.config.model;
+    final vibes = VibeFiles.read(data, model);
+    if (vibes.isEmpty) throw const FormatException();
+    var current = c.studioImages;
+    if (current.items.any((e) => e.purpose == ImagePurpose.vibe)) {
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(s.t('导入风格编码', 'Import vibes')),
+          content: Text(
+            s.t(
+              '已读取 ${vibes.length} 个风格编码。',
+              'Loaded ${vibes.length} encoded vibes.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(s.t('取消', 'Cancel')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(s.t('替换', 'Replace')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(s.t('追加', 'Append')),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted || replace == null) return;
+      if (replace) {
+        current = current.withItems(
+          current.items.where((e) => e.purpose != ImagePurpose.vibe),
+        );
+      }
+    }
+    c.updateStudioImages(current.withItems([...current.items, ...vibes]));
+    showStudioFeedback(
+      context,
+      s.t(
+        '已导入 ${vibes.length} 个风格编码',
+        'Imported ${vibes.length} encoded vibes',
+      ),
+    );
+  } catch (_) {
+    if (context.mounted) {
+      showStudioFeedback(
+        context,
+        s.t(
+          '未找到与当前模型匹配的风格编码，请检查文件或切换模型。',
+          'No compatible vibes. Check the file and selected model.',
+        ),
+      );
+    }
+  }
+}
+
+Future<void> exportVibes(BuildContext context, AppController c) async {
+  final s = c.strings;
+  final model = c.config.model;
+  final endpoint = c.imageBaseUrl;
+  final encoded = <StudioImage>[];
+  try {
+    for (final item in c.studioImages.vibes) {
+      final bytes = await c.vibeCache.read(item, model, endpoint);
+      if (bytes == null) {
+        if (context.mounted) {
+          showStudioFeedback(
+            context,
+            s.t(
+              '还有未编码的风格图，生成后可导出。',
+              'Generate with these vibes before exporting.',
+            ),
+          );
+        }
+        return;
+      }
+      encoded.add(
+        StudioImage(
+          bytes: bytes,
+          encodedFor: model,
+          name: item.name,
+          purpose: ImagePurpose.vibe,
+          strength: item.strength,
+          information: item.information,
+        ),
+      );
+    }
+    if (!context.mounted || encoded.isEmpty) return;
+    final extension = encoded.length == 1 ? 'naiv4vibe' : 'naiv4vibeBundle';
+    final saved = await FileTransferService.saveTextFile(
+      suggestedName: 'vibes.$extension',
+      acceptedTypeGroups: [
+        XTypeGroup(
+          label: 'NovelAI Vibe',
+          extensions: [extension],
+          mimeTypes: const ['application/json'],
+          uniformTypeIdentifiers: const ['public.data'],
+        ),
+      ],
+      content: VibeFiles.write(encoded, model),
+      fallbackRootDir: c.effectiveSaveRootDir,
+    );
+    if (context.mounted && saved != null) {
+      showStudioFeedback(
+        context,
+        s.t('已导出到 ${saved.path}', 'Saved to ${saved.path}'),
+      );
+    }
+  } catch (_) {
+    if (context.mounted) {
+      showStudioFeedback(
+        context,
+        s.t('无法导出风格编码', 'Could not save the encoded vibes'),
+      );
+    }
+  }
+}

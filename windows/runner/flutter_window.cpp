@@ -14,13 +14,17 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "image_clipboard.h"
 #include "resource.h"
+#include "startup_item.h"
 #include "utils.h"
+#include "window_layout.h"
 
 namespace {
 
 constexpr UINT kTrayCallback = WM_APP + 81;
 constexpr UINT kRestoreFromTray = WM_APP + 82;
 constexpr UINT kTrayIconId = 1;
+constexpr UINT_PTR kWindowSaveTimer = 0x4E414957;
+constexpr UINT_PTR kNotificationTimer = 0x4E41494E;
 constexpr wchar_t kTrayProperty[] = L"NovelAIDesktop.InTray";
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
@@ -31,6 +35,14 @@ constexpr wchar_t kTrayProperty[] = L"NovelAIDesktop.InTray";
 #endif
 
 using GetSystemMetricsForDpiFn = int(WINAPI*)(int, UINT);
+
+bool ReadOption(const flutter::EncodableMap& options, const char* key,
+                bool fallback = false) {
+  const auto it = options.find(flutter::EncodableValue(key));
+  if (it == options.end()) return fallback;
+  const auto* value = std::get_if<bool>(&it->second);
+  return value ? *value : fallback;
+}
 
 int GetDpiMetric(int index, UINT dpi) {
   static auto* fn = []() -> GetSystemMetricsForDpiFn {
@@ -120,6 +132,7 @@ bool FlutterWindow::RestoreBackgroundWindow() {
 }
 
 bool FlutterWindow::AddTrayIcon(HWND hwnd) {
+  if (tray_icon_added_) return true;
   NOTIFYICONDATAW icon{};
   icon.cbSize = sizeof(icon);
   icon.hWnd = hwnd;
@@ -132,15 +145,13 @@ bool FlutterWindow::AddTrayIcon(HWND hwnd) {
   if (!icon.hIcon || !::Shell_NotifyIconW(NIM_ADD, &icon)) return false;
   icon.uVersion = NOTIFYICON_VERSION_4;
   ::Shell_NotifyIconW(NIM_SETVERSION, &icon);
-  in_tray_ = true;
-  ::SetPropW(hwnd, kTrayProperty, hwnd);
+  tray_icon_added_ = true;
   return true;
 }
 
 void FlutterWindow::RemoveTrayIcon(HWND hwnd) {
-  if (!in_tray_) return;
-  in_tray_ = false;
-  ::RemovePropW(hwnd, kTrayProperty);
+  if (!tray_icon_added_) return;
+  tray_icon_added_ = false;
   NOTIFYICONDATAW icon{};
   icon.cbSize = sizeof(icon);
   icon.hWnd = hwnd;
@@ -148,10 +159,107 @@ void FlutterWindow::RemoveTrayIcon(HWND hwnd) {
   ::Shell_NotifyIconW(NIM_DELETE, &icon);
 }
 
+void FlutterWindow::HideToTray(HWND hwnd) {
+  if (!AddTrayIcon(hwnd)) {
+    ::ShowWindow(hwnd, SW_MINIMIZE);
+    return;
+  }
+  hidden_to_tray_ = true;
+  if (remember_window_) window_layout::Save(hwnd, window_maximized_);
+  ::SetPropW(hwnd, kTrayProperty, hwnd);
+  ::ShowWindow(hwnd, SW_HIDE);
+}
+
 void FlutterWindow::RestoreFromTray(HWND hwnd) {
-  RemoveTrayIcon(hwnd);
+  const bool was_hidden = hidden_to_tray_;
+  hidden_to_tray_ = false;
+  ::RemovePropW(hwnd, kTrayProperty);
+  if (!always_show_tray_icon_) RemoveTrayIcon(hwnd);
   ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
+  // Explorer may leave a hidden window on a disconnected display.
+  if (was_hidden) window_layout::EnsureVisible(hwnd);
   ::SetForegroundWindow(hwnd);
+}
+
+void FlutterWindow::ConfigureWindow(HWND hwnd,
+                                    const flutter::EncodableMap& preferences) {
+  tray_zh_ = ReadOption(preferences, "zh", true);
+  close_to_tray_ = ReadOption(preferences, "closeToTray", true);
+  always_show_tray_icon_ = ReadOption(preferences, "alwaysShowTrayIcon", true);
+  if (always_show_tray_icon_ || hidden_to_tray_) {
+    AddTrayIcon(hwnd);
+  } else {
+    RemoveTrayIcon(hwnd);
+  }
+  const bool remember = ReadOption(preferences, "rememberWindow", true);
+  if (!preferences_applied_ && remember) {
+    window_layout::Restore(hwnd, &window_maximized_);
+  } else if (!remember && (!preferences_applied_ || remember_window_)) {
+    ::KillTimer(hwnd, kWindowSaveTimer);
+    window_layout::Clear();
+  }
+  if (!preferences_applied_) {
+    start_minimized_ = ReadOption(preferences, "startMinimized");
+    if (first_frame_shown_ && start_minimized_) ApplyStartupVisibility(hwnd);
+  }
+  preferences_applied_ = true;
+  remember_window_ = remember;
+}
+
+void FlutterWindow::ApplyStartupVisibility(HWND hwnd) {
+  if (start_minimized_) {
+    // Use the taskbar even when the user has disabled the permanent icon.
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    if (::GetWindowPlacement(hwnd, &placement)) {
+      placement.showCmd = SW_SHOWMINIMIZED;
+      placement.flags = window_maximized_ ? WPF_RESTORETOMAXIMIZED : 0;
+      if (::SetWindowPlacement(hwnd, &placement)) return;
+    }
+    ::ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+  } else {
+    ::ShowWindow(hwnd, window_maximized_ ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+  }
+}
+
+void FlutterWindow::DismissTemporaryIcon(HWND hwnd) {
+  ::KillTimer(hwnd, kNotificationTimer);
+  if (!always_show_tray_icon_ && !hidden_to_tray_) RemoveTrayIcon(hwnd);
+}
+
+bool FlutterWindow::NotifyCompletion(HWND hwnd,
+                                     const flutter::EncodableMap& options) {
+  const auto it = options.find(flutter::EncodableValue("count"));
+  if (it == options.end()) return false;
+  const auto* count = std::get_if<int32_t>(&it->second);
+  if (!count || *count <= 0) return false;
+  const bool sound = ReadOption(options, "sound");
+  if (!ReadOption(options, "notify")) {
+    return sound && ::MessageBeep(MB_ICONINFORMATION) != FALSE;
+  }
+  if (!AddTrayIcon(hwnd)) return false;
+  NOTIFYICONDATAW icon{};
+  icon.cbSize = sizeof(icon);
+  icon.hWnd = hwnd;
+  icon.uID = kTrayIconId;
+  icon.uFlags = NIF_INFO;
+  icon.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+  if (!sound) icon.dwInfoFlags |= NIIF_NOSOUND;
+  wcscpy_s(icon.szInfoTitle, L"NovelAI Desktop");
+  if (ReadOption(options, "zh", true)) {
+    swprintf_s(icon.szInfo, L"\u5df2\u751f\u6210 %d \u5f20\u56fe\u7247\u3002", *count);
+  } else {
+    swprintf_s(icon.szInfo, L"Generated %d image%ls.", *count,
+               *count == 1 ? L"" : L"s");
+  }
+  if (!::Shell_NotifyIconW(NIM_MODIFY, &icon)) {
+    DismissTemporaryIcon(hwnd);
+    return false;
+  }
+  if (!always_show_tray_icon_ && !hidden_to_tray_) {
+    ::SetTimer(hwnd, kNotificationTimer, 30000, nullptr);
+  }
+  return true;
 }
 
 void FlutterWindow::ShowTrayMenu(HWND hwnd) {
@@ -224,6 +332,14 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
         HWND hwnd_handle = GetHandle();
+        if (call.method_name() == "readImages") {
+          flutter::EncodableList images;
+          for (auto& bytes : ReadImagesFromClipboard(hwnd_handle)) {
+            images.emplace_back(std::move(bytes));
+          }
+          result->Success(flutter::EncodableValue(std::move(images)));
+          return;
+        }
         if (call.method_name() == "copyPng") {
           const auto* png = std::get_if<std::vector<uint8_t>>(call.arguments());
           result->Success(flutter::EncodableValue(
@@ -248,14 +364,34 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(!maximized));
         } else if (method == "isMaximized") {
           result->Success(flutter::EncodableValue(::IsZoomed(hwnd_handle) != 0));
+        } else if (method == "getStartupStatus") {
+          result->Success(flutter::EncodableValue(StartupItemStatus()));
+        } else if (method == "setStartupEnabled") {
+          const auto* enable = std::get_if<bool>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              enable ? StartupItemStatus(*enable) : std::string("unavailable")));
+        } else if (method == "openStartupSettings") {
+          result->Success(flutter::EncodableValue(
+              ShellOpenWide(hwnd_handle, L"ms-settings:startupapps")));
+        } else if (method == "notifyGenerationComplete") {
+          const auto* options = std::get_if<flutter::EncodableMap>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              options && NotifyCompletion(hwnd_handle, *options)));
+        } else if (method == "setWindowPreferences") {
+          const auto* prefs = std::get_if<flutter::EncodableMap>(call.arguments());
+          if (prefs) ConfigureWindow(hwnd_handle, *prefs);
+          result->Success();
+        } else if (method == "resetWindow") {
+          const bool reset = window_layout::Reset(hwnd_handle);
+          if (reset) {
+            window_maximized_ = false;
+            window_layout::Clear();
+          }
+          result->Success(flutter::EncodableValue(reset));
         } else if (method == "hideToTray") {
           const auto* zh = std::get_if<bool>(call.arguments());
           tray_zh_ = zh == nullptr || *zh;
-          // Always leave an accessible window if Explorer rejects the icon.
-          if (!in_tray_) {
-            ::ShowWindow(hwnd_handle,
-                         AddTrayIcon(hwnd_handle) ? SW_HIDE : SW_MINIMIZE);
-          }
+          HideToTray(hwnd_handle);
           result->Success();
         } else if (method == "close") {
           ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
@@ -277,10 +413,39 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
+  speech_player_ = std::make_unique<SpeechPlayer>();
+  speech_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "novelai_desktop/speech",
+          &flutter::StandardMethodCodec::GetInstance());
+  speech_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "play") {
+          const auto* mp3 = std::get_if<std::vector<uint8_t>>(call.arguments());
+          result->Success(flutter::EncodableValue(
+              mp3 != nullptr && speech_player_->Play(*mp3)));
+        } else if (call.method_name() == "stop") {
+          speech_player_->Stop();
+          result->Success(flutter::EncodableValue(true));
+        } else if (call.method_name() == "isPlaying") {
+          const auto playing = speech_player_->IsPlaying();
+          if (playing.has_value()) {
+            result->Success(flutter::EncodableValue(*playing));
+          } else {
+            result->Error("playback_failed", "Audio playback failed.");
+          }
+        } else {
+          result->NotImplemented();
+        }
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
-  flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+  flutter_controller_->engine()->SetNextFrameCallback([this]() {
+    first_frame_shown_ = true;
+    ApplyStartupVisibility(GetHandle());
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -292,6 +457,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  speech_channel_.reset();
+  speech_player_.reset();
   window_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
@@ -304,20 +471,52 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
+    window_maximized_ = ::IsZoomed(hwnd) != FALSE;
+    if (!hidden_to_tray_) ::RemovePropW(hwnd, kTrayProperty);
+  } else if (message == WM_SIZE && wparam == SIZE_MINIMIZED) {
+    ::SetPropW(hwnd, kTrayProperty, hwnd);
+  }
+  if (remember_window_) {
+    if (message == WM_MOVE || message == WM_SIZE) {
+      ::SetTimer(hwnd, kWindowSaveTimer, 400, nullptr);
+    } else if ((message == WM_TIMER && wparam == kWindowSaveTimer) ||
+               message == WM_CLOSE || message == WM_ENDSESSION ||
+               message == WM_DESTROY) {
+      ::KillTimer(hwnd, kWindowSaveTimer);
+      window_layout::Save(hwnd, window_maximized_);
+      if (message == WM_TIMER) return 0;
+    }
+  }
   if (message == WM_DESTROY) {
+    ::KillTimer(hwnd, kWindowSaveTimer);
+    ::KillTimer(hwnd, kNotificationTimer);
+    ::RemovePropW(hwnd, kTrayProperty);
     RemoveTrayIcon(hwnd);
-  } else if (in_tray_) {
-    if (message == kRestoreFromTray) {
-      RestoreFromTray(hwnd);
-      return 0;
-    }
-    if (taskbar_created_ != 0 && message == taskbar_created_) {
-      // Explorer restarted. Without a replacement icon the app would be lost.
-      if (!AddTrayIcon(hwnd)) RestoreFromTray(hwnd);
-      return 0;
-    }
+  } else if (message == WM_TIMER && wparam == kNotificationTimer) {
+    DismissTemporaryIcon(hwnd);
+    return 0;
+  } else if (message == kRestoreFromTray) {
+    RestoreFromTray(hwnd);
+    return 0;
+  } else if (message == WM_SYSCOMMAND && (wparam & 0xFFF0) == SC_CLOSE &&
+             close_to_tray_) {
+    // Explicit Quit and the updater post WM_CLOSE directly and still exit.
+    HideToTray(hwnd);
+    return 0;
+  } else if (taskbar_created_ != 0 && message == taskbar_created_ &&
+             (always_show_tray_icon_ || hidden_to_tray_)) {
+    tray_icon_added_ = false;
+    if (!AddTrayIcon(hwnd) && hidden_to_tray_) RestoreFromTray(hwnd);
+    return 0;
+  } else if (tray_icon_added_) {
     if (message == kTrayCallback) {
       switch (LOWORD(lparam)) {
+        case NIN_BALLOONHIDE:
+        case NIN_BALLOONTIMEOUT:
+          DismissTemporaryIcon(hwnd);
+          break;
+        case NIN_BALLOONUSERCLICK:
         case NIN_SELECT:
         case NIN_KEYSELECT:
         case WM_LBUTTONUP:

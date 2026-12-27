@@ -16,6 +16,7 @@ import '../../shared/widgets/tier_badge.dart';
 import '../../shared/widgets/usage_charts.dart';
 import 'account_details.dart';
 import 'anlas_balance_tile.dart';
+import 'official_account_links.dart';
 
 class AccountUsagePage extends StatefulWidget {
   const AccountUsagePage({super.key, required this.controller});
@@ -297,6 +298,7 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                       ),
                     ),
                   ),
+                  OfficialAccountLinks(zh: zh, signedIn: false),
                 ],
               ),
             )

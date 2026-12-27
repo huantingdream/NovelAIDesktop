@@ -6,8 +6,10 @@ import '../../app/app_controller.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/image_clipboard.dart';
 import '../../core/theme/app_theme.dart';
+import '../../features/studio/image_tools_dialog.dart';
 import 'action_menu_region.dart';
 import 'studio_controls.dart';
+import 'studio_image_picker.dart';
 
 /// Feedback for a full-screen image belongs above its modal barrier.
 class ImagePreviewFrame extends StatelessWidget {
@@ -64,6 +66,16 @@ Future<void> showImageActions(
       Icons.copy_rounded,
       s.t('复制图片', 'Copy image'),
       () => copyImageToClipboard(context, controller, readBytes),
+    ),
+    (
+      Icons.layers_outlined,
+      s.t('用于生图…', 'Use for generation…'),
+      () => chooseStudioImageUse(context, controller, readBytes),
+    ),
+    (
+      Icons.auto_fix_high_outlined,
+      s.t('图片工具…', 'Image tools…'),
+      () => showStudioImageTools(context, controller, readBytes: readBytes),
     ),
     (Icons.folder_outlined, s.t('加入分类', 'Add to collection'), onCategorize),
     (

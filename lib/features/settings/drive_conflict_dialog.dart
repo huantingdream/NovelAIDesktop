@@ -87,8 +87,16 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
       'preset' => zh ? '预设' : 'Preset',
       'snippet' => zh ? '词块' : 'Snippet',
       'story' => zh ? '故事' : 'Story',
+      'chapter' => zh ? '章节' : 'Chapter',
+      'illustration' => zh ? '插图' : 'Illustration',
+      'cover' => zh ? '封面' : 'Cover',
+      'volume' => zh ? '卷' : 'Volume',
+      'bookOrder' => zh ? '目录顺序' : 'Book order',
+      'bookBody' => zh ? '整本正文' : 'Manuscript',
       'category' => zh ? '词块分类' : 'Category',
       'galleryCollection' => zh ? '画廊分类' : 'Gallery collection',
+      'settings' => zh ? '生成默认值' : 'Generation defaults',
+      'workflow' => zh ? '费用确认与快捷键' : 'Costs and shortcuts',
       'usage' => zh ? '生图用量' : 'Image usage',
       'storyUsage' => zh ? '写作用量' : 'Story usage',
       _ => zh ? '记录' : 'Record',
@@ -115,7 +123,14 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(item.name, style: theme.textTheme.titleMedium),
+                child: Text(
+                  item.kind == 'settings'
+                      ? (zh ? '启动时使用的参数' : 'Startup settings')
+                      : item.kind == 'workflow'
+                      ? (zh ? '操作偏好' : 'Workflow')
+                      : item.name,
+                  style: theme.textTheme.titleMedium,
+                ),
               ),
             ],
           ),
@@ -396,7 +411,17 @@ Map<String, String> _fields(Map<String, dynamic>? data, bool zh) {
           visit('$path #${i + 1}', key, value[i]);
         }
       } else if (value.isNotEmpty) {
-        result[path] = value.join(zh ? '、' : ', ');
+        final items = key == 'clearWhenEmpty'
+            ? value.map((item) {
+                final label = _labels[item];
+                return label == null
+                    ? item
+                    : zh
+                    ? label.$1
+                    : label.$2;
+              })
+            : value;
+        result[path] = items.join(zh ? '、' : ', ');
       }
     } else if (key == 'target') {
       result[path] = SnippetTarget.fromString(value.toString()).label(zh);
@@ -424,6 +449,14 @@ const _labels = {
   'subgroup': ('子分组', 'Subgroup'),
   'target': ('插入位置', 'Target'),
   'content': ('内容', 'Content'),
+  'book': ('书籍', 'Book'),
+  'chapters': ('章节', 'Chapters'),
+  'volumes': ('分卷', 'Volumes'),
+  'volumeId': ('所属卷', 'Volume'),
+  'text': ('章节正文', 'Chapter text'),
+  'outline': ('全书大纲', 'Book outline'),
+  'summary': ('章节摘要', 'Chapter summary'),
+  'length': ('章节长度', 'Chapter length'),
   'pinned': ('置顶', 'Pinned'),
   'parentId': ('主词块', 'Parent snippet'),
   'branchGroup': ('分支组', 'Branch group'),
@@ -432,14 +465,34 @@ const _labels = {
   'sortOrder': ('排序', 'Order'),
   'style': ('风格', 'Style'),
   'prompt': ('正向提示词', 'Prompt'),
+  'originalPrompt': ('原始提示词', 'Original prompt'),
   'quality': ('质量词', 'Quality tags'),
   'negative': ('反向提示词', 'Negative prompt'),
   'model': ('模型', 'Model'),
+  'confirmCost': ('费用确认', 'Confirm spending'),
+  'threshold': ('确认阈值', 'Confirmation threshold'),
+  'shortcuts': ('快捷键', 'Shortcuts'),
   'width': ('宽度', 'Width'),
   'height': ('高度', 'Height'),
   'steps': ('步数', 'Steps'),
   'guidance': ('引导强度', 'Guidance'),
   'sampler': ('采样器', 'Sampler'),
+  'noiseSchedule': ('噪声调度', 'Noise schedule'),
+  'cfgRescale': ('CFG 重缩放', 'CFG rescale'),
+  'nSamples': ('单批张数', 'Batch size'),
+  'batchMode': ('批量模式', 'Batch mode'),
+  'v5Effort': ('V5 推理档位', 'V5 effort'),
+  'v5Quality': ('V5 质量词档位', 'V5 quality'),
+  'transparentBackground': ('透明背景', 'Transparent background'),
+  'img2img': ('图生图', 'Image to image'),
+  'strength': ('强度', 'Strength'),
+  'noise': ('噪声', 'Noise'),
+  'colorCorrect': ('色彩校正', 'Color correction'),
+  'extraNoiseSeed': ('噪声种子', 'Noise seed'),
+  'varietyPlus': ('多样性', 'Variety+'),
+  'smea': ('SMEA', 'SMEA'),
+  'smeaDyn': ('SMEA 动态模式', 'SMEA DYN'),
+  'clearWhenEmpty': ('为空时清除的字段', 'Fields to reset when empty'),
   'seed': ('种子', 'Seed'),
   'qualityToggle': ('质量增强', 'Quality boost'),
   'ucPreset': ('反向预设', 'Negative preset'),
@@ -456,7 +509,14 @@ const _labels = {
   'alwaysActive': ('始终激活', 'Always active'),
   'adventureMode': ('冒险模式', 'Adventure mode'),
   'coverImagePath': ('封面', 'Cover'),
-  'illustrations': ('插画', 'Illustration'),
+  'illustrations': ('插图', 'Illustrations'),
+  'chapterId': ('所属章节', 'Chapter'),
+  'offset': ('插图位置', 'Position'),
+  'widthPercent': ('插图宽度 (%)', 'Image width (%)'),
+  'alignment': ('插图对齐', 'Image alignment'),
+  'coverOnly': ('仅作封面', 'Cover only'),
+  'assetHash': ('图片标识', 'Image identifier'),
+  'coverIllustrationId': ('封面', 'Cover'),
   'imagePath': ('图片路径', 'Image path'),
   'cloudFileId': ('云端文件', 'Cloud file'),
   'caption': ('图注', 'Caption'),

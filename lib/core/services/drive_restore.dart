@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../models/story_models.dart';
+import 'drive_story_fields.dart';
 import 'snippet_dedup.dart';
 import 'snippet_tree.dart';
 import 'storage_service.dart';
@@ -9,7 +11,7 @@ const _invalidHistory = FormatException('无效的 Drive 配置历史快照');
 /// The general import parser deliberately accepts partial/legacy backups.
 /// Restoring a revision interprets absence as deletion, so require a complete
 /// desktop configuration and reject rows that the importer might silently skip.
-void _validateHistory(String text) {
+bool _validateHistory(String text) {
   final root = jsonDecode(text);
   if (root is! Map<String, dynamic> ||
       root['kind'] != 'novelai-assistant' ||
@@ -55,6 +57,32 @@ void _validateHistory(String text) {
   checkRows(prefs['snippetCategories'], ['target'], category: true);
   if (root.containsKey('stories')) {
     checkRows(root['stories'], ['title', 'content']);
+    for (final row in root['stories'] as List) {
+      if (row['deleted'] == true) continue;
+      if (row.containsKey('book')) {
+        _validateBook(row['book'], row['content'] as String);
+      }
+      final images = row['illustrations'] ?? const [];
+      checkRows(images, const []);
+      if ((images as List).any((e) => e.containsKey('deleted'))) {
+        throw _invalidHistory;
+      }
+      final alive = {for (final item in images) item['id']};
+      final retired = row['deletedIllustrations'] ?? const {};
+      if (retired is! Map ||
+          retired.entries.any(
+            (e) =>
+                alive.contains(e.key) ||
+                e.key.toString().trim().isEmpty ||
+                e.value is! int ||
+                e.value <= 0 ||
+                e.value >= 8640000000000000,
+          )) {
+        throw _invalidHistory;
+      }
+      final cover = row['coverIllustrationId'] ?? '';
+      if (cover != '' && !alive.contains(cover)) throw _invalidHistory;
+    }
   }
   if (prefs.containsKey('galleryCollections')) {
     checkRows(prefs['galleryCollections'], ['name']);
@@ -77,6 +105,71 @@ void _validateHistory(String text) {
       throw _invalidHistory;
     }
   }
+  return root.containsKey('stories');
+}
+
+// StoryBook.read can recover text from a bad index by detecting headings.
+// A rollback would then delete the original chapters, so reject such an index.
+void _validateBook(Object? book, String text) {
+  bool validTime(Object? t) => t is int && t >= 0 && t < 8640000000000000;
+  if (book is! Map ||
+      book['chapters'] is! List ||
+      (book['chapters'] as List).isEmpty ||
+      book['volumes'] is! List ||
+      (book.containsKey('outline') && book['outline'] is! String) ||
+      !validTime(book['orderUpdatedAtMs'] ?? 0) ||
+      !validTime(book['metadataUpdatedAtMs'] ?? 0)) {
+    throw _invalidHistory;
+  }
+  final volumes = <String>{}, chapters = <String>{};
+  var offset = 0;
+  for (final group in ['volumes', 'chapters']) {
+    final ids = group == 'volumes' ? volumes : chapters;
+    for (final row in book[group] as List) {
+      if (row is! Map ||
+          row['title'] is! String ||
+          row['id'] is! String ||
+          (row['id'] as String).trim().isEmpty ||
+          !ids.add(row['id'] as String) ||
+          !validTime(row['updatedAtMs'] ?? 0)) {
+        throw _invalidHistory;
+      }
+      if (group == 'volumes') continue;
+      final length = row['length'];
+      final volume = row['volumeId'] ?? '';
+      if (length is! int ||
+          length < 0 ||
+          length > text.length - offset ||
+          (volume != '' && !volumes.contains(volume)) ||
+          [
+            'summary',
+            'memory',
+            'authorsNote',
+          ].any((key) => row.containsKey(key) && row[key] is! String)) {
+        throw _invalidHistory;
+      }
+      offset += length;
+      if (offset < text.length &&
+          text.codeUnitAt(offset) >= 0xdc00 &&
+          text.codeUnitAt(offset) <= 0xdfff) {
+        throw _invalidHistory;
+      }
+    }
+    final field = group == 'volumes' ? 'deletedVolumes' : 'deletedChapters';
+    if (!book.containsKey(field)) continue;
+    final removed = book[field];
+    if (removed is! Map ||
+        removed.entries.any(
+          (e) =>
+              e.key.toString().trim().isEmpty ||
+              ids.contains(e.key) ||
+              !validTime(e.value) ||
+              e.value == 0,
+        )) {
+      throw _invalidHistory;
+    }
+  }
+  if (offset != text.length) throw _invalidHistory;
 }
 
 String _content(Map<String, dynamic> fields) => jsonEncode(
@@ -94,7 +187,7 @@ AppPersistedState restoreDriveConfiguration(
   String portableJson,
   StorageService storage,
 ) {
-  _validateHistory(portableJson);
+  final hasStories = _validateHistory(portableJson);
   final target = () {
     try {
       return storage.parseBackupJson(portableJson);
@@ -112,6 +205,10 @@ AppPersistedState restoreDriveConfiguration(
     stamp = value + 1;
   }
 
+  observe(current.generationDefaults.updatedAt);
+  observe(current.workflow.updatedAt);
+  observe(target.workflow.updatedAt);
+  observe(target.generationDefaults.updatedAt);
   for (final dates in [
     current.deletedPresetIds,
     target.deletedPresetIds,
@@ -143,6 +240,23 @@ AppPersistedState restoreDriveConfiguration(
   for (final items in [current.stories, target.stories]) {
     for (final item in items) {
       observe(item.updatedAtMs);
+      observe(item.coverUpdatedAtMs);
+      item.deletedIllustrations.values.forEach(observe);
+      for (final image in item.illustrations) {
+        observe(image.createdAtMs);
+        observe(image.updatedAtMs);
+      }
+      final book = item.book;
+      observe(book.orderUpdatedAtMs);
+      observe(book.metadataUpdatedAtMs);
+      book.deletedChapters.values.forEach(observe);
+      book.deletedVolumes.values.forEach(observe);
+      for (final chapter in book.chapters) {
+        observe(chapter.updatedAtMs);
+      }
+      for (final volume in book.volumes) {
+        observe(volume.updatedAtMs);
+      }
     }
   }
   for (final items in [current.galleryCollections, target.galleryCollections]) {
@@ -202,14 +316,99 @@ AppPersistedState restoreDriveConfiguration(
     (s) => s.toJson(),
     (s) => s.copyWith(updatedAt: stamp),
   );
+  final previousStories = {
+    for (final story in current.stories) story.id: story,
+  };
+  StoryDocument restoreStory(StoryDocument story) {
+    final old = previousStories[story.id];
+    final before = old?.book;
+    final wanted = story.book;
+    final chapters = restore<StoryChapter>(
+      before?.chapters ?? const [],
+      wanted.chapters,
+      before?.deletedChapters ?? const {},
+      wanted.deletedChapters,
+      (item) => item.id,
+      (item) => item.toJson(),
+      (item) => item.copyWith(updatedAtMs: stamp),
+    );
+    final volumes = restore<StoryVolume>(
+      before?.volumes ?? const [],
+      wanted.volumes,
+      before?.deletedVolumes ?? const {},
+      wanted.deletedVolumes,
+      (item) => item.id,
+      (item) => item.toJson(),
+      (item) => item.copyWith(updatedAtMs: stamp),
+    );
+    final localImages = {
+      for (final i in old?.illustrations ?? const <StoryIllustration>[])
+        i.id: i,
+    };
+    final images = restore<StoryIllustration>(
+      old?.illustrations ?? const [],
+      [
+        for (final image in story.illustrations)
+          completeDriveOriginal(image, localImages[image.id]),
+      ],
+      old?.deletedIllustrations ?? const {},
+      story.deletedIllustrations,
+      (image) => image.id,
+      driveIllustrationFields,
+      (image) {
+        final existing = localImages[image.id];
+        final match = existing != null && sameDriveOriginal(existing, image);
+        return image.copyWith(
+          updatedAtMs: stamp,
+          imagePath: match ? existing.imagePath : '',
+          cloudFileId: match && !image.isCloud
+              ? existing.cloudFileId
+              : image.cloudFileId,
+        );
+      },
+    );
+    final coverId = driveCoverId(story);
+    final cover = images.items.where((e) => e.id == coverId).firstOrNull;
+    final sameCover = old != null && driveCoverId(old) == coverId;
+    final unchangedOrder =
+        before != null &&
+        jsonEncode(driveStoryOrder(before)) ==
+            jsonEncode(driveStoryOrder(wanted));
+    final unchangedMetadata =
+        old != null &&
+        jsonEncode(driveStoryMetadata(old)) ==
+            jsonEncode(driveStoryMetadata(story));
+    return story.copyWith(
+      updatedAtMs: stamp,
+      illustrations: images.items,
+      deletedIllustrations: images.deleted,
+      coverIllustrationId: cover?.id ?? '',
+      coverImagePath: cover?.imagePath ?? (sameCover ? old.coverImagePath : ''),
+      coverUpdatedAtMs: sameCover ? old.coverUpdatedAtMs : stamp,
+      book: wanted.copyWith(
+        chapters: chapters.items,
+        volumes: volumes.items,
+        deletedChapters: chapters.deleted,
+        deletedVolumes: volumes.deleted,
+        orderUpdatedAtMs: unchangedOrder ? before.orderUpdatedAtMs : stamp,
+        metadataUpdatedAtMs: unchangedMetadata
+            ? before!.metadataUpdatedAtMs
+            : stamp,
+      ),
+    );
+  }
+
   final stories = restore(
     current.stories,
-    target.stories,
+    // Old desktop revisions that predate story support omitted this field.
+    hasStories
+        ? target.stories.map(driveRemoteStory).toList()
+        : current.stories,
     current.deletedStoryIds,
     target.deletedStoryIds,
     (s) => s.id,
-    (s) => s.toJson(),
-    (s) => s.copyWith(updatedAtMs: stamp),
+    driveStoryFields,
+    restoreStory,
   );
   final albums = restore(
     current.galleryCollections,
@@ -281,6 +480,18 @@ AppPersistedState restoreDriveConfiguration(
   }
 
   return AppPersistedState(
+    workflow:
+        target.workflow.updatedAt == 0 ||
+            _content(target.workflow.toJson()) ==
+                _content(current.workflow.toJson())
+        ? current.workflow
+        : target.workflow.copyWith(updatedAt: stamp),
+    generationDefaults:
+        target.generationDefaults.updatedAt == 0 ||
+            _content(target.generationDefaults.toJson()) ==
+                _content(current.generationDefaults.toJson())
+        ? current.generationDefaults
+        : target.generationDefaults.withUpdatedAt(stamp),
     drive: current.drive,
     archive: current.archive,
     usageEvents: current.usageEvents,

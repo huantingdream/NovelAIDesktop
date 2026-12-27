@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
+import '../../core/models/shortcut_bindings.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/png_metadata.dart';
@@ -16,12 +17,14 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
+import '../../shared/widgets/studio_image_picker.dart';
 import '../../shared/widgets/tier_badge.dart';
 import '../account/account_usage_page.dart';
 import '../gallery/gallery_page.dart';
 import '../library/library_manager_page.dart';
 import '../settings/settings_page.dart';
 import '../story/story_studio_page.dart';
+import '../studio/draft_recovery_dialog.dart';
 import '../studio/studio_page.dart';
 
 class DesktopShell extends StatefulWidget {
@@ -35,24 +38,41 @@ class DesktopShell extends StatefulWidget {
 
 class _DesktopShellState extends State<DesktopShell>
     with WidgetsBindingObserver {
-  bool? _macCloseToTray;
+  (bool, bool, bool, bool, bool)? _windowPreferences;
 
-  void _configureMacCloseButton() {
-    if (!DesktopPlatform.isMacOS) return;
-    final enabled = widget.controller.closeToTray;
-    if (enabled == _macCloseToTray) return;
-    _macCloseToTray = enabled;
-    unawaited(WindowChrome.setMacCloseToTray(enabled));
+  void _configureWindow() {
+    if (!DesktopPlatform.isMacOS && !DesktopPlatform.isWindows) return;
+    final c = widget.controller;
+    final preferences = (
+      c.closeToTray,
+      c.alwaysShowTrayIcon,
+      c.rememberWindow,
+      c.startMinimized,
+      c.strings.zh,
+    );
+    if (preferences == _windowPreferences) return;
+    _windowPreferences = preferences;
+    unawaited(
+      WindowChrome.configure(
+        closeToTray: c.closeToTray,
+        alwaysShowTrayIcon: c.alwaysShowTrayIcon,
+        rememberWindow: c.rememberWindow,
+        startMinimized: c.startMinimized,
+        zh: c.strings.zh,
+      ),
+    );
   }
 
   @override
   void initState() {
     super.initState();
-    _configureMacCloseButton();
+    _configureWindow();
     WidgetsBinding.instance.addObserver(this);
-    if (kReleaseMode) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
+    if (kReleaseMode || widget.controller.pendingStudioDraft != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await askToRestoreStudioDraft(context, widget.controller);
+        if (mounted && kReleaseMode) {
           AppUpdateDialog.check(context, widget.controller, automatic: true);
         }
       });
@@ -62,7 +82,7 @@ class _DesktopShellState extends State<DesktopShell>
   @override
   void didUpdateWidget(covariant DesktopShell oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _configureMacCloseButton();
+    _configureWindow();
   }
 
   @override
@@ -72,12 +92,22 @@ class _DesktopShellState extends State<DesktopShell>
   }
 
   @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    await widget.controller.finishStudioSession();
+    return AppExitResponse.exit;
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      unawaited(widget.controller.finishStudioSession());
+    }
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       widget.controller.setSubscriptionPollingPaused(true);
     }
-    if (state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
       widget.controller.flushPendingPersist();
     }
     if (state == AppLifecycleState.resumed) {
@@ -90,10 +120,51 @@ class _DesktopShellState extends State<DesktopShell>
 
   /// True lazy mounting for all destinations & story studio.
   final Set<int> _mountedPages = {0};
+  final _imageStudio = GlobalKey<StudioPageState>();
+  final _storyStudio = GlobalKey<StoryStudioPageState>();
   bool _mountedStoryStudio = false;
+
+  bool get _droppingInStory =>
+      widget.controller.destination == AppDestination.studio &&
+      widget.controller.studioMode == StudioWorkspaceMode.story;
 
   Future<void> _handleOsDrop(DropDoneDetails details) async {
     setState(() => _draggingOsFile = false);
+    if (_droppingInStory) {
+      await _storyStudio.currentState?.dropStoryPictures(
+        details.files,
+        details.globalPosition,
+      );
+      return;
+    }
+    _storyStudio.currentState?.showStoryDrop(null);
+    final first = details.files.firstOrNull;
+    if (first != null) {
+      final name = first.name.toLowerCase();
+      if (name.endsWith('.naiv4vibe') || name.endsWith('.naiv4vibebundle')) {
+        try {
+          final bytes = await first.readAsBytes();
+          if (!mounted) return;
+          await importVibes(context, widget.controller, bytes: bytes);
+        } catch (_) {
+          if (mounted) {
+            showStudioFeedback(
+              context,
+              widget.controller.strings.t('无法读取风格文件', 'Cannot read vibe file'),
+            );
+          }
+        }
+        return;
+      }
+      if (['.jpg', '.jpeg', '.webp'].any(name.endsWith)) {
+        await chooseStudioImageUse(
+          context,
+          widget.controller,
+          first.readAsBytes,
+        );
+        return;
+      }
+    }
     final zh = widget.controller.strings.zh;
     final pngFiles = details.files
         .where((f) => f.path.toLowerCase().endsWith('.png'))
@@ -116,7 +187,15 @@ class _DesktopShellState extends State<DesktopShell>
       final file = pngFiles.first;
       final bytes = await File(file.path).readAsBytes();
       if (!mounted) return;
-      final meta = PngMetadataParser.parse(bytes);
+      final meta = PngMetadataParser.tryParse(bytes);
+      if (meta == null) {
+        await chooseStudioImageUse(
+          context,
+          widget.controller,
+          () async => bytes,
+        );
+        return;
+      }
       widget.controller.importMetadataToStudio(meta);
       widget.controller.selectDestination(AppDestination.studio);
       if (!mounted) return;
@@ -144,7 +223,10 @@ class _DesktopShellState extends State<DesktopShell>
   void _openGuide() {
     showDialog<void>(
       context: context,
-      builder: (_) => InteractiveGuideDialog(zh: widget.controller.strings.zh),
+      builder: (_) => InteractiveGuideDialog(
+        zh: widget.controller.strings.zh,
+        shortcuts: widget.controller.workflow.shortcuts,
+      ),
     );
   }
 
@@ -169,7 +251,7 @@ class _DesktopShellState extends State<DesktopShell>
           offstage: isStory,
           child: TickerMode(
             enabled: !isStory,
-            child: StudioPage(controller: c),
+            child: StudioPage(key: _imageStudio, controller: c),
           ),
         ),
         if (_mountedStoryStudio)
@@ -177,7 +259,7 @@ class _DesktopShellState extends State<DesktopShell>
             offstage: !isStory,
             child: TickerMode(
               enabled: isStory,
-              child: StoryStudioPage(controller: c),
+              child: StoryStudioPage(key: _storyStudio, controller: c),
             ),
           ),
       ],
@@ -212,48 +294,26 @@ class _DesktopShellState extends State<DesktopShell>
     final currentIdx = c.destination.index;
     _mountedPages.add(currentIdx);
 
-    final isMac = DesktopPlatform.isMacOS;
+    final keys = ShortcutBindings(c.workflow.shortcuts);
     final shortcuts = <ShortcutActivator, VoidCallback>{
-      SingleActivator(
-        LogicalKeyboardKey.digit1,
-        meta: isMac,
-        control: !isMac,
-      ): () =>
-          c.selectDestination(AppDestination.studio),
-      SingleActivator(
-        LogicalKeyboardKey.digit2,
-        meta: isMac,
-        control: !isMac,
-      ): () =>
-          c.selectDestination(AppDestination.library),
-      SingleActivator(
-        LogicalKeyboardKey.digit3,
-        meta: isMac,
-        control: !isMac,
-      ): () =>
-          c.selectDestination(AppDestination.gallery),
-      SingleActivator(
-        LogicalKeyboardKey.digit4,
-        meta: isMac,
-        control: !isMac,
-      ): () =>
-          c.selectDestination(AppDestination.account),
-      SingleActivator(
-        LogicalKeyboardKey.digit5,
-        meta: isMac,
-        control: !isMac,
-      ): () =>
-          c.selectDestination(AppDestination.settings),
-      SingleActivator(LogicalKeyboardKey.keyB, meta: isMac, control: !isMac):
-          c.toggleLibraryPane,
-      SingleActivator(
-        LogicalKeyboardKey.keyK,
-        meta: isMac,
-        control: !isMac,
-      ): () {
+      for (final dest in AppDestination.values)
+        keys.activator(ShortcutAction.values.byName(dest.name)): () =>
+            c.selectDestination(dest),
+      keys.activator(ShortcutAction.toggleLibrary): c.toggleLibraryPane,
+      keys.activator(ShortcutAction.openSnippets): () {
         c.selectDestination(AppDestination.studio);
+        c.setStudioMode(StudioWorkspaceMode.image);
         c.setLibraryTabIndex(0);
       },
+      // Focus can still be in the top bar or the navigation rail.
+      if (c.destination == AppDestination.studio)
+        keys.activator(ShortcutAction.submit): () {
+          if (c.studioMode == StudioWorkspaceMode.story) {
+            _storyStudio.currentState?.submitShortcut();
+          } else {
+            _imageStudio.currentState?.submitShortcut();
+          }
+        },
     };
 
     final palette = StudioPalette.of(context);
@@ -392,8 +452,22 @@ class _DesktopShellState extends State<DesktopShell>
     }
 
     return DropTarget(
-      onDragEntered: (_) => setState(() => _draggingOsFile = true),
-      onDragExited: (_) => setState(() => _draggingOsFile = false),
+      onDragEntered: (event) {
+        if (_droppingInStory) {
+          _storyStudio.currentState?.showStoryDrop(event.globalPosition);
+        } else {
+          setState(() => _draggingOsFile = true);
+        }
+      },
+      onDragUpdated: (event) {
+        if (_droppingInStory) {
+          _storyStudio.currentState?.showStoryDrop(event.globalPosition);
+        }
+      },
+      onDragExited: (_) {
+        _storyStudio.currentState?.showStoryDrop(null);
+        setState(() => _draggingOsFile = false);
+      },
       onDragDone: _handleOsDrop,
       child: desktopBody,
     );
@@ -484,12 +558,16 @@ class _SleekIconRail extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           for (final dest in AppDestination.values)
-            _RailTile(
-              icon: dest.icon,
-              selectedIcon: dest.selectedIcon,
-              label: dest.label(zh),
-              selected: controller.destination == dest,
-              onTap: () => controller.selectDestination(dest),
+            Tooltip(
+              message: ShortcutBindings(controller.workflow.shortcuts)
+                  .label(ShortcutAction.values.byName(dest.name)),
+              child: _RailTile(
+                icon: dest.icon,
+                selectedIcon: dest.selectedIcon,
+                label: dest.label(zh),
+                selected: controller.destination == dest,
+                onTap: () => controller.selectDestination(dest),
+              ),
             ),
           const Spacer(),
           _RailUtilityIcon(
@@ -686,7 +764,8 @@ class _FramelessTopBar extends StatelessWidget {
     final zh = controller.strings.zh;
     final sub = controller.subscription;
     final dest = controller.destination;
-    final mod = DesktopPlatform.primaryModifierLabel;
+    final toggleKey = ShortcutBindings(controller.workflow.shortcuts)
+        .label(ShortcutAction.toggleLibrary);
 
     return Container(
       height: 42,
@@ -720,7 +799,7 @@ class _FramelessTopBar extends StatelessWidget {
               StudioTopPill(
                 icon: Icons.view_sidebar_outlined,
                 label: zh ? '词块与预设' : 'Library',
-                tooltip: '$mod+B',
+                tooltip: toggleKey,
                 active: controller.showLibraryPane,
                 onTap: controller.toggleLibraryPane,
               ),
@@ -744,7 +823,7 @@ class _FramelessTopBar extends StatelessWidget {
               StudioTopPill(
                 icon: Icons.menu_book_outlined,
                 label: zh ? '故事书架' : 'Stories',
-                tooltip: '$mod+B',
+                tooltip: toggleKey,
                 active: controller.showStoryShelfPane,
                 onTap: controller.toggleStoryShelfPane,
               ),

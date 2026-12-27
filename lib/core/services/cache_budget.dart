@@ -1,0 +1,63 @@
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+/// Owns only regenerable Drive thumbnails and encoded Vibe vectors. Never
+/// traverse a nested folder, a link, or any user-selected archive directory.
+class CacheBudget {
+  CacheBudget({this.temporary, this.applicationCache});
+  final Directory? temporary;
+  final Directory? applicationCache;
+  static final _vector = RegExp(r'^[0-9a-f]{64}\.bin$');
+  static final _thumb = RegExp(r'^[A-Za-z0-9_-]+\.thumb$');
+
+  Future<({int bytes, int failures})> scan({int? limitBytes}) async {
+    final files = <({File file, int bytes, DateTime modified})>[];
+    var bytes = 0;
+    var failures = 0;
+    for (final thumbs in [true, false]) {
+      try {
+        final root = thumbs
+            ? temporary ?? await getTemporaryDirectory()
+            : applicationCache ?? await getApplicationCacheDirectory();
+        final dir = Directory(
+          p.join(root.path, thumbs ? 'novelai_drive_thumbs' : 'vibes-v1'),
+        );
+        if (await FileSystemEntity.type(dir.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
+        final pattern = thumbs ? _thumb : _vector;
+        await for (final item in dir.list(followLinks: false)) {
+          if (item is! File || !pattern.hasMatch(p.basename(item.path))) {
+            continue;
+          }
+          final stat = await item.stat();
+          if (stat.type != FileSystemEntityType.file) continue;
+          files.add((file: item, bytes: stat.size, modified: stat.modified));
+          bytes += stat.size;
+        }
+      } catch (_) {
+        failures++;
+      }
+    }
+    if (limitBytes != null && bytes > limitBytes) {
+      files.sort((a, b) => a.modified.compareTo(b.modified));
+      for (final f in files) {
+        if (bytes <= limitBytes) break;
+        try {
+          if (await FileSystemEntity.type(f.file.path, followLinks: false) !=
+              FileSystemEntityType.file) {
+            continue;
+          }
+          await f.file.delete();
+          bytes -= f.bytes;
+        } on FileSystemException {
+          failures++;
+        }
+      }
+    }
+    return (bytes: bytes, failures: failures);
+  }
+}

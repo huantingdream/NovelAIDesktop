@@ -171,28 +171,19 @@ void main() {
     variant: _all,
   );
 
-  testWidgets(
-    'block removal checks for intervening edits and accepts cancellation',
-    (tester) async {
-      final c = await _show(tester);
-      final first = c.promptBlocks.first;
-      await _menu(tester, find.text('Scene'));
-      await _choose(tester, '删除积木块');
-      await _dialog(tester, '取消');
-      expect(c.promptBlocks, hasLength(2));
-      await _menu(tester, find.text('Scene'));
-      await _choose(tester, '删除积木块');
-      c.updatePromptBlock(first.id, first.copyWith(content: 'rain'));
-      await tester.pumpAndSettle();
-      await _dialog(tester, '删除');
-      expect(c.promptBlocks.first.content, 'rain');
-      await _menu(tester, find.text('Scene'));
-      await _choose(tester, '删除积木块');
-      await _dialog(tester, '删除');
-      expect(c.promptBlocks.single.title, 'Light');
-    },
-    variant: _all,
-  );
+  testWidgets('removing a working block is immediate and undoable', (
+    tester,
+  ) async {
+    final c = await _show(tester);
+    await _menu(tester, find.text('Scene'));
+    await _choose(tester, '删除积木块');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(c.promptBlocks.single.title, 'Light');
+    c.undoStudioChange();
+    await tester.pumpAndSettle();
+    expect(c.promptBlocks.first.title, 'Scene');
+    expect(c.promptBlocks, hasLength(2));
+  }, variant: _all);
 
   testWidgets('the toolbar menu leaves the reorder grip draggable', (
     tester,

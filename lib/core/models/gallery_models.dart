@@ -6,19 +6,36 @@ class ParsedPngMeta {
     this.source = '',
     this.software = '',
     this.generationTime = '',
-    this.prompt = '',
-    this.negative = '',
+    String? prompt,
+    String? negative,
     this.modelLabel = '',
+    this.v5Effort,
+    this.v5Quality,
+    this.transparentBackground,
+    this.img2img,
     this.sampler = '',
+    this.noiseSchedule,
     this.width,
     this.height,
     this.steps,
     this.scale,
+    this.cfgRescale,
+    this.nSamples,
     this.seed,
+    this.qualityToggle,
+    this.ucPreset,
+    this.smea,
+    this.smeaDyn,
+    this.varietyPlus,
     this.useCoords = false,
-    this.characters = const [],
+    List<CharacterPrompt>? characters,
     this.rawComment = const {},
-  });
+  }) : prompt = prompt ?? '',
+       negative = negative ?? '',
+       characters = characters ?? const [],
+       hasPrompt = prompt != null,
+       hasNegative = negative != null,
+       hasCharacters = characters != null;
 
   final String title;
   final String source;
@@ -26,13 +43,29 @@ class ParsedPngMeta {
   final String generationTime;
   final String prompt;
   final String negative;
+  // Explicitly empty captions clear the old draft. Missing chunks do not.
+  final bool hasPrompt;
+  final bool hasNegative;
+  final bool hasCharacters;
   final String modelLabel;
+  final V5Effort? v5Effort;
+  final V5Quality? v5Quality;
+  final bool? transparentBackground;
+  final Img2ImgSettings? img2img;
   final String sampler;
+  final NaiNoiseSchedule? noiseSchedule;
   final int? width;
   final int? height;
   final int? steps;
   final double? scale;
+  final double? cfgRescale;
+  final int? nSamples;
   final int? seed;
+  final bool? qualityToggle;
+  final int? ucPreset;
+  final bool? smea;
+  final bool? smeaDyn;
+  final bool? varietyPlus;
   final bool useCoords;
   final List<CharacterPrompt> characters;
   final Map<String, dynamic> rawComment;

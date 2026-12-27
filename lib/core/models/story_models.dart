@@ -1,3 +1,6 @@
+import 'story_book.dart';
+export 'story_book.dart';
+
 enum StudioWorkspaceMode { image, story }
 
 enum StoryViewMode {
@@ -103,12 +106,23 @@ class StoryTextMetrics {
 }
 
 enum NaiTextModel {
+  xialong(
+    id: 'xialong-v1',
+    zhLabel: 'Xialong（夏龍）',
+    enLabel: 'Xialong',
+    zhDesc: '基于 GLM-4.6 的故事模型，支持文风模仿与指令式冒险（需 Opus）',
+    enDesc:
+        'A storytelling fine-tune of GLM-4.6 for prose and adventures (Opus)',
+    tierHint: 'Opus',
+    usesOpenAiEndpoint: true,
+    maxContextChars: 24000,
+  ),
   glm46(
     id: 'glm-4-6',
-    zhLabel: 'GLM-4.6（中文强 · 旗舰）',
-    enLabel: 'GLM-4.6 (Flagship)',
-    zhDesc: 'NovelAI 最新大型语言模型，中英文叙事与长上下文表现最佳（需 Opus 订阅）',
-    enDesc: 'Latest large model on NovelAI; best multilingual & long context (Opus)',
+    zhLabel: 'GLM-4.6（多语言）',
+    enLabel: 'GLM-4.6 (Multilingual)',
+    zhDesc: '支持中英文叙事与长上下文（需 Opus 订阅）',
+    enDesc: 'Multilingual writing with long context (Opus)',
     tierHint: 'Opus',
     usesOpenAiEndpoint: true,
     maxContextChars: 24000,
@@ -132,16 +146,6 @@ enum NaiTextModel {
     tierHint: 'Tablet+',
     usesOpenAiEndpoint: false,
     maxContextChars: 14000,
-  ),
-  clio(
-    id: 'clio-v1',
-    zhLabel: 'Clio（轻量快速 3B）',
-    enLabel: 'Clio (Fast 3B)',
-    zhDesc: '响应飞快的轻量级经典故事模型，适合快速灵感发散',
-    enDesc: 'Fast lightweight storytelling model for quick brainstorming',
-    tierHint: 'Tablet+',
-    usesOpenAiEndpoint: false,
-    maxContextChars: 12000,
   );
 
   const NaiTextModel({
@@ -162,15 +166,144 @@ enum NaiTextModel {
   final String enDesc;
   final String tierHint;
   final bool usesOpenAiEndpoint;
+
+  /// Compatibility budget for custom providers using character limits.
   final int maxContextChars;
+  int get maxContextTokens => usesOpenAiEndpoint ? 28672 : 8192;
 
   String label(bool zh) => zh ? zhLabel : enLabel;
   String desc(bool zh) => zh ? zhDesc : enDesc;
 
   static NaiTextModel fromId(String? id) {
+    // Clio was retired. Keep legacy documents and migrate only the engine.
+    if (id == 'clio-v1' || id == 'clio') return NaiTextModel.kayra;
+    if (id == 'glm-4-5') return NaiTextModel.glm46;
     return NaiTextModel.values.firstWhere(
       (m) => m.id == id,
       orElse: () => NaiTextModel.kayra,
+    );
+  }
+}
+
+/// Token IDs depend on the model's tokenizer. A null bias is a hard ban.
+class StoryTokenRule {
+  const StoryTokenRule({
+    required this.ids,
+    this.bias,
+    this.enabled = true,
+    this.ensureCompletion = false,
+    this.generateOnce = false,
+    this.label = '',
+  });
+
+  final List<int> ids;
+  final double? bias;
+  final bool enabled;
+  final bool ensureCompletion;
+  final bool generateOnce;
+  final String label;
+  bool get banned => bias == null;
+
+  static List<int>? parseIds(String value) {
+    var raw = value.trim();
+    if (raw.startsWith('[') && raw.endsWith(']')) {
+      raw = raw.substring(1, raw.length - 1).trim();
+    }
+    if (raw.isEmpty || raw.length > 4096) return null;
+    final ids = <int>[];
+    for (final part in raw.split(RegExp(r'[,\s]+'))) {
+      final id = int.tryParse(part, radix: 10);
+      if (id == null || id < 0 || id > 0x7fffffff) return null;
+      ids.add(id);
+    }
+    return ids;
+  }
+
+  bool validFor(NaiTextModel model) =>
+      ids.isNotEmpty &&
+      ids.every((id) => id >= 0 && id <= 0x7fffffff) &&
+      (bias == null || (bias!.isFinite && bias!.abs() <= 100)) &&
+      (!model.usesOpenAiEndpoint || (ids.length == 1 && !banned));
+
+  Map<String, dynamic> toJson() => {
+    'ids': ids,
+    'bias': bias,
+    'enabled': enabled,
+    'ensureCompletion': ensureCompletion,
+    'generateOnce': generateOnce,
+    'label': label,
+  };
+
+  static StoryTokenRule? read(Object? json, NaiTextModel model) {
+    if (json is! Map || json['ids'] is! List || !json.containsKey('bias')) {
+      return null;
+    }
+    final ids = json['ids'] as List;
+    final bias = json['bias'];
+    if (ids.any((v) => v is! int) || (bias != null && bias is! num)) {
+      return null;
+    }
+    final rule = StoryTokenRule(
+      ids: List<int>.unmodifiable(ids),
+      bias: (bias as num?)?.toDouble(),
+      enabled: json['enabled'] != false,
+      ensureCompletion: json['ensureCompletion'] == true,
+      generateOnce: json['generateOnce'] == true,
+      label: json['label'] is String ? json['label'] as String : '',
+    );
+    return rule.validFor(model) ? rule : null;
+  }
+}
+
+class StoryModelOptions {
+  const StoryModelOptions({
+    this.contextTokens = 0,
+    this.noteDepth = 3,
+    this.scanChars = 2000,
+    this.systemPrompt = '',
+    this.rules = const [],
+  });
+
+  final int contextTokens;
+  final int noteDepth;
+  final int scanChars;
+  final String systemPrompt;
+  final List<StoryTokenRule> rules;
+
+  int limitFor(NaiTextModel model) => contextTokens <= 0
+      ? model.maxContextTokens
+      : contextTokens.clamp(1024, model.maxContextTokens);
+
+  Map<String, dynamic> toJson() => {
+    'contextTokens': contextTokens,
+    'noteDepth': noteDepth,
+    'scanChars': scanChars,
+    'systemPrompt': systemPrompt,
+    'rules': rules.map((rule) => rule.toJson()).toList(),
+  };
+
+  factory StoryModelOptions.read(Object? json, NaiTextModel model) {
+    if (json is! Map) return const StoryModelOptions();
+    int number(String key, int fallback) =>
+        json[key] is int ? json[key] as int : fallback;
+    final rules = json['rules'];
+    return StoryModelOptions(
+      contextTokens: number(
+        'contextTokens',
+        0,
+      ).clamp(0, model.maxContextTokens),
+      noteDepth: number('noteDepth', 3).clamp(0, 24),
+      scanChars: number('scanChars', 2000).clamp(500, 16000),
+      systemPrompt: model.usesOpenAiEndpoint && json['systemPrompt'] is String
+          ? json['systemPrompt'] as String
+          : '',
+      rules: rules is List
+          ? rules
+                .take(3072)
+                .map((r) => StoryTokenRule.read(r, model))
+                .nonNulls
+                .toList()
+          : const [],
     );
   }
 }
@@ -259,6 +392,9 @@ class StoryGenerationConfig {
   const StoryGenerationConfig({
     this.backend = StoryEngineBackend.novelAi,
     this.model = NaiTextModel.kayra,
+    this.optionsByModel = const {},
+    this.speechSeed = 'Kayra',
+    this.speechVersion = 'v2',
     this.stylePreset = StoryStylePreset.balanced,
     this.maxLength = 160,
     this.temperature = 1.0,
@@ -275,6 +411,11 @@ class StoryGenerationConfig {
 
   final StoryEngineBackend backend;
   final NaiTextModel model;
+  final Map<NaiTextModel, StoryModelOptions> optionsByModel;
+  StoryModelOptions get modelOptions =>
+      optionsByModel[model] ?? const StoryModelOptions();
+  final String speechSeed;
+  final String speechVersion;
   final StoryStylePreset stylePreset;
   final int maxLength;
   final double temperature;
@@ -302,6 +443,9 @@ class StoryGenerationConfig {
   StoryGenerationConfig copyWith({
     StoryEngineBackend? backend,
     NaiTextModel? model,
+    Map<NaiTextModel, StoryModelOptions>? optionsByModel,
+    String? speechSeed,
+    String? speechVersion,
     StoryStylePreset? stylePreset,
     int? maxLength,
     double? temperature,
@@ -318,6 +462,9 @@ class StoryGenerationConfig {
     return StoryGenerationConfig(
       backend: backend ?? this.backend,
       model: model ?? this.model,
+      optionsByModel: optionsByModel ?? this.optionsByModel,
+      speechSeed: speechSeed ?? this.speechSeed,
+      speechVersion: speechVersion ?? this.speechVersion,
       stylePreset: stylePreset ?? this.stylePreset,
       maxLength: maxLength ?? this.maxLength,
       temperature: temperature ?? this.temperature,
@@ -337,6 +484,13 @@ class StoryGenerationConfig {
   Map<String, dynamic> toJson() => {
     'backend': backend.name,
     'model': model.id,
+    if (optionsByModel.isNotEmpty)
+      'optionsByModel': {
+        for (final entry in optionsByModel.entries)
+          entry.key.id: entry.value.toJson(),
+      },
+    'speechSeed': speechSeed,
+    'speechVersion': speechVersion,
     'stylePreset': stylePreset.name,
     'maxLength': maxLength,
     'temperature': temperature,
@@ -352,9 +506,20 @@ class StoryGenerationConfig {
   };
 
   factory StoryGenerationConfig.fromJson(Map<String, dynamic> json) {
+    final options = json['optionsByModel'];
     return StoryGenerationConfig(
       backend: StoryEngineBackend.fromString(json['backend']?.toString()),
       model: NaiTextModel.fromId(json['model']?.toString()),
+      optionsByModel: {
+        if (options is Map)
+          for (final model in NaiTextModel.values)
+            if (options[model.id] is Map)
+              model: StoryModelOptions.read(options[model.id], model),
+      },
+      speechSeed: json['speechSeed'] is String
+          ? json['speechSeed'] as String
+          : 'Kayra',
+      speechVersion: json['speechVersion'] == 'v1' ? 'v1' : 'v2',
       stylePreset: StoryStylePreset.fromString(json['stylePreset']?.toString()),
       maxLength: (json['maxLength'] as num?)?.toInt() ?? 160,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 1.0,
@@ -450,14 +615,37 @@ class StoryIllustration {
     required this.id,
     this.imagePath = '',
     this.cloudFileId = '',
+    this.assetHash = '',
+    this.chapterId = '',
+    this.offset = -1,
+    this.coverOnly = false,
+    int widthPercent = 100,
+    String alignment = 'center',
+    this.updatedAtMs = 0,
     this.caption = '',
     this.excerpt = '',
     this.createdAtMs = 0,
-  });
+  }) : widthPercent = widthPercent < 10
+           ? 10
+           : (widthPercent > 100 ? 100 : widthPercent),
+       alignment = alignment == 'left' || alignment == 'right'
+           ? alignment
+           : 'center';
 
   final String id;
   final String imagePath;
   final String cloudFileId;
+  final String assetHash;
+  final String chapterId;
+
+  /// UTF-16 index in the chapter, or -1 to follow the chapter end.
+  final int offset;
+  final bool coverOnly;
+
+  /// Relative to the prose column. The original pixels are never resampled.
+  final int widthPercent;
+  final String alignment;
+  final int updatedAtMs;
   final String caption;
   final String excerpt;
   final int createdAtMs;
@@ -469,6 +657,13 @@ class StoryIllustration {
     String? id,
     String? imagePath,
     String? cloudFileId,
+    String? assetHash,
+    String? chapterId,
+    int? offset,
+    bool? coverOnly,
+    int? widthPercent,
+    String? alignment,
+    int? updatedAtMs,
     String? caption,
     String? excerpt,
     int? createdAtMs,
@@ -477,6 +672,13 @@ class StoryIllustration {
       id: id ?? this.id,
       imagePath: imagePath ?? this.imagePath,
       cloudFileId: cloudFileId ?? this.cloudFileId,
+      assetHash: assetHash ?? this.assetHash,
+      chapterId: chapterId ?? this.chapterId,
+      offset: offset ?? this.offset,
+      coverOnly: coverOnly ?? this.coverOnly,
+      widthPercent: widthPercent ?? this.widthPercent,
+      alignment: alignment ?? this.alignment,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
       caption: caption ?? this.caption,
       excerpt: excerpt ?? this.excerpt,
       createdAtMs: createdAtMs ?? this.createdAtMs,
@@ -490,6 +692,13 @@ class StoryIllustration {
     if (caption.isNotEmpty) 'caption': caption,
     if (excerpt.isNotEmpty) 'excerpt': excerpt,
     'createdAtMs': createdAtMs,
+    if (assetHash.isNotEmpty) 'assetHash': assetHash,
+    if (chapterId.isNotEmpty) 'chapterId': chapterId,
+    if (offset >= 0) 'offset': offset,
+    if (coverOnly) 'coverOnly': true,
+    if (widthPercent != 100) 'widthPercent': widthPercent,
+    if (alignment != 'center') 'alignment': alignment,
+    'updatedAtMs': updatedAtMs == 0 ? createdAtMs : updatedAtMs,
   };
 
   factory StoryIllustration.fromJson(Map<String, dynamic> json) {
@@ -497,6 +706,18 @@ class StoryIllustration {
       id: (json['id'] ?? '').toString(),
       imagePath: (json['imagePath'] ?? '').toString(),
       cloudFileId: (json['cloudFileId'] ?? '').toString(),
+      assetHash: (json['assetHash'] ?? '').toString(),
+      chapterId: (json['chapterId'] ?? '').toString(),
+      offset: (json['offset'] as num?)?.toInt() ?? -1,
+      coverOnly: json['coverOnly'] == true,
+      widthPercent: json['widthPercent'] is num
+          ? (json['widthPercent'] as num).toInt()
+          : 100,
+      alignment: (json['alignment'] ?? 'center').toString(),
+      updatedAtMs:
+          (json['updatedAtMs'] as num?)?.toInt() ??
+          (json['createdAtMs'] as num?)?.toInt() ??
+          0,
       caption: (json['caption'] ?? '').toString(),
       excerpt: (json['excerpt'] ?? '').toString(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
@@ -509,18 +730,21 @@ class StorySnapshot {
     required this.id,
     required this.label,
     required this.content,
+    this.book,
     this.createdAtMs = 0,
   });
 
   final String id;
   final String label;
   final String content;
+  final StoryBook? book;
   final int createdAtMs;
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'label': label,
     'content': content,
+    if (book != null) 'book': book!.toJson(),
     'createdAtMs': createdAtMs,
   };
 
@@ -529,6 +753,13 @@ class StorySnapshot {
       id: (json['id'] ?? '').toString(),
       label: (json['label'] ?? '').toString(),
       content: (json['content'] ?? '').toString(),
+      book: json['book'] == null
+          ? null
+          : StoryBook.read(
+              json['book'],
+              (json['content'] ?? '').toString(),
+              (json['createdAtMs'] as num?)?.toInt() ?? 0,
+            ),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
     );
   }
@@ -616,19 +847,24 @@ class ActiveStoryIllustrationTask {
     required this.storyTitle,
     required this.excerpt,
     this.setAsCover = false,
+    this.chapterId,
+    this.offset,
   });
 
   final String storyId;
   final String storyTitle;
   final String excerpt;
   final bool setAsCover;
+  final String? chapterId;
+  final int? offset;
 }
 
 class StoryDocument {
   const StoryDocument({
     required this.id,
     required this.title,
-    this.content = '',
+    this._content = '',
+    this._book,
     this.memory = '',
     this.authorsNote = '',
     this.lorebook = const [],
@@ -636,6 +872,9 @@ class StoryDocument {
     this.category = '',
     this.pinned = false,
     this.coverImagePath = '',
+    this.coverIllustrationId = '',
+    this.coverUpdatedAtMs = 0,
+    this.deletedIllustrations = const {},
     this.illustrations = const [],
     this.snapshots = const [],
     this.createdAtMs = 0,
@@ -644,7 +883,17 @@ class StoryDocument {
 
   final String id;
   final String title;
-  final String content;
+  final String _content;
+  final StoryBook? _book;
+  bool get hasExplicitBook => _book != null;
+  String get content => _book?.content ?? _content;
+  static final _migrated = Expando<StoryBook>();
+  StoryBook get book =>
+      _book ??
+      (_migrated[this] ??= StoryBook.fromText(
+        _content,
+        updatedAtMs: updatedAtMs,
+      ));
   final String memory;
   final String authorsNote;
   final List<LorebookEntry> lorebook;
@@ -652,6 +901,14 @@ class StoryDocument {
   final String category;
   final bool pinned;
   final String coverImagePath;
+  final String coverIllustrationId;
+  final int coverUpdatedAtMs;
+  final Map<String, int> deletedIllustrations;
+  bool isCover(StoryIllustration image) => coverIllustrationId.isNotEmpty
+      ? image.id == coverIllustrationId
+      : coverImagePath.isNotEmpty && image.imagePath == coverImagePath;
+  StoryIllustration? get coverIllustration =>
+      illustrations.where(isCover).firstOrNull;
   final List<StoryIllustration> illustrations;
   final List<StorySnapshot> snapshots;
   final int createdAtMs;
@@ -661,6 +918,7 @@ class StoryDocument {
     String? id,
     String? title,
     String? content,
+    StoryBook? book,
     String? memory,
     String? authorsNote,
     List<LorebookEntry>? lorebook,
@@ -668,15 +926,33 @@ class StoryDocument {
     String? category,
     bool? pinned,
     String? coverImagePath,
+    String? coverIllustrationId,
+    int? coverUpdatedAtMs,
+    Map<String, int>? deletedIllustrations,
     List<StoryIllustration>? illustrations,
     List<StorySnapshot>? snapshots,
     int? createdAtMs,
     int? updatedAtMs,
   }) {
+    final meta =
+        title != null && title != this.title ||
+        memory != null && memory != this.memory ||
+        authorsNote != null && authorsNote != this.authorsNote ||
+        lorebook != null && lorebook != this.lorebook ||
+        adventureMode != null && adventureMode != this.adventureMode ||
+        category != null && category != this.category ||
+        pinned != null && pinned != this.pinned ||
+        snapshots != null && snapshots != this.snapshots ||
+        book != null && book.outline != this.book.outline;
+    final stamp = updatedAtMs ?? DateTime.now().millisecondsSinceEpoch;
+    var structure =
+        book ??
+        (content == null ? this.book : this.book.editFull(content, stamp));
+    if (meta) structure = structure.copyWith(metadataUpdatedAtMs: stamp);
     return StoryDocument(
       id: id ?? this.id,
       title: title ?? this.title,
-      content: content ?? this.content,
+      book: structure,
       memory: memory ?? this.memory,
       authorsNote: authorsNote ?? this.authorsNote,
       lorebook: lorebook ?? this.lorebook,
@@ -684,6 +960,14 @@ class StoryDocument {
       category: category ?? this.category,
       pinned: pinned ?? this.pinned,
       coverImagePath: coverImagePath ?? this.coverImagePath,
+      coverIllustrationId: coverIllustrationId ?? this.coverIllustrationId,
+      coverUpdatedAtMs:
+          coverUpdatedAtMs ??
+          (coverIllustrationId != null &&
+                  coverIllustrationId != this.coverIllustrationId
+              ? stamp
+              : this.coverUpdatedAtMs),
+      deletedIllustrations: deletedIllustrations ?? this.deletedIllustrations,
       illustrations: illustrations ?? this.illustrations,
       snapshots: snapshots ?? this.snapshots,
       createdAtMs: createdAtMs ?? this.createdAtMs,
@@ -695,6 +979,7 @@ class StoryDocument {
     'id': id,
     'title': title,
     'content': content,
+    'book': book.toJson(),
     'memory': memory,
     'authorsNote': authorsNote,
     'lorebook': lorebook.map((e) => e.toJson()).toList(),
@@ -702,6 +987,11 @@ class StoryDocument {
     if (category.isNotEmpty) 'category': category,
     if (pinned) 'pinned': true,
     if (coverImagePath.isNotEmpty) 'coverImagePath': coverImagePath,
+    if (coverIllustrationId.isNotEmpty)
+      'coverIllustrationId': coverIllustrationId,
+    if (coverUpdatedAtMs > 0) 'coverUpdatedAtMs': coverUpdatedAtMs,
+    if (deletedIllustrations.isNotEmpty)
+      'deletedIllustrations': deletedIllustrations,
     if (illustrations.isNotEmpty)
       'illustrations': illustrations.map((e) => e.toJson()).toList(),
     if (snapshots.isNotEmpty)
@@ -710,11 +1000,40 @@ class StoryDocument {
     'updatedAtMs': updatedAtMs,
   };
 
-  factory StoryDocument.fromJson(Map<String, dynamic> json) {
+  Map<String, dynamic> toPortableJson() {
+    final data = toJson()..remove('coverImagePath');
+    final cover = coverIllustration;
+    if (cover != null) data['coverIllustrationId'] = cover.id;
+    for (final image in data['illustrations'] as List? ?? const []) {
+      (image as Map).remove('imagePath');
+    }
+    return data;
+  }
+
+  factory StoryDocument.fromJson(
+    Map<String, dynamic> json, {
+    bool portable = false,
+  }) {
+    final path = (json['coverImagePath'] ?? '').toString();
+    final images = (json['illustrations'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StoryIllustration.fromJson)
+        .where((e) => e.id.isNotEmpty)
+        .toList();
+    final coverId =
+        (json['coverIllustrationId'] ??
+                (portable && path.isNotEmpty
+                    ? images.where((i) => i.imagePath == path).firstOrNull?.id
+                    : null) ??
+                '')
+            .toString();
+    final raw = (json['content'] ?? '').toString();
+    final book = StoryBook.tryRead(json['book'], raw);
     return StoryDocument(
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '未命名故事').toString(),
-      content: (json['content'] ?? '').toString(),
+      content: book == null ? raw : '',
+      book: book,
       memory: (json['memory'] ?? '').toString(),
       authorsNote: (json['authorsNote'] ?? '').toString(),
       lorebook: (json['lorebook'] as List<dynamic>? ?? const [])
@@ -725,12 +1044,17 @@ class StoryDocument {
       adventureMode: json['adventureMode'] == true,
       category: (json['category'] ?? '').toString().trim(),
       pinned: json['pinned'] == true,
-      coverImagePath: (json['coverImagePath'] ?? '').toString(),
-      illustrations: (json['illustrations'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .map(StoryIllustration.fromJson)
-          .where((e) => e.id.isNotEmpty)
-          .toList(),
+      coverImagePath: portable ? '' : path,
+      coverIllustrationId: coverId,
+      coverUpdatedAtMs: (json['coverUpdatedAtMs'] as num?)?.toInt() ?? 0,
+      deletedIllustrations: {
+        for (final e
+            in (json['deletedIllustrations'] as Map? ?? const {}).entries)
+          if (e.value is num) e.key.toString(): (e.value as num).toInt(),
+      },
+      illustrations: portable
+          ? [for (final image in images) image.copyWith(imagePath: '')]
+          : images,
       snapshots: (json['snapshots'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()
           .map(StorySnapshot.fromJson)

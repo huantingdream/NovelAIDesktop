@@ -18,6 +18,14 @@ enum NaiModel {
     paramsVersion: 4,
     opusFreePolicy: OpusFreePolicy.rechargingQuota,
   ),
+  v5Curated(
+    id: 'nai-diffusion-5-curated',
+    label: 'NAI Diffusion V5 Curated',
+    shortLabel: 'V5 Curated',
+    isV4Family: true,
+    paramsVersion: 4,
+    opusFreePolicy: OpusFreePolicy.rechargingQuota,
+  ),
   v45Full(
     id: 'nai-diffusion-4-5-full',
     label: 'NAI Diffusion V4.5 Full',
@@ -83,6 +91,9 @@ enum NaiModel {
   final int paramsVersion;
   final OpusFreePolicy opusFreePolicy;
 
+  bool get isV5 => this == v5Full || this == v5Curated;
+  int get maxCharacters => isV5 ? 22 : (isV4Family ? 6 : 0);
+
   static NaiModel fromIdOrLabel(String raw) {
     final lower = raw.trim().toLowerCase();
     for (final m in values) {
@@ -92,9 +103,12 @@ enum NaiModel {
         return m;
       }
     }
-    if (lower.contains('4.5') && lower.contains('curated')) return v45Curated;
-    if (lower.contains('4.5') || lower.contains('4-5')) return v45Full;
-    if (RegExp(r'(?:\bv?5\b|diffusion-5)').hasMatch(lower)) return v5Full;
+    if (lower.contains('4.5') || lower.contains('4-5')) {
+      return lower.contains('curated') ? v45Curated : v45Full;
+    }
+    if (RegExp(r'(?:\bv?5\b|diffusion-5)').hasMatch(lower)) {
+      return lower.contains('curated') ? v5Curated : v5Full;
+    }
     if (lower.contains('4') && lower.contains('curated')) return v4Curated;
     if (lower.contains('4')) return v4Full;
     if (lower.contains('furry')) return v3Furry;
@@ -269,12 +283,39 @@ enum BatchGenerationMode {
 /// `Medium` = distilled 14-step faster model saving ~42% quota/Anlas).
 enum V5Effort { high, medium }
 
+enum V5Quality { light, standard }
+
+/// Only the reusable settings. The base image is attached separately in Studio.
+class Img2ImgSettings {
+  const Img2ImgSettings({
+    this.strength,
+    this.noise,
+    this.colorCorrect,
+    this.extraNoiseSeed,
+  });
+
+  final double? strength;
+  final double? noise;
+  final bool? colorCorrect;
+  final int? extraNoiseSeed;
+
+  Map<String, dynamic> toJson() => {
+    if (strength != null) 'strength': strength,
+    if (noise != null) 'noise': noise,
+    if (colorCorrect != null) 'colorCorrect': colorCorrect,
+    if (extraNoiseSeed != null) 'extraNoiseSeed': extraNoiseSeed,
+  };
+}
+
 class GenerationConfig {
   const GenerationConfig({
     this.prompt = '',
     this.negativePrompt = '',
     this.model = NaiModel.v45Full,
     this.v5Effort = V5Effort.high,
+    this.v5Quality = V5Quality.standard,
+    this.transparentBackground = false,
+    this.img2img,
     this.width = 832,
     this.height = 1216,
     this.steps = 28,
@@ -298,6 +339,9 @@ class GenerationConfig {
   final String negativePrompt;
   final NaiModel model;
   final V5Effort v5Effort;
+  final V5Quality v5Quality;
+  final bool transparentBackground;
+  final Img2ImgSettings? img2img;
   final int width;
   final int height;
   final int steps;
@@ -320,6 +364,23 @@ class GenerationConfig {
 
   bool get isV5Medium =>
       model == NaiModel.v5Full && v5Effort == V5Effort.medium;
+
+  // Preserve the numeric values used by existing presets. Furry is a V5
+  // choice here, so keep it in the draft when switching to an older model.
+  static const _v5UcPresets = ['heavy', 'light', 'human', 'none', 'furry'];
+  int get effectiveUcPreset =>
+      isV5Medium || ucPreset < 0 || ucPreset > (model.isV5 ? 4 : 3)
+      ? 0
+      : ucPreset;
+  String get v5UcPresetId => _v5UcPresets[effectiveUcPreset];
+
+  String get qualitySuffix {
+    if (!model.isV5 || !qualityToggle) return '';
+    return switch (v5Quality) {
+      V5Quality.light => 'very aesthetic, amazing quality, no text',
+      V5Quality.standard => 'very aesthetic, masterpiece, no text',
+    };
+  }
 
   /// Exact model ID sent to `/ai/generate-image`.
   String get resolvedApiModelId =>
@@ -366,6 +427,10 @@ class GenerationConfig {
     String? negativePrompt,
     NaiModel? model,
     V5Effort? v5Effort,
+    V5Quality? v5Quality,
+    bool? transparentBackground,
+    Img2ImgSettings? img2img,
+    bool clearImg2Img = false,
     int? width,
     int? height,
     int? steps,
@@ -390,6 +455,10 @@ class GenerationConfig {
       negativePrompt: negativePrompt ?? this.negativePrompt,
       model: model ?? this.model,
       v5Effort: v5Effort ?? this.v5Effort,
+      v5Quality: v5Quality ?? this.v5Quality,
+      transparentBackground:
+          transparentBackground ?? this.transparentBackground,
+      img2img: clearImg2Img ? null : (img2img ?? this.img2img),
       width: width ?? this.width,
       height: height ?? this.height,
       steps: steps ?? this.steps,

@@ -33,6 +33,11 @@ class GoogleDriveService {
   static const Uuid _uuid = Uuid();
 
   final http.Client _client;
+  static const _storyAssetsFolder = 'StoryAssets';
+  static const maxStoryAssetBytes = 32 * 1024 * 1024;
+  static final _storyFileId = RegExp(r'^[a-zA-Z0-9_-]{1,512}$');
+  final _storyFolders = <(String, String), Future<String>>{};
+  final _storyUploads = <(String, String), Future<String>>{};
   Completer<String>? _pendingAuthCompleter;
   Map<String, String> _lastFolderPathsById = const {};
   String? _lastChangesStartPageToken;
@@ -341,6 +346,198 @@ class GoogleDriveService {
     );
   }
 
+  static String _assetDigest(Uint8List bytes) =>
+      sha256.convert(bytes).toString();
+
+  static String? _assetExtension(Uint8List bytes) {
+    bool matches(int start, List<int> pattern) {
+      if (bytes.length < start + pattern.length) return false;
+      for (var i = 0; i < pattern.length; i++) {
+        if (bytes[start + i] != pattern[i]) return false;
+      }
+      return true;
+    }
+
+    if (matches(0, const [137, 80, 78, 71, 13, 10, 26, 10])) return 'png';
+    if (matches(0, const [255, 216, 255])) return 'jpg';
+    if (matches(0, 'GIF87a'.codeUnits) || matches(0, 'GIF89a'.codeUnits)) {
+      return 'gif';
+    }
+    if (matches(0, 'RIFF'.codeUnits) && matches(8, 'WEBP'.codeUnits)) {
+      return 'webp';
+    }
+    return null;
+  }
+
+  /// A content-addressed original shared across stories. Keep the bytes out
+  /// of both the v1 JSON snapshots and the generated-image gallery.
+  Future<({String fileId, GoogleDriveConfig updatedConfig})> uploadStoryAsset({
+    required GoogleDriveConfig config,
+    required String sha256,
+    required Uint8List bytes,
+    required String extension,
+  }) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    if (bytes.isEmpty || bytes.length > maxStoryAssetBytes) {
+      throw const GoogleDriveException('故事插图为空或超过 32 MiB');
+    }
+    var ext = extension.trim().toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+    if (ext == 'jpeg') ext = 'jpg';
+    const types = {
+      'jpg': 'image/jpeg',
+      'png': 'image/png',
+      'webp': 'image/webp',
+      'gif': 'image/gif',
+    };
+    if (!types.containsKey(ext) || _assetExtension(bytes) != ext) {
+      throw const GoogleDriveException('故事插图格式不受支持或与扩展名不符');
+    }
+    final hash = sha256.toLowerCase();
+    if (hash != _assetDigest(bytes)) {
+      throw const GoogleDriveException('故事插图校验失败');
+    }
+    final tok = await ensureValidToken(config);
+    final scope = (config.accountEmail, config.rootFolderId);
+    final parent = await _storyFolders.putIfAbsent(
+      scope,
+      () =>
+          _ensureFolder(
+            tok.accessToken,
+            parentId: config.rootFolderId,
+            name: _storyAssetsFolder,
+          ).whenComplete(() {
+            _storyFolders.remove(scope);
+          }),
+    );
+    final key = (parent, hash);
+    final id = await _storyUploads.putIfAbsent(
+      key,
+      () =>
+          _uploadStoryOriginal(
+            tok.accessToken,
+            parent,
+            hash,
+            '$hash.$ext',
+            types[ext]!,
+            bytes,
+          ).whenComplete(() {
+            _storyUploads.remove(key);
+          }),
+    );
+    if (!_storyFileId.hasMatch(id) || id == 'null') {
+      throw const GoogleDriveException('未取得故事插图的 Drive 文件 ID');
+    }
+    return (fileId: id, updatedConfig: tok.updatedConfig);
+  }
+
+  Future<String> _uploadStoryOriginal(
+    String token,
+    String parent,
+    String hash,
+    String name,
+    String mime,
+    Uint8List bytes,
+  ) async {
+    final q =
+        "'${_escapeQuery(parent)}' in parents and trashed = false "
+        "and name = '$name' and mimeType = '$mime'";
+    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+      'q': q,
+      'spaces': 'drive',
+      'pageSize': '100',
+      'fields': 'files(id,size,sha256Checksum)',
+      'orderBy': 'createdTime asc',
+    });
+    final response = await _client
+        .get(uri, headers: {'Authorization': 'Bearer $token'})
+        .timeout(const Duration(seconds: 20));
+    if (response.statusCode != 200) {
+      throw GoogleDriveException(
+        '查询 Drive 故事插图失败 (${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+    final files =
+        (jsonDecode(response.body) as Map)['files'] as List? ?? const [];
+    for (final row in files.whereType<Map>()) {
+      final id = row['id']?.toString() ?? '';
+      if (!_storyFileId.hasMatch(id)) continue;
+      final size = int.tryParse(row['size']?.toString() ?? '');
+      if (size != null && size != bytes.length) continue;
+      final checksum = row['sha256Checksum']?.toString().toLowerCase();
+      if (checksum != null && checksum.isNotEmpty) {
+        if (checksum == hash) return id;
+        continue;
+      }
+      // A Drive checksum isn't always available. A file with the same name
+      // alone is insufficient evidence to bind an existing original.
+      if (_assetDigest(await _readStoryAsset(token, id)) == hash) return id;
+    }
+    return _uploadResumable(
+      token,
+      parentId: parent,
+      fileName: name,
+      mimeType: mime,
+      bytes: bytes,
+    );
+  }
+
+  Future<({Uint8List bytes, GoogleDriveConfig updatedConfig})>
+  downloadStoryAsset({
+    required GoogleDriveConfig config,
+    required String fileId,
+  }) async {
+    if (!config.isConnected) {
+      throw const GoogleDriveException('尚未连接 Google Drive');
+    }
+    if (!_storyFileId.hasMatch(fileId)) {
+      throw const GoogleDriveException('无效的 Drive 故事插图 ID');
+    }
+    final tok = await ensureValidToken(config);
+    final bytes = await _readStoryAsset(tok.accessToken, fileId);
+    return (bytes: bytes, updatedConfig: tok.updatedConfig);
+  }
+
+  Future<Uint8List> _readStoryAsset(String token, String id) async {
+    final request = http.Request(
+      'GET',
+      Uri.https('www.googleapis.com', '/drive/v3/files/$id', {'alt': 'media'}),
+    )..headers['Authorization'] = 'Bearer $token';
+    final response = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 25));
+    const tooLarge = GoogleDriveException('故事插图超过 32 MiB');
+    if (response.statusCode != 200 ||
+        (response.contentLength ?? 0) > maxStoryAssetBytes) {
+      await response.stream.listen(null).cancel();
+      if (response.statusCode != 200) {
+        throw GoogleDriveException(
+          '下载 Drive 故事插图失败 (${response.statusCode})',
+          statusCode: response.statusCode,
+        );
+      }
+      throw tooLarge;
+    }
+    final data = BytesBuilder(copy: false);
+    final timer = Stopwatch()..start();
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 25),
+    )) {
+      if (data.length + chunk.length > maxStoryAssetBytes) throw tooLarge;
+      if (timer.elapsed > const Duration(seconds: 90)) {
+        throw const GoogleDriveException('下载 Drive 故事插图超时');
+      }
+      data.add(chunk);
+    }
+    final bytes = data.takeBytes();
+    if (_assetExtension(bytes) == null) {
+      throw const GoogleDriveException('无法识别 Drive 故事插图格式');
+    }
+    return bytes;
+  }
+
   /// Discovers sync snapshots inside `config.rootFolderId` (`NovelAI/`) and
   /// any unmigrated legacy 12-hex subfolders. This device's own snapshot is not
   /// treated as a competing peer.
@@ -542,6 +739,9 @@ class GoogleDriveService {
       offset = end;
       final children = await _listChildFolders(accessToken, batch);
       for (final child in children) {
+        if (child.parentId == root && child.name == _storyAssetsFolder) {
+          continue;
+        }
         if (folderPaths.containsKey(child.id)) continue;
         final parent = folderPaths[child.parentId]!;
         folderPaths[child.id] = parent.isEmpty

@@ -33,6 +33,8 @@ import UIKit
         }
       case "getSystemProxy":
         result(Self.readSystemProxySettings())
+      case "readImages":
+        ImageClipboardReader.read(result: result)
       case "copyPng":
         guard let png = call.arguments as? FlutterStandardTypedData,
               UIImage(data: png.data) != nil else {
@@ -43,22 +45,40 @@ import UIKit
         let board = UIPasteboard.general
         board.setData(png.data, forPasteboardType: "public.png")
         result(board.hasImages)
-      case "shareText":
-        guard let args = call.arguments as? [String: Any],
-              let text = args["text"] as? String,
-              !text.isEmpty else {
-          result(false)
-          return
+      case "shareText", "shareBook":
+        let item: Any
+        if call.method == "shareBook" {
+          guard let name = call.arguments as? String,
+                !name.isEmpty, !name.contains("/"), !name.contains("\\"),
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            result(false)
+            return
+          }
+          let folder = documents.resolvingSymlinksInPath().appendingPathComponent("Books", isDirectory: true)
+          let file = folder.appendingPathComponent(name)
+          guard ["txt", "md", "epub"].contains(file.pathExtension),
+                file.resolvingSymlinksInPath().path == file.path,
+                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            result(false)
+            return
+          }
+          item = file
+        } else {
+          guard let args = call.arguments as? [String: Any],
+                let text = args["text"] as? String,
+                !text.isEmpty else {
+            result(false)
+            return
+          }
+          item = ShareTextItemSource(text: text, subject: args["subject"] as? String)
         }
-        let subject = args["subject"] as? String
         DispatchQueue.main.async {
           guard let presenter = Self.topViewController() else {
             result(false)
             return
           }
-          let itemSource = ShareTextItemSource(text: text, subject: subject)
           let controller = UIActivityViewController(
-            activityItems: [itemSource],
+            activityItems: [item],
             applicationActivities: nil
           )
           if let popover = controller.popoverPresentationController {

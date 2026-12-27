@@ -221,6 +221,7 @@ class AiPromptService {
     required AiSyntax syntax,
     required bool includeNegative,
     required bool splitCharacters,
+    int? maxCharacters,
     GenerationConfig? currentDraft,
   }) async {
     if (profile.apiKey.trim().isEmpty && !_isLocalHost(profile.baseUrl)) {
@@ -233,6 +234,9 @@ class AiPromptService {
       syntax: syntax,
       includeNegative: includeNegative,
       splitCharacters: splitCharacters,
+      maxCharacters:
+          maxCharacters ??
+          (currentDraft?.model ?? NaiModel.v45Full).maxCharacters,
       customPrompt: profile.customSystemPrompt,
     );
     final userPrompt = _buildUserPrompt(
@@ -428,6 +432,7 @@ class AiPromptService {
     required AiSyntax syntax,
     required bool includeNegative,
     required bool splitCharacters,
+    required int maxCharacters,
     String customPrompt = '',
   }) {
     final lines = <String>[
@@ -440,7 +445,7 @@ class AiPromptService {
       '3. Visual Style: ${_styleHints[style]}',
       '4. Focus on concrete visual cues: subject count, framing/camera angle, pose & expression, hair/eyes/clothing, background, lighting, mood, color palette.',
       splitCharacters
-          ? '5. Multi-Character Splitting (ENABLED): Put overall count, composition, background, lighting, and style in `positive`. Put each distinct character into `roles`.'
+          ? '5. Multi-Character Splitting (ENABLED): Put overall count, composition, background, lighting, and style in `positive`. Put each distinct character into `roles`, up to $maxCharacters roles.'
           : '5. Multi-Character Splitting (DISABLED): Keep everything inside `positive` and return `roles` as `[]`.',
       includeNegative
           ? '6. Negative Prompt (ENABLED): Provide a concise, targeted English `negative` prompt.'
@@ -471,16 +476,18 @@ class AiPromptService {
     if (mode == AiConvertMode.refine && draft != null) {
       final draftJson = {
         'positive': draft.prompt.trim(),
-        'negative': draft.negativePrompt.trim(),
+        'negative': draft.isV5Medium ? '' : draft.negativePrompt.trim(),
         'roles': draft.characters
             .where(
-              (r) => r.prompt.trim().isNotEmpty || r.negative.trim().isNotEmpty,
+              (r) =>
+                  r.prompt.trim().isNotEmpty ||
+                  (!draft.isV5Medium && r.negative.trim().isNotEmpty),
             )
             .map(
               (r) => {
                 'name': r.name,
                 'prompt': r.prompt.trim(),
-                'negative': r.negative.trim(),
+                'negative': draft.isV5Medium ? '' : r.negative.trim(),
               },
             )
             .toList(),
@@ -574,7 +581,9 @@ class AiPromptService {
           const [];
       final roles = <AiRoleResult>[];
       if (splitCharacters) {
-        for (var i = 0; i < rawRoles.length && i < 6; i++) {
+        // Check the model limit when applying the result. The user can
+        // switch models while conversion is running or reuse it later.
+        for (var i = 0; i < rawRoles.length; i++) {
           final item = rawRoles[i];
           if (item is! Map) continue;
           final p = (item['prompt'] ?? item['positive'] ?? '')

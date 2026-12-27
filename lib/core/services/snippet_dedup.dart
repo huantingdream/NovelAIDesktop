@@ -284,6 +284,7 @@ abstract final class SyncDedupHelper {
   // Share identity across imports and deduplication. Omit the optional block
   // for simple legacy presets so their existing fallback IDs stay unchanged.
   static List<Object?> _presetIdentity(Preset p) {
+    final extra = p.extraValues;
     return [
       p.name.trim(),
       (p.group ?? '').trim(),
@@ -311,6 +312,7 @@ abstract final class SyncDedupHelper {
         if (p.customDirTemplate != null || p.customFileTemplate != null)
           p.toJson()['archive'],
       ],
+      if (extra.isNotEmpty) extra,
     ];
   }
 

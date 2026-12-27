@@ -12,8 +12,21 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
+import '../../shared/widgets/prompt_tag_field.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
+
+bool _insertStudioSnippet(
+  BuildContext context,
+  AppController c,
+  Snippet snippet,
+) =>
+    c.applySnippetsToStudio(
+      items: [snippet],
+      replace: false,
+      onRejected: (reason) => showStudioFeedback(context, reason),
+    ) >=
+    0;
 
 String _categoryLabel(Snippet snippet, bool zh) {
   if (snippet.category.isEmpty) return zh ? '未分类' : 'Uncategorized';
@@ -1382,10 +1395,13 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                             _mobilePane = 2;
                                           });
                                         } else if (v == 'insert') {
-                                          c.applySnippetsToStudio(
-                                            items: [root],
-                                            replace: false,
-                                          );
+                                          if (!_insertStudioSnippet(
+                                            context,
+                                            c,
+                                            root,
+                                          )) {
+                                            return;
+                                          }
                                           showStudioFeedback(
                                             context,
                                             zh
@@ -1652,10 +1668,13 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                             _mobilePane = 2;
                                           });
                                         } else if (v == 'insert') {
-                                          c.applySnippetsToStudio(
-                                            items: [root],
-                                            replace: false,
-                                          );
+                                          if (!_insertStudioSnippet(
+                                            context,
+                                            c,
+                                            root,
+                                          )) {
+                                            return;
+                                          }
                                           showStudioFeedback(
                                             context,
                                             zh
@@ -2228,7 +2247,8 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
                   }).toList(),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                PromptTagField(
+                  app: c,
                   controller: _contentCtrl,
                   minLines: 5,
                   maxLines: 10,
@@ -2485,7 +2505,7 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
                     ),
                     OutlinedButton(
                       onPressed: () {
-                        c.applySnippetsToStudio(items: [s], replace: false);
+                        if (!_insertStudioSnippet(context, c, s)) return;
                         c.selectDestination(AppDestination.studio);
                       },
                       child: Text(zh ? '填入创作台' : 'Insert'),
@@ -3532,7 +3552,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                TextField(
+                PromptTagField(
+                  app: c,
+                  model: _model,
                   controller: _styleCtrl,
                   minLines: 2,
                   maxLines: 4,
@@ -3546,7 +3568,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
-                TextField(
+                PromptTagField(
+                  app: c,
+                  model: _model,
                   controller: _promptCtrl,
                   minLines: 3,
                   maxLines: 6,
@@ -3560,7 +3584,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
-                TextField(
+                PromptTagField(
+                  app: c,
+                  model: _model,
                   controller: _qualityCtrl,
                   minLines: 1,
                   maxLines: 3,
@@ -3574,7 +3600,9 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                   onChanged: (_) => setState(_markDirty),
                 ),
                 const SizedBox(height: 8),
-                TextField(
+                PromptTagField(
+                  app: c,
+                  model: _model,
                   controller: _negCtrl,
                   minLines: 2,
                   maxLines: 4,

@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "speech_player.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -28,11 +29,24 @@ class FlutterWindow : public Win32Window {
  private:
   bool AddTrayIcon(HWND hwnd);
   void RemoveTrayIcon(HWND hwnd);
+  void HideToTray(HWND hwnd);
   void RestoreFromTray(HWND hwnd);
   void ShowTrayMenu(HWND hwnd);
+  bool NotifyCompletion(HWND hwnd, const flutter::EncodableMap& options);
+  void DismissTemporaryIcon(HWND hwnd);
+  void ApplyStartupVisibility(HWND hwnd);
+  void ConfigureWindow(HWND hwnd, const flutter::EncodableMap& preferences);
 
-  bool in_tray_ = false;
+  bool tray_icon_added_ = false;
+  bool hidden_to_tray_ = false;
+  bool always_show_tray_icon_ = true;
+  bool close_to_tray_ = true;
   bool tray_zh_ = true;
+  bool preferences_applied_ = false;
+  bool remember_window_ = false;
+  bool window_maximized_ = false;
+  bool start_minimized_ = false;
+  bool first_frame_shown_ = false;
   const UINT taskbar_created_ = ::RegisterWindowMessageW(L"TaskbarCreated");
 
   // The project to run.
@@ -44,6 +58,9 @@ class FlutterWindow : public Win32Window {
   // MethodChannel for frameless desktop window actions.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      speech_channel_;
+  std::unique_ptr<SpeechPlayer> speech_player_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

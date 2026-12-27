@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/services/network_proxy.dart';
@@ -21,7 +22,14 @@ Future<void> bootstrap() async {
     }
   };
 
-  final controller = AppController();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(const [
+      'Sucrase and dependencies',
+    ], await rootBundle.loadString('assets/scripts/LICENSES.txt'));
+  });
+  final controller = AppController(
+    decodedImages: PaintingBinding.instance.imageCache,
+  );
   await controller.initialize();
   runApp(NovelAiDesktopApp(controller: controller));
 }

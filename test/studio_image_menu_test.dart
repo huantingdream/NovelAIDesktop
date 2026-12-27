@@ -108,6 +108,35 @@ void main() {
     TargetPlatform.android,
   });
   testWidgets(
+    'Image actions let the user choose how to use a result before attaching it',
+    (tester) async {
+      final c = await _show(tester);
+      await _menu(tester, tester.getCenter(find.byType(InteractiveViewer)));
+      await _tap(tester, find.text('用于生图…'));
+      expect(find.text('图生图底图'), findsOneWidget);
+      expect(find.text('精准参考'), findsOneWidget);
+      expect(find.text('风格迁移'), findsOneWidget);
+      expect(c.studioImages.items, isEmpty);
+      await _tap(tester, find.text('图生图底图'));
+      for (var i = 0; i < 25 && c.studioImages.base == null; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(c.studioImages.base, isNotNull);
+      if (DesktopPlatform.isMobile) {
+        await _tap(tester, find.text('参数设置'));
+      }
+      expect(find.text('色彩校正'), findsOneWidget);
+      expect(c.config.img2img?.strength, .7);
+      expect(c.isGenerating, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+    variant: platforms,
+  );
+  testWidgets(
     'Canvas copy sends the PNG, deletion needs explicit confirmation on the captured result',
     (tester) async {
       final c = await _show(tester);

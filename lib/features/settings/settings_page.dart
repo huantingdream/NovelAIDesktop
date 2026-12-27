@@ -13,14 +13,19 @@ import '../../core/services/file_transfer_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
+import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/app_update_dialog.dart';
+import '../../shared/widgets/feature_guide_dialog.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'drive_conflict_dialog.dart';
 import 'drive_history_dialog.dart';
+import 'generation_defaults_card.dart';
+import 'startup_preferences.dart';
+import 'workflow_settings.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.controller});
@@ -530,6 +535,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   icon: Icons.public_rounded,
                   label: zh ? '网络与迁移' : 'Network & Backup',
                 ),
+                (
+                  value: 4,
+                  icon: Icons.tune_rounded,
+                  label: DesktopPlatform.isMobile
+                      ? (zh ? '操作与缓存' : 'Workflow')
+                      : (zh ? '操作与快捷键' : 'Workflow & keys'),
+                ),
               ],
               selected: _section,
               onChanged: (v) {
@@ -546,9 +558,17 @@ class _SettingsPageState extends State<SettingsPage> {
               MediaQuery.sizeOf(context).width < 520 ? 12 : 20,
             ),
             child: switch (_section) {
-              0 => _buildAppearanceTab(context, c, zh),
+              0 => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildAppearanceTab(context, c, zh),
+                  const SizedBox(height: 14),
+                  GenerationDefaultsCard(controller: c),
+                ],
+              ),
               1 => _buildArchiveTab(context, c, zh),
               2 => _buildAiTab(context, c, zh),
+              4 => WorkflowSettings(controller: c),
               _ => _buildBackupTab(context, c, zh),
             },
           ),
@@ -587,6 +607,8 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          FeatureGuideButton(zh: zh, shortcuts: c.workflow.shortcuts),
+          const SizedBox(height: 8),
           Text(
             zh ? '精选主题（点击实时切换）' : 'Studio Theme Presets',
             style: Theme.of(context).textTheme.labelLarge,
@@ -698,7 +720,67 @@ class _SettingsPageState extends State<SettingsPage> {
               value: c.closeToTray,
               onChanged: c.setCloseToTray,
             ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                DesktopPlatform.isWindows
+                    ? (zh ? '常驻系统托盘图标' : 'Always show the tray icon')
+                    : (zh ? '常驻菜单栏图标' : 'Always show the menu bar icon'),
+              ),
+              subtitle: Text(
+                DesktopPlatform.isWindows
+                    ? (zh
+                          ? '关闭此项后，仅在窗口隐藏到托盘时显示图标。'
+                          : 'When off, the icon only appears while the window is hidden in the tray.')
+                    : (zh
+                          ? '可从菜单栏显示窗口或退出应用。关闭此项后仍可从 Dock 恢复窗口。'
+                          : 'Show the window or quit from the menu bar. The Dock remains available when this is off.'),
+              ),
+              value: c.alwaysShowTrayIcon,
+              onChanged: c.setAlwaysShowTrayIcon,
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                zh ? '记住窗口位置和大小' : 'Remember window position and size',
+              ),
+              subtitle: Text(
+                zh ? '下次启动时恢复本机上次使用的显示器、窗口大小和最大化状态。' : 'Reopen on the last display with the previous size and maximized state on this device.',
+              ),
+              value: c.rememberWindow,
+              onChanged: c.setRememberWindow,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () async {
+                  final ok = await WindowChrome.resetWindow();
+                  if (!context.mounted) return;
+                  showStudioFeedback(
+                    context,
+                    ok
+                        ? (zh
+                              ? '窗口已恢复默认大小并居中'
+                              : 'Restored the default size and centered the window')
+                        : (zh ? '暂时无法重置窗口' : 'Unable to reset the window'),
+                  );
+                },
+                icon: const Icon(Icons.center_focus_strong_outlined, size: 16),
+                label: Text(zh ? '重置窗口并居中' : 'Reset and center window'),
+              ),
+            ),
+            StartupPreferences(controller: c),
           ],
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(zh ? '标签自动联想' : 'Tag suggestions'),
+            subtitle: Text(
+              zh ? '登录后，输入提示词时会将光标所在的标签片段发送到已配置的图片接口。' : 'While signed in, typing a prompt sends the current tag fragment to your configured image endpoint.',
+            ),
+            value: c.tagSuggestionsEnabled,
+            onChanged: c.setTagSuggestionsEnabled,
+          ),
         ],
       ),
     );
@@ -1543,7 +1625,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 StudioSwitchRow(
                   label: zh ? '同步词库、预设、故事与画廊分类' : 'Sync library, presets, stories and gallery collections',
-                  subtitle: zh ? '不含明文密码与 API Key，兼容读取 Chrome 插件同步文件' : 'Excludes secrets; reads Chrome assistant sync files too',
+                  subtitle: zh
+                      ? '故事按章节合并，封面和插图原图随故事同步，无需开启生图直传。含生成默认值、费用确认和快捷键，兼容 Chrome 插件。阅读位置、窗口、自启、缓存、通知、恢复草稿和凭据仅保留在本机。'
+                      : 'Stories merge by chapter, including covers and original illustrations even when PNG auto-upload is off. Includes generation defaults, cost confirmation and shortcuts. Reading positions, window, startup, cache, notification, crash recovery and credentials stay local.',
                   value: drive.syncConfig,
                   onChanged: (v) =>
                       c.updateDriveConfig(drive.copyWith(syncConfig: v)),

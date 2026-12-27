@@ -9,9 +9,12 @@ import '../models/account_models.dart';
 import '../models/ai_models.dart';
 import '../models/drive_models.dart';
 import '../models/gallery_models.dart';
+import '../models/generation_defaults.dart';
+import '../models/workflow_preferences.dart';
 import '../models/generation_models.dart';
 import '../models/prompt_models.dart';
 import '../models/story_models.dart';
+import '../models/story_script.dart';
 import '../theme/app_theme.dart';
 import 'network_proxy.dart';
 import 'snippet_dedup.dart';
@@ -23,6 +26,11 @@ class AppPersistedState {
     this.language = AppLanguage.zh,
     this.sidebarExpanded = true,
     this.closeToTray = true,
+    this.alwaysShowTrayIcon = true,
+    this.rememberWindow = true,
+    this.startMinimized = false,
+    this.tagSuggestionsEnabled = true,
+    this.draftRecoveryEnabled = true,
     this.novelAiToken = '',
     this.apiBaseUrl = 'https://image.novelai.net',
     this.imageBaseUrl = 'https://image.novelai.net',
@@ -49,9 +57,14 @@ class AppPersistedState {
     this.galleryImageCollections = const {},
     this.galleryImageCollectionsUpdatedAt = const {},
     this.customEstimateCost = 17,
+    this.generationDefaults = const GenerationDefaults(),
+    this.workflow = const WorkflowPreferences(),
+    this.localPreferences = const LocalPreferences(),
     this.stories = const [],
     this.activeStoryId,
+    this.storyProgress = const {},
     this.storyConfig = const StoryGenerationConfig(),
+    this.storyScripts = const [],
     this.storyEvents = const [],
   });
 
@@ -59,6 +72,11 @@ class AppPersistedState {
   final AppLanguage language;
   final bool sidebarExpanded;
   final bool closeToTray;
+  final bool alwaysShowTrayIcon;
+  final bool rememberWindow;
+  final bool startMinimized;
+  final bool tagSuggestionsEnabled;
+  final bool draftRecoveryEnabled;
   final String novelAiToken;
   final String apiBaseUrl;
   final String imageBaseUrl;
@@ -91,9 +109,14 @@ class AppPersistedState {
   final Map<String, List<String>> galleryImageCollections;
   final Map<String, int> galleryImageCollectionsUpdatedAt;
   final int customEstimateCost;
+  final GenerationDefaults generationDefaults;
+  final WorkflowPreferences workflow;
+  final LocalPreferences localPreferences;
   final List<StoryDocument> stories;
   final String? activeStoryId;
+  final Map<String, StoryProgress> storyProgress;
   final StoryGenerationConfig storyConfig;
+  final List<StoryScript> storyScripts;
   final List<StoryUsageEvent> storyEvents;
 }
 
@@ -131,6 +154,13 @@ class StorageService {
     }
     return File(p.join(dir.path, 'novelai_desktop_state.json'));
   }
+
+  Future<Directory> storyAssetDirectory() async =>
+      Directory(p.join((await _stateFile()).parent.path, 'StoryAssets'));
+
+  // The local crash checkpoint never enters the app state, backup or Drive.
+  Future<File> studioDraftFile() async =>
+      File('${(await _stateFile()).path}.studio-draft.json');
 
   Future<AppPersistedState> load() async {
     try {
@@ -216,6 +246,11 @@ class StorageService {
         language: AppLanguage.fromString(json['language']?.toString()),
         sidebarExpanded: json['sidebarExpanded'] != false,
         closeToTray: json['closeToTray'] != false,
+        alwaysShowTrayIcon: json['alwaysShowTrayIcon'] != false,
+        rememberWindow: json['rememberWindow'] != false,
+        startMinimized: json['startMinimized'] == true,
+        tagSuggestionsEnabled: json['tagSuggestionsEnabled'] != false,
+        draftRecoveryEnabled: json['draftRecoveryEnabled'] != false,
         novelAiToken: (json['novelAiToken'] ?? '').toString(),
         apiBaseUrl: (() {
           final saved = (json['apiBaseUrl'] ?? '').toString().trim();
@@ -265,8 +300,17 @@ class StorageService {
         galleryImageCollections: galleryImageCollections,
         galleryImageCollectionsUpdatedAt: galleryImageCollectionsUpdatedAt,
         customEstimateCost: (json['customEstimateCost'] as num?)?.toInt() ?? 17,
+        workflow: WorkflowPreferences.read(json['workflow']),
+        localPreferences: LocalPreferences.read(json['localPreferences']),
+        generationDefaults: json['generationDefaults'] is Map<String, dynamic>
+            ? GenerationDefaults.fromJson(
+                json['generationDefaults'] as Map<String, dynamic>,
+              )
+            : const GenerationDefaults(),
         stories: stories.isEmpty ? defaultStarterStories() : stories,
         activeStoryId: json['activeStoryId']?.toString(),
+        storyProgress: StoryProgress.read(json['storyProgress']),
+        storyScripts: StoryScript.readList(json['storyScripts']),
         storyConfig: json['storyConfig'] is Map<String, dynamic>
             ? StoryGenerationConfig.fromJson(
                 json['storyConfig'] as Map<String, dynamic>,
@@ -286,6 +330,11 @@ class StorageService {
       'language': state.language.name,
       'sidebarExpanded': state.sidebarExpanded,
       'closeToTray': state.closeToTray,
+      'alwaysShowTrayIcon': state.alwaysShowTrayIcon,
+      'rememberWindow': state.rememberWindow,
+      'startMinimized': state.startMinimized,
+      'tagSuggestionsEnabled': state.tagSuggestionsEnabled,
+      'draftRecoveryEnabled': state.draftRecoveryEnabled,
       'novelAiToken': state.novelAiToken,
       'apiBaseUrl': state.apiBaseUrl,
       'imageBaseUrl': state.imageBaseUrl,
@@ -338,9 +387,16 @@ class StorageService {
         'galleryImageCollectionsUpdatedAt':
             state.galleryImageCollectionsUpdatedAt,
       'customEstimateCost': state.customEstimateCost,
+      'generationDefaults': state.generationDefaults.toJson(),
+      'workflow': state.workflow.toJson(),
+      'localPreferences': state.localPreferences.toJson(),
       'stories': state.stories.map((e) => e.toJson()).toList(),
       'activeStoryId': state.activeStoryId,
+      'storyProgress': {
+        for (final e in state.storyProgress.entries) e.key: e.value.toJson(),
+      },
       'storyConfig': state.storyConfig.toJson(),
+      'storyScripts': state.storyScripts.map((e) => e.toJson()).toList(),
       if (state.storyEvents.isNotEmpty)
         'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
     };
@@ -392,7 +448,7 @@ class StorageService {
           {'id': e.key, 'deleted': true, 'updatedAt': e.value},
     ];
     final storyPayload = <Map<String, dynamic>>[
-      ...state.stories.map((e) => e.toJson()),
+      ...state.stories.map((e) => e.toPortableJson()),
       for (final e in SyncDedupHelper.pruneTombstones(
         state.deletedStoryIds,
       ).entries)
@@ -449,6 +505,9 @@ class StorageService {
       'presets': presetPayload,
       'snippets': snippetPayload,
       'prefs': {
+        if (state.workflow.updatedAt > 0) 'workflow': state.workflow.toJson(),
+        if (state.generationDefaults.updatedAt > 0)
+          'generationDefaults': state.generationDefaults.toJson(),
         'archive': {
           'dir': state.archive.dirTemplate,
           'file': state.archive.fileTemplate,
@@ -471,6 +530,14 @@ class StorageService {
         'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
     };
     return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  static GenerationDefaults _readDefaults(Object? data) {
+    if (data is Map<String, dynamic> &&
+        NaiModel.values.any((model) => model.id == data['model'])) {
+      return GenerationDefaults.fromJson(data);
+    }
+    return const GenerationDefaults();
   }
 
   /// Preserve the disabled section of this device's portable snapshot,
@@ -525,7 +592,11 @@ class StorageService {
       if (prefs == null) continue;
       if (prefs is! Map) throw const FormatException('同步设置格式错误');
       final archive = prefs['archive'];
+      final defaults = _readDefaults(prefs['generationDefaults']);
+      final workflow = WorkflowPreferences.read(prefs['workflow']);
       payload[key] = {
+        if (workflow.updatedAt > 0) 'workflow': workflow.toJson(),
+        if (defaults.updatedAt > 0) 'generationDefaults': defaults.toJson(),
         if (archive is Map)
           'archive': {'dir': ?archive['dir'], 'file': ?archive['file']},
         'snippetCategories': ?prefs['snippetCategories'],
@@ -615,6 +686,8 @@ class StorageService {
     Map<String, int> deletedGalleryCollectionIds,
     Map<String, int> deletedCategoryTimestamps,
     Map<String, int> categoryUpdatedAt,
+    GenerationDefaults generationDefaults,
+    WorkflowPreferences workflow,
     BackupImportSummary summary,
   })
   parseBackupJson(String rawJson) {
@@ -707,7 +780,7 @@ class StorageService {
     );
     final rawStories = rawStoryMaps
         .where((m) => m['deleted'] != true)
-        .map(StoryDocument.fromJson)
+        .map((json) => StoryDocument.fromJson(json, portable: true))
         .map(
           (s) => s.id.isEmpty
               ? s.copyWith(id: SyncDedupHelper.stableFallbackStoryId(s))
@@ -760,6 +833,8 @@ class StorageService {
     );
 
     return (
+      generationDefaults: _readDefaults(prefsMap?['generationDefaults']),
+      workflow: WorkflowPreferences.read(prefsMap?['workflow']),
       presets: rawPresets,
       snippets: rawSnippets,
       categories: rawCategories,

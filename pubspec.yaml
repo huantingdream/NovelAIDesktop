@@ -35,7 +35,8 @@ dependencies:
   material_ui: ^1.1.0
   cupertino_icons: ^1.0.8
   http: ^1.2.2
-  archive: ^4.0.0
+  archive: ^4.8.0
+  xml: ^7.2.0
   cryptography: ^2.7.0
   path_provider: ^2.1.5
   path: ^1.9.1
@@ -44,7 +45,10 @@ dependencies:
   intl: ^0.20.2
   desktop_drop: ^0.8.4
   crypto: ^3.0.8
+  vector_math: ^2.4.4
+  gg_quickjs: 0.1.0
 dev_dependencies:
+  file_selector_platform_interface: ^2.7.0
   flutter_test:
     sdk: flutter
 
@@ -61,6 +65,9 @@ dev_dependencies:
 # The following section is specific to Flutter packages.
 flutter:
   uses-material-design: true
+  assets:
+    - assets/scripts/typescript.js
+    - assets/scripts/LICENSES.txt
   fonts:
     - family: Inter
       fonts:

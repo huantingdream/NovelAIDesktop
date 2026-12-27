@@ -1,5 +1,6 @@
 package com.novelai.desktop.novel_ai_desktop
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -49,6 +50,7 @@ class MainActivity : FlutterActivity() {
                 "getSystemProxy" -> {
                     result.success(readAndroidSystemProxy())
                 }
+                "readImages" -> ImageClipboard.readImages(applicationContext, result)
                 "copyPng" -> {
                     val bytes = call.arguments as? ByteArray
                     if (bytes == null) {
@@ -57,6 +59,7 @@ class MainActivity : FlutterActivity() {
                         ImageClipboard.copyPng(applicationContext, bytes, result)
                     }
                 }
+                "shareBook" -> result.success(shareBook(call.arguments as? String))
                 "shareText" -> {
                     val args = call.arguments as? Map<*, *>
                     val text = (args?.get("text") as? String).orEmpty()
@@ -90,6 +93,32 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    private fun shareBook(name: String?): Boolean {
+        if (name.isNullOrBlank() || name != File(name).name || '\\' in name) return false
+        val mime = when (name.substringAfterLast('.')) {
+            "txt" -> "text/plain"
+            "md" -> "text/markdown"
+            "epub" -> "application/epub+zip"
+            else -> return false
+        }
+        return try {
+            val books = File(filesDir.canonicalFile, "Books")
+            val file = File(books, name)
+            if (file.canonicalFile != file || !file.isFile) return false
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                clipData = ClipData.newRawUri(name, uri)
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, null))
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

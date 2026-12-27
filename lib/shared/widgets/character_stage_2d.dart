@@ -41,18 +41,32 @@ class CharacterStage2D extends StatefulWidget {
     Color(0xFFB58BF7),
   ];
 
-  /// Non-overlapping default positions for roles #1..#6 on the 5×5 grid.
-  static ({double x, double y}) defaultPositionFor(int index) {
-    const slots = [
-      (x: 30.0, y: 50.0),
-      (x: 70.0, y: 50.0),
-      (x: 50.0, y: 50.0),
-      (x: 30.0, y: 30.0),
-      (x: 70.0, y: 30.0),
-      (x: 50.0, y: 70.0),
-    ];
+  // Keep the first six positions and fill the remaining cells for V5.
+  static const _initialSlots = [
+    (x: 30.0, y: 50.0),
+    (x: 70.0, y: 50.0),
+    (x: 50.0, y: 50.0),
+    (x: 30.0, y: 30.0),
+    (x: 70.0, y: 30.0),
+    (x: 50.0, y: 70.0),
+  ];
+  static final _slots = [
+    ..._initialSlots,
+    for (var y = 10.0; y < 100; y += 20)
+      for (var x = 10.0; x < 100; x += 20)
+        if (!_initialSlots.contains((x: x, y: y))) (x: x, y: y),
+  ];
+
+  static ({double x, double y}) defaultPositionFor(
+    int index, {
+    List<CharacterPrompt> existing = const [],
+  }) {
     if (index == 0) return (x: 50.0, y: 50.0);
-    return slots[index % slots.length];
+    final taken = existing.map((role) => (x: role.x, y: role.y)).toSet();
+    final preferred = _slots[index];
+    if (!taken.contains(preferred)) return preferred;
+    // Deleting a slot in the middle can leave its replacement occupied.
+    return _slots.firstWhere((slot) => !taken.contains(slot));
   }
 
   @override

@@ -16,9 +16,16 @@ import '../core/models/account_models.dart';
 import '../core/models/ai_models.dart';
 import '../core/models/drive_models.dart';
 import '../core/models/gallery_models.dart';
+import '../core/models/generation_defaults.dart';
+import '../core/models/workflow_preferences.dart';
+import '../core/services/cache_budget.dart';
+import '../core/services/window_chrome.dart';
 import '../core/models/generation_models.dart';
 import '../core/models/prompt_models.dart';
 import '../core/models/story_models.dart';
+import '../core/models/story_script.dart';
+import '../core/models/studio_draft.dart';
+import '../core/models/studio_images.dart';
 import '../core/services/ai_prompt_service.dart';
 import '../core/services/drive_history.dart';
 import '../core/services/drive_restore.dart';
@@ -34,9 +41,18 @@ import '../core/services/prompt_tools.dart';
 import '../core/services/snippet_dedup.dart';
 import '../core/services/snippet_tree.dart';
 import '../core/services/storage_service.dart';
+import '../core/services/story_assets.dart';
+import '../core/services/story_book_files.dart';
+import '../core/services/story_script_runner.dart';
+import '../core/services/tag_suggestions.dart';
+import '../core/services/vibe_cache.dart';
 import '../core/theme/app_theme.dart';
 import '../shared/widgets/character_stage_2d.dart';
 import 'app_destinations.dart';
+
+part 'studio_draft_recovery.dart';
+part 'story_workspace.dart';
+part 'story_media.dart';
 
 typedef CloudThumbState = ({Uint8List? bytes, bool loading});
 
@@ -81,6 +97,7 @@ class StudioSnapshot {
 
 class AppController extends ChangeNotifier {
   AppController({
+    this.decodedImages,
     StorageService? storage,
     ImageArchiveService? archiveService,
     AiPromptService? aiService,
@@ -88,6 +105,7 @@ class AppController extends ChangeNotifier {
     DriveHistory? driveHistory,
     NovelAiAuthService? authService,
     NovelAiImageService? imageService,
+    TagSuggestionService? tagService,
     NovelAiTextService? textService,
   }) : _storage = storage ?? StorageService(),
        _archiveService = archiveService ?? ImageArchiveService(),
@@ -95,6 +113,7 @@ class AppController extends ChangeNotifier {
        _driveService = driveService ?? GoogleDriveService(),
        _customAuthService = authService,
        _customImageService = imageService,
+       _tagService = tagService ?? TagSuggestionService(),
        _customTextService = textService {
     _driveHistory = driveHistory ?? DriveHistory(_storage);
   }
@@ -102,12 +121,14 @@ class AppController extends ChangeNotifier {
   static const Uuid _uuid = Uuid();
 
   final StorageService _storage;
+  late final _storyAssets = StoryAssets(_storage);
   final ImageArchiveService _archiveService;
   final AiPromptService _aiService;
   final GoogleDriveService _driveService;
   late final DriveHistory _driveHistory;
   final NovelAiAuthService? _customAuthService;
   final NovelAiImageService? _customImageService;
+  final TagSuggestionService _tagService;
   final NovelAiTextService? _customTextService;
   Timer? _driveAutoSyncTimer;
   bool _disposed = false;
@@ -118,6 +139,30 @@ class AppController extends ChangeNotifier {
   AppLanguage _language = AppLanguage.zh;
   bool _sidebarExpanded = true;
   bool _closeToTray = true;
+  bool _alwaysShowTrayIcon = true;
+  bool _rememberWindow = true;
+  bool _startMinimized = false;
+  bool _tagSuggestionsEnabled = true;
+  late final _draft = _DraftRecovery(this);
+  StudioDraft? get pendingStudioDraft => _draft.pending;
+  bool get draftRecoveryEnabled => _draft.enabled;
+  bool get draftRecoveryFailed => _draft.failed;
+
+  Future<void> setDraftRecoveryEnabled(bool enabled) async {
+    await _draft.setEnabled(enabled);
+    await _persist();
+  }
+
+  Future<void> resolveStudioDraft({required bool restore}) =>
+      _draft.resolve(restore);
+
+  Future<void> flushStudioDraft() => _draft.flush();
+  Future<void> finishStudioSession() => _draft.finish();
+
+  void _draftChanged() {
+    if (!_disposed) notifyListeners();
+  }
+
   bool _initialized = false;
 
   // Studio chrome layout toggles
@@ -129,8 +174,7 @@ class AppController extends ChangeNotifier {
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
   String? _studioPresetCategory;
   int _managerTabIndex = 0; // 0: Snippets Manager, 1: Presets Manager
-  int _settingsTabIndex =
-      0; // 0: Appearance, 1: Save & Drive, 2: AI, 3: Network & Backup
+  int _settingsTabIndex = 0; // 0: Appearance, 1: Save & Drive, 2: AI, 3: Network & Backup, 4: Workflow
 
   // Account & endpoints
   String _novelAiToken = '';
@@ -156,7 +200,27 @@ class AppController extends ChangeNotifier {
   String? _authError;
 
   // Generation studio state
+  GenerationDefaults _generationDefaults = const GenerationDefaults();
+  WorkflowPreferences _workflow = const WorkflowPreferences();
+  WorkflowPreferences get workflow => _workflow;
+  LocalPreferences _localPreferences = const LocalPreferences();
+  LocalPreferences get localPreferences => _localPreferences;
+  final ImageCache? decodedImages;
+  final _cacheBudget = CacheBudget();
+  Timer? _cacheTimer;
   GenerationConfig _config = const GenerationConfig();
+  StudioImages _studioImages = const StudioImages();
+  final _vibeCache = VibeCache();
+  VibeCache get vibeCache => _customImageService?.vibeCache ?? _vibeCache;
+  StudioImages get studioImages => _studioImages;
+  int get pendingVibeEncodings =>
+      vibeCache.pendingCount(_studioImages, _config.model, _imageBaseUrl);
+
+  void updateStudioImages(StudioImages images) {
+    _studioImages = images;
+    notifyListeners();
+  }
+
   bool _useBlocksMode = true;
   List<PromptBlock> _promptBlocks = [];
   List<List<PromptBlock>> _characterPromptBlocks = [];
@@ -192,13 +256,45 @@ class AppController extends ChangeNotifier {
   List<StoryDocument> _stories = StorageService.defaultStarterStories();
   String? _activeStoryId;
   StoryGenerationConfig _storyConfig = const StoryGenerationConfig();
+  List<StoryScript> _storyScripts = [];
+  List<StoryScript> get storyScripts => List.unmodifiable(_storyScripts);
+
+  void saveStoryScript(StoryScript script) {
+    final index = _storyScripts.indexWhere((s) => s.id == script.id);
+    if (script.source.trim().isEmpty ||
+        utf8.encode(script.source).length > StoryScript.maxBytes) {
+      throw const FormatException();
+    }
+    if (index < 0) {
+      if (_storyScripts.length >= StoryScript.maxScripts) {
+        throw const FormatException();
+      }
+      _storyScripts.add(script.copyWith(enabled: false));
+    } else {
+      final original = _storyScripts[index];
+      _storyScripts[index] =
+          original.source != script.source || original.storyId != script.storyId
+          ? script.copyWith(enabled: false)
+          : script;
+    }
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void removeStoryScript(String id) {
+    _storyScripts.removeWhere((s) => s.id == id);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
   bool _isGeneratingStory = false;
   bool _cancelStoryRequested = false;
   String? _storyError;
   bool _storyNeedsSubscriptionHint = false;
-  final List<String> _storyUndoStack = [];
-  final List<String> _storyRedoStack = [];
-  String? _lastStoryContinuationPrevContent;
+  final Map<String, StoryProgress> _storyProgress = {};
+  final List<_StoryEdit> _storyUndoStack = [];
+  final List<_StoryEdit> _storyRedoStack = [];
+  StoryBook? _lastStoryContinuationPrevContent;
   String _lastStoryGuidance = '';
   int _storyContentVersion = 0;
   ActiveStoryIllustrationTask? _pendingStoryIllustration;
@@ -273,6 +369,11 @@ class AppController extends ChangeNotifier {
   S get strings => S(_language);
   bool get sidebarExpanded => _sidebarExpanded;
   bool get closeToTray => _closeToTray;
+  bool get alwaysShowTrayIcon => _alwaysShowTrayIcon;
+  bool get rememberWindow => _rememberWindow;
+  bool get startMinimized => _startMinimized;
+  bool get tagSuggestionsEnabled => _tagSuggestionsEnabled;
+  int get tagSuggestionRevision => _tagService.revision;
   StudioWorkspaceMode get studioMode => _studioMode;
   bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
@@ -302,6 +403,95 @@ class AppController extends ChangeNotifier {
   }
 
   String? get authError => _authError;
+
+  GenerationDefaults get generationDefaults => _generationDefaults;
+
+  void updateWorkflow(WorkflowPreferences next) {
+    _workflow = next.copyWith(updatedAt: _nextEdit(_workflow.updatedAt));
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void updateLocalPreferences(LocalPreferences next) {
+    final cacheChanged =
+        next.imageCacheMiB != _localPreferences.imageCacheMiB ||
+        next.diskCacheMiB != _localPreferences.diskCacheMiB;
+    _localPreferences = next;
+    if (cacheChanged) _applyCacheBudget();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void _applyCacheBudget() {
+    decodedImages?.maximumSizeBytes =
+        _localPreferences.imageCacheMiB * 1024 * 1024;
+    vibeCache.diskEnabled = _localPreferences.diskCacheMiB != 0;
+    vibeCache.onWrite = _scheduleCacheTrim;
+    _scheduleCacheTrim();
+  }
+
+  void _scheduleCacheTrim() {
+    if (_disposed || _cacheTimer?.isActive == true) return;
+    _cacheTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(
+        _cacheBudget.scan(
+          limitBytes: _localPreferences.diskCacheMiB * 1024 * 1024,
+        ),
+      );
+    });
+  }
+
+  Future<({int bytes, int failures})> inspectCache({
+    bool clear = false,
+    bool trim = false,
+  }) async {
+    if (clear) {
+      decodedImages?.clear();
+      _archiveService.clearMetadataCache();
+      _cloudImageCache.clear();
+      _cloudThumbCache.clear();
+      for (final entry in _cloudThumbNotifiers.entries.toList()) {
+        if (!entry.value.hasListeners) {
+          _cloudThumbNotifiers.remove(entry.key)?.dispose();
+        }
+      }
+      _tagService.clear();
+      vibeCache.clearMemory();
+      notifyListeners();
+    }
+    return _cacheBudget.scan(
+      limitBytes: clear
+          ? 0
+          : trim
+          ? _localPreferences.diskCacheMiB * 1024 * 1024
+          : null,
+    );
+  }
+
+  int? estimateRequestCost([ImageEditRequest? edit]) {
+    final isOpus =
+        _subscription?.active == true &&
+        _subscription?.tier == SubscriptionTier.opus;
+    final usage = subscriptionStale ? null : _subscription?.usage;
+    if (edit != null) {
+      return edit.estimate(
+        isOpus: isOpus,
+        usage: usage,
+        newEncodings: vibeCache.pendingCount(
+          edit.inputs,
+          edit.effective.model,
+          imageBaseUrl,
+        ),
+      );
+    }
+    return NovelAiImageService.estimateAnlasCost(
+      _config,
+      isOpus: isOpus,
+      usage: usage,
+      images: _studioImages,
+      newEncodings: pendingVibeEncodings,
+    );
+  }
 
   GenerationConfig get config => _config;
   bool get useBlocksMode => _useBlocksMode;
@@ -461,10 +651,12 @@ class AppController extends ChangeNotifier {
       _customAuthService ?? NovelAiAuthService(apiBaseUrl: _apiBaseUrl);
 
   NovelAiImageService get _imageService =>
-      _customImageService ?? NovelAiImageService(imageBaseUrl: _imageBaseUrl);
+      _customImageService ??
+      NovelAiImageService(imageBaseUrl: _imageBaseUrl, vibeCache: _vibeCache);
 
   NovelAiTextService get _textService =>
-      _customTextService ?? NovelAiTextService(textBaseUrl: _textBaseUrl);
+      _customTextService ??
+      NovelAiTextService(textBaseUrl: _textBaseUrl, zh: strings.zh);
 
   Future<void> initialize() async {
     final state = await _storage.load();
@@ -472,6 +664,11 @@ class AppController extends ChangeNotifier {
     _language = state.language;
     _sidebarExpanded = state.sidebarExpanded;
     _closeToTray = state.closeToTray;
+    _alwaysShowTrayIcon = state.alwaysShowTrayIcon;
+    _rememberWindow = state.rememberWindow;
+    _startMinimized = state.startMinimized;
+    _tagSuggestionsEnabled = state.tagSuggestionsEnabled;
+    _tagService.clear();
     _novelAiToken = state.novelAiToken;
     _apiBaseUrl = state.apiBaseUrl;
     _imageBaseUrl = state.imageBaseUrl;
@@ -514,11 +711,20 @@ class AppController extends ChangeNotifier {
     );
     final startupCleaned = _deduplicateLocalState(persistIfChanged: false);
     _customEstimateCost = state.customEstimateCost;
+    _generationDefaults = state.generationDefaults;
+    _workflow = state.workflow;
+    _localPreferences = state.localPreferences;
+    _applyCacheBudget();
+    if (!_initialized && identical(_config, const GenerationConfig())) {
+      _config = _generationDefaults.config;
+    }
     _stories = state.stories.isEmpty
         ? StorageService.defaultStarterStories()
         : List<StoryDocument>.from(state.stories);
     _activeStoryId = state.activeStoryId ?? _stories.first.id;
     _storyConfig = state.storyConfig;
+    _storyProgress.addAll(state.storyProgress);
+    _storyScripts = List.of(state.storyScripts);
     _storyEvents = List<StoryUsageEvent>.from(state.storyEvents);
     _storyContentVersion++;
 
@@ -528,6 +734,10 @@ class AppController extends ChangeNotifier {
       _resolvedSaveRootDir = '';
     }
 
+    if (!_initialized) {
+      await _draft.initialize(state.draftRecoveryEnabled);
+      if (_disposed) return;
+    }
     _initialized = true;
     notifyListeners();
     if (startupCleaned > 0) {
@@ -555,6 +765,10 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _draft.dispose();
+    _tagService.dispose();
+    _cacheTimer?.cancel();
+    vibeCache.onWrite = null;
     _subscriptionTimer?.cancel();
     _driveAutoSyncTimer?.cancel();
     for (final n in _cloudThumbNotifiers.values) {
@@ -577,6 +791,8 @@ class AppController extends ChangeNotifier {
   }
 
   void flushPendingPersist() {
+    flushStoryEdits?.call();
+    unawaited(flushStudioDraft());
     if (_persistDebounceTimer?.isActive == true) {
       _persistDebounceTimer!.cancel();
       _persistDebounceTimer = null;
@@ -592,6 +808,11 @@ class AppController extends ChangeNotifier {
           language: _language,
           sidebarExpanded: _sidebarExpanded,
           closeToTray: _closeToTray,
+          alwaysShowTrayIcon: _alwaysShowTrayIcon,
+          rememberWindow: _rememberWindow,
+          startMinimized: _startMinimized,
+          tagSuggestionsEnabled: _tagSuggestionsEnabled,
+          draftRecoveryEnabled: draftRecoveryEnabled,
           novelAiToken: _novelAiToken,
           apiBaseUrl: _apiBaseUrl,
           imageBaseUrl: _imageBaseUrl,
@@ -622,9 +843,17 @@ class AppController extends ChangeNotifier {
           galleryImageCollections: _galleryImageCollections,
           galleryImageCollectionsUpdatedAt: _galleryImageCollectionsUpdatedAt,
           customEstimateCost: _customEstimateCost,
+          generationDefaults: _generationDefaults,
+          workflow: _workflow,
+          localPreferences: _localPreferences,
           stories: _stories,
+          storyProgress: {
+            for (final s in _stories)
+              if (_storyProgress.containsKey(s.id)) s.id: _storyProgress[s.id]!,
+          },
           activeStoryId: _activeStoryId,
           storyConfig: _storyConfig,
+          storyScripts: List.of(_storyScripts),
           storyEvents: _storyEvents,
         ),
       );
@@ -683,6 +912,48 @@ class AppController extends ChangeNotifier {
     _closeToTray = enabled;
     notifyListeners();
     unawaited(_persist());
+  }
+
+  void setAlwaysShowTrayIcon(bool enabled) {
+    if (_alwaysShowTrayIcon == enabled) return;
+    _alwaysShowTrayIcon = enabled;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setRememberWindow(bool enabled) {
+    if (_rememberWindow == enabled) return;
+    _rememberWindow = enabled;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setStartMinimized(bool enabled) {
+    if (_startMinimized == enabled) return;
+    _startMinimized = enabled;
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setTagSuggestionsEnabled(bool enabled) {
+    if (_tagSuggestionsEnabled == enabled) return;
+    _tagSuggestionsEnabled = enabled;
+    _tagService.clear();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  Future<List<TagSuggestion>> suggestTags(
+    TagFragment fragment,
+    NaiModel model,
+  ) async {
+    if (_disposed || !_tagSuggestionsEnabled || !isLoggedIn) return const [];
+    return _tagService.suggest(
+      imageBaseUrl: _imageBaseUrl,
+      token: _novelAiToken,
+      model: model,
+      fragment: fragment,
+    );
   }
 
   void toggleLanguage() {
@@ -760,14 +1031,14 @@ class AppController extends ChangeNotifier {
   }
 
   void setSettingsTabIndex(int idx) {
-    final next = idx.clamp(0, 3);
+    final next = idx.clamp(0, 4);
     if (_settingsTabIndex == next) return;
     _settingsTabIndex = next;
     notifyListeners();
   }
 
   void openSettingsTab(int tab) {
-    _settingsTabIndex = tab.clamp(0, 3);
+    _settingsTabIndex = tab.clamp(0, 4);
     _destination = AppDestination.settings;
     notifyListeners();
   }
@@ -1028,13 +1299,16 @@ class AppController extends ChangeNotifier {
   }
 
   void _prepareLogin(String token) {
+    _tagService.clear();
     _novelAiToken = token;
   }
 
   Future<void> logout() async {
+    _studioImages = const StudioImages();
     _authRequest++;
     _resetSubscriptionRefresh();
     _isAuthenticating = false;
+    _tagService.clear();
     _novelAiToken = '';
     _subscription = null;
     _authError = null;
@@ -1062,9 +1336,14 @@ class AppController extends ChangeNotifier {
         _clearAccountDetails();
       }
     }
+    final previousImagesUrl = _imageBaseUrl;
     _imageBaseUrl = imageUrl.trim().isEmpty
         ? NovelAiImageService.defaultImageBaseUrl
         : imageUrl.trim();
+    if (_imageBaseUrl != previousImagesUrl) {
+      _tagService.clear();
+      _studioImages = const StudioImages();
+    }
     if (textUrl != null) {
       _textBaseUrl = textUrl.trim().isEmpty
           ? NovelAiTextService.defaultTextBaseUrl
@@ -1082,19 +1361,48 @@ class AppController extends ChangeNotifier {
     _lastStoryContinuationPrevContent = null;
   }
 
-  void _pushStoryUndo(String previousContent) {
-    if (_storyUndoStack.isNotEmpty && _storyUndoStack.last == previousContent) {
+  void _pushStoryUndo(
+    StoryBook previousContent, {
+    Set<String> appended = const {},
+    String layoutId = '',
+    bool artOnly = false,
+  }) {
+    if (!artOnly &&
+        appended.isEmpty &&
+        _storyUndoStack.isNotEmpty &&
+        !_storyUndoStack.last.artOnly &&
+        _storyUndoStack.last.book == previousContent) {
       return;
     }
-    _storyUndoStack.add(previousContent);
+    _storyUndoStack.add(
+      _bookEdit(previousContent, appended, layoutId, artOnly),
+    );
     if (_storyUndoStack.length > 20) {
       _storyUndoStack.removeAt(0);
     }
     _storyRedoStack.clear();
   }
 
+  VoidCallback? flushStoryEdits;
+
+  void selectChapter(String id) {
+    if (_isGeneratingStory ||
+        id == activeChapterId ||
+        (id.isNotEmpty && activeStory.book.chapter(id) == null)) {
+      return;
+    }
+    flushStoryEdits?.call();
+    _storyProgress[activeStory.id] = storyProgress.select(id);
+    _storyContentVersion++;
+    _lastStoryContinuationPrevContent = null;
+    _storyError = null;
+    notifyListeners();
+    _schedulePersist();
+  }
+
   void selectStory(String id) {
     if (_activeStoryId == id) return;
+    flushStoryEdits?.call();
     _activeStoryId = id;
     _clearStoryUndoHistory();
     _storyError = null;
@@ -1207,6 +1515,7 @@ class AppController extends ChangeNotifier {
       id: _uuid.v4(),
       label: (label?.trim().isNotEmpty ?? false) ? label!.trim() : defaultLabel,
       content: cur.content,
+      book: cur.book,
       createdAtMs: now.millisecondsSinceEpoch,
     );
     final nextSnapshots = [snap, ...cur.snapshots].take(15).toList();
@@ -1221,9 +1530,11 @@ class AppController extends ChangeNotifier {
     final cur = activeStory;
     final target = cur.snapshots.where((s) => s.id == snapshotId).firstOrNull;
     if (target == null) return;
-    _pushStoryUndo(cur.content);
+    _pushStoryUndo(cur.book);
     updateActiveStory(
-      cur.copyWith(content: target.content),
+      cur.copyWith(
+        book: _restoreBook(target.book ?? StoryBook.fromText(target.content)),
+      ),
       bumpContentVersion: true,
       immediatePersist: true,
     );
@@ -1278,6 +1589,9 @@ class AppController extends ChangeNotifier {
   StoryDocument importStoryText({
     required String title,
     required String content,
+    StoryBook? book,
+    List<StoryIllustration> illustrations = const [],
+    StoryIllustration? cover,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
     final cleanTitle = title.trim().isEmpty
@@ -1286,7 +1600,16 @@ class AppController extends ChangeNotifier {
     final doc = StoryDocument(
       id: _uuid.v4(),
       title: cleanTitle,
-      content: content.replaceAll('\r\n', '\n'),
+      illustrations: illustrations,
+      coverImagePath: cover?.imagePath ?? '',
+      coverIllustrationId: cover?.id ?? '',
+      coverUpdatedAtMs: cover == null ? 0 : now,
+      book:
+          book ??
+          StoryBook.fromText(
+            content.replaceAll('\r\n', '\n'),
+            updatedAtMs: now,
+          ),
       createdAtMs: now,
       updatedAtMs: now,
     );
@@ -1304,12 +1627,26 @@ class AppController extends ChangeNotifier {
   void updateActiveStory(
     StoryDocument next, {
     bool bumpContentVersion = false,
+    bool rememberPreviousText = false,
     bool notify = true,
     bool immediatePersist = false,
   }) {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final stamped = next.copyWith(updatedAtMs: now);
-    final idx = _stories.indexWhere((s) => s.id == stamped.id);
+    if (rememberPreviousText &&
+        activeStory.id == next.id &&
+        activeStory.book != next.book) {
+      _pushStoryUndo(activeStory.book);
+      _lastStoryContinuationPrevContent = null;
+    }
+    final now = _nextEdit(next.updatedAtMs);
+    final idx = _stories.indexWhere((s) => s.id == next.id);
+    final old = idx < 0 ? null : _stories[idx];
+    final stamped = next.copyWith(
+      updatedAtMs: now,
+      illustrations:
+          old != null && identical(old.illustrations, next.illustrations)
+          ? reanchorStoryImages(old.book, next.book, next.illustrations, now)
+          : null,
+    );
     if (idx >= 0) {
       final list = List<StoryDocument>.from(_stories);
       list[idx] = stamped;
@@ -1363,6 +1700,9 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  Future<List<int>> encodeStoryText(NaiTextModel model, String text) =>
+      _textService.encodeText(token: _novelAiToken, model: model, text: text);
+
   void stopStoryGeneration() {
     if (_isGeneratingStory) {
       _cancelStoryRequested = true;
@@ -1372,14 +1712,16 @@ class AppController extends ChangeNotifier {
 
   void undoLastStoryContinuation() {
     if (_storyUndoStack.isEmpty || _isGeneratingStory) return;
-    final currentContent = activeStory.content;
+    final currentContent = activeStory.book;
     final prev = _storyUndoStack.removeLast();
-    _storyRedoStack.add(currentContent);
+    _storyRedoStack.add(
+      _bookEdit(currentContent, prev.appended, prev.layoutId, prev.artOnly),
+    );
     if (_storyRedoStack.length > 20) {
       _storyRedoStack.removeAt(0);
     }
     updateActiveStory(
-      activeStory.copyWith(content: prev),
+      _restoreEdit(prev),
       bumpContentVersion: true,
       immediatePersist: true,
     );
@@ -1387,11 +1729,13 @@ class AppController extends ChangeNotifier {
 
   void redoLastStoryChange() {
     if (_storyRedoStack.isEmpty || _isGeneratingStory) return;
-    final currentContent = activeStory.content;
+    final currentContent = activeStory.book;
     final next = _storyRedoStack.removeLast();
-    _storyUndoStack.add(currentContent);
+    _storyUndoStack.add(
+      _bookEdit(currentContent, next.appended, next.layoutId, next.artOnly),
+    );
     updateActiveStory(
-      activeStory.copyWith(content: next),
+      _restoreEdit(next),
       bumpContentVersion: true,
       immediatePersist: true,
     );
@@ -1399,10 +1743,10 @@ class AppController extends ChangeNotifier {
 
   void applyRewrittenStoryContent(String nextContent) {
     final cur = activeStory;
-    if (cur.content == nextContent) return;
-    _pushStoryUndo(cur.content);
+    if (activeStoryText == nextContent) return;
+    _pushStoryUndo(cur.book);
     updateActiveStory(
-      cur.copyWith(content: nextContent),
+      editStoryText(cur, activeChapterId, nextContent),
       bumpContentVersion: true,
       immediatePersist: true,
     );
@@ -1420,7 +1764,7 @@ class AppController extends ChangeNotifier {
     }
     return _textService.rewriteExcerptWithCustomAi(
       profile: profile,
-      doc: activeStory,
+      doc: storyForModel(activeStory),
       excerpt: excerpt,
       instruction: instruction,
       config: _storyConfig,
@@ -1436,17 +1780,17 @@ class AppController extends ChangeNotifier {
     }
     return _textService.extractLorebookWithCustomAi(
       profile: profile,
-      doc: activeStory,
+      doc: storyForModel(activeStory),
     );
   }
 
   Future<void> retryLastStoryContinuation() async {
     final prev =
         _lastStoryContinuationPrevContent ??
-        (_storyUndoStack.isNotEmpty ? _storyUndoStack.last : null);
+        (_storyUndoStack.isNotEmpty ? _storyUndoStack.last.book : null);
     if (prev == null || _isGeneratingStory) return;
     updateActiveStory(
-      activeStory.copyWith(content: prev),
+      activeStory.copyWith(book: _restoreBook(prev)),
       bumpContentVersion: true,
     );
     await continueStory(guidance: _lastStoryGuidance);
@@ -1454,8 +1798,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> continueStory({String guidance = ''}) async {
     if (_isGeneratingStory) return;
-    final current = activeStory;
-    final cleanGuidance = guidance.trim();
+    final chapterId = activeChapterId;
+    final current = storyForModel(activeStory);
+    var cleanGuidance = guidance.trim();
     if (current.content.trim().isEmpty && cleanGuidance.isEmpty) {
       _storyError = strings.zh
           ? '请先写几句故事开头，或在左侧点击一个开篇模板试试。'
@@ -1468,34 +1813,75 @@ class AppController extends ChangeNotifier {
     _cancelStoryRequested = false;
     _storyError = null;
     _storyNeedsSubscriptionHint = false;
-    _pushStoryUndo(current.content);
-    _lastStoryContinuationPrevContent = current.content;
+    _pushStoryUndo(activeStory.book);
+    _lastStoryContinuationPrevContent = activeStory.book;
     _lastStoryGuidance = cleanGuidance;
 
-    // In Text Adventure mode, append the player's action cleanly into the story
-    // so it reads like a natural interactive RPG transcript.
+    final config = _storyConfig;
+    final custom = config.backend == StoryEngineBackend.customAi;
     var workingDoc = current;
-    if (workingDoc.adventureMode && cleanGuidance.isNotEmpty) {
-      final sep =
-          workingDoc.content.isEmpty || workingDoc.content.endsWith('\n')
-          ? ''
-          : '\n\n';
-      workingDoc = workingDoc.copyWith(
-        content: '${workingDoc.content}$sep> $cleanGuidance\n\n',
-      );
-      updateActiveStory(workingDoc, bumpContentVersion: true);
-    }
-
-    final assembled = StoryContextBuilder.assemble(
-      workingDoc,
-      guidance: workingDoc.adventureMode ? '' : cleanGuidance,
-      maxChars: _storyConfig.model.maxContextChars,
-    );
+    bool stale() =>
+        _disposed ||
+        _cancelStoryRequested ||
+        activeStory.id != workingDoc.id ||
+        activeChapterId != chapterId ||
+        activeStoryText != workingDoc.content;
     notifyListeners();
 
+    final scripts = _storyScripts
+        .where((s) => s.appliesTo(workingDoc.id))
+        .toList();
+    final runner = scripts.isEmpty ? null : StoryScriptRunner(strings.zh);
     try {
+      if (runner != null) {
+        await runner.start(
+          scripts,
+          workingDoc,
+          model: custom ? activeAiProfile?.model : config.model.id,
+          action: workingDoc.adventureMode && cleanGuidance.isNotEmpty
+              ? guidance
+              : null,
+        );
+        if (stale()) return;
+        cleanGuidance = runner.adventureInput?.trim() ?? cleanGuidance;
+      }
+      if (workingDoc.adventureMode && cleanGuidance.isNotEmpty) {
+        final sep =
+            workingDoc.content.isEmpty || workingDoc.content.endsWith('\n')
+            ? ''
+            : '\n\n';
+        final action = switch (runner?.adventureMode) {
+          'story' => cleanGuidance,
+          'dialogue' => '“$cleanGuidance”',
+          _ => '> $cleanGuidance',
+        };
+        workingDoc = workingDoc.copyWith(
+          content: '${workingDoc.content}$sep$action\n\n',
+        );
+        updateActiveStory(
+          editStoryText(activeStory, chapterId, workingDoc.content),
+          bumpContentVersion: true,
+        );
+      }
+      final source = custom ? workingDoc : current;
+      final direction = custom && workingDoc.adventureMode ? '' : cleanGuidance;
+      final limit = _subscription?.perks?.contextTokens;
+      final assembled = runner == null
+          ? StoryContextBuilder.forGeneration(
+              source,
+              config,
+              guidance: direction,
+              subscriptionLimit: limit,
+            )
+          : await runner.prepare(
+              source,
+              config,
+              guidance: direction,
+              subscriptionLimit: limit,
+            );
+      if (stale()) return;
       final Stream<String> stream;
-      if (_storyConfig.backend == StoryEngineBackend.customAi) {
+      if (custom) {
         final profile = activeAiProfile;
         if (profile == null) {
           throw const NovelAiTextException(
@@ -1506,21 +1892,14 @@ class AppController extends ChangeNotifier {
           profile: profile,
           doc: workingDoc,
           context: assembled,
-          config: _storyConfig,
+          config: config,
           guidance: workingDoc.adventureMode ? '' : cleanGuidance,
         );
       } else {
-        final naiInput = _storyConfig.model == NaiTextModel.glm46
-            ? StoryContextBuilder.formatGlm46ContinuationPrompt(
-                workingDoc,
-                assembled,
-                guidance: workingDoc.adventureMode ? '' : cleanGuidance,
-              )
-            : assembled.promptText;
         stream = _textService.generateStream(
           token: _novelAiToken,
-          input: naiInput,
-          config: _storyConfig,
+          input: assembled.promptText,
+          config: config,
         );
       }
 
@@ -1531,7 +1910,7 @@ class AppController extends ChangeNotifier {
       var lastEmitMs = 0;
       final sanitizer = StoryStreamSanitizer(existingStory: workingDoc.content);
 
-      await for (final rawChunk in stream) {
+      await for (final rawChunk in runner?.filter(stream) ?? stream) {
         if (_cancelStoryRequested) break;
         if (rawChunk.isEmpty) continue;
         final clean = sanitizer.addChunk(rawChunk);
@@ -1543,6 +1922,7 @@ class AppController extends ChangeNotifier {
           lastEmitMs = nowMs;
           if (!_applyStreamingStoryBuffer(
             workingDoc.id,
+            chapterId,
             appliedContent,
             buffer,
           )) {
@@ -1561,6 +1941,7 @@ class AppController extends ChangeNotifier {
       if (receivedAny) {
         if (!_applyStreamingStoryBuffer(
           workingDoc.id,
+          chapterId,
           appliedContent,
           buffer,
         )) {
@@ -1568,14 +1949,14 @@ class AppController extends ChangeNotifier {
         }
         final addedChars = (buffer.length - baseLen).clamp(0, 100000);
         if (addedChars > 0) {
-          if (_storyConfig.backend != StoryEngineBackend.customAi) {
+          if (!custom) {
             _priorityCheckedAt = null;
             _informationCheckedAt = null;
             unawaited(_loadAccountDetailsIfNeeded());
           }
-          final modelLabel = _storyConfig.backend == StoryEngineBackend.customAi
+          final modelLabel = custom
               ? (activeAiProfile?.model ?? 'custom-ai')
-              : _storyConfig.model.id;
+              : config.model.id;
           _storyEvents = [
             StoryUsageEvent(
               id: _uuid.v4(),
@@ -1592,12 +1973,14 @@ class AppController extends ChangeNotifier {
             ? '模型未返回新正文（若使用思考型模型，可能仅输出了思考过程，可调大续写长度或更换非思考模型重试）。'
             : 'Model returned empty prose. Try increasing length or retrying.';
       }
+      await runner?.finish(_cancelStoryRequested);
     } on NovelAiTextException catch (e) {
       _storyError = e.message;
       _storyNeedsSubscriptionHint = e.needsSubscription;
     } catch (e) {
       _storyError = e.toString();
     } finally {
+      await runner?.dispose();
       _isGeneratingStory = false;
       _cancelStoryRequested = false;
       if (!_disposed) notifyListeners();
@@ -1607,12 +1990,20 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  bool _applyStreamingStoryBuffer(String id, String previous, String content) {
+  bool _applyStreamingStoryBuffer(
+    String id,
+    String chapterId,
+    String previous,
+    String content,
+  ) {
     final idx = _stories.indexWhere((s) => s.id == id);
     // A late chunk must not recreate a deleted story or overwrite a newer edit.
     if (_disposed || idx < 0) return false;
     final current = _stories[idx];
-    if (current.content != previous) {
+    if ((chapterId.isEmpty
+            ? current.content
+            : current.book.editorText(chapterId)) !=
+        previous) {
       if (activeStory.id == id) {
         _storyError = strings.zh
             ? '正文已修改，已停止本次续写。'
@@ -1622,10 +2013,11 @@ class AppController extends ChangeNotifier {
     }
     if (content == previous) return true;
     _stories = List<StoryDocument>.of(_stories)
-      ..[idx] = current.copyWith(
-        content: content,
-        updatedAtMs: _nextEdit(current.updatedAtMs),
-      );
+      ..[idx] = editStoryText(
+        current,
+        chapterId,
+        content,
+      ).copyWith(updatedAtMs: _nextEdit(current.updatedAtMs));
     if (activeStory.id == id) _storyContentVersion++;
     notifyListeners();
     return true;
@@ -1644,6 +2036,8 @@ class AppController extends ChangeNotifier {
   /// live link back to the story so generated images can attach directly.
   void sendStoryExcerptToImageStudio(
     String excerpt, {
+    String? chapterId,
+    int? offset,
     bool setAsCover = false,
   }) {
     final trimmed = excerpt.trim();
@@ -1653,6 +2047,8 @@ class AppController extends ChangeNotifier {
       storyId: cur.id,
       storyTitle: cur.title,
       excerpt: trimmed,
+      chapterId: chapterId ?? activeChapterId,
+      offset: offset,
       setAsCover: setAsCover,
     );
     _pendingAiSourceText = trimmed;
@@ -1685,6 +2081,67 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Images from the picker, OS drag and clipboard follow one import path.
+  /// The book keeps a private original and never depends on the picker path.
+  Future<bool> insertStoryImages({
+    required StoryDocument target,
+    required String chapterId,
+    required int offset,
+    required List<Uint8List> images,
+  }) async {
+    if (images.isEmpty || images.length > 16) throw const FormatException();
+    final chapter = target.book.chapter(chapterId);
+    final selected = activeChapterId;
+    bool current() =>
+        !_disposed &&
+        !_isGeneratingStory &&
+        activeChapterId == selected &&
+        activeStory.id == target.id &&
+        identical(activeStory.book.chapters, target.book.chapters);
+    if (chapter == null || !current()) return false;
+    var total = 0;
+    for (final bytes in images) {
+      total += bytes.length;
+      if (total > StoryBookFiles.maxEpubBytes) throw const FormatException();
+      BookPicture.validate(bytes);
+    }
+    final assets = <StoryAsset>[];
+    for (final bytes in images) {
+      assets.add(await _storyAssets.save(bytes));
+    }
+    if (!current()) return false;
+    flushStoryEdits?.call();
+    if (!current()) return false;
+    final story = activeStory;
+    final stamp = _nextEdit(story.updatedAtMs);
+    final inserted = [
+      for (final (index, asset) in assets.indexed)
+        StoryIllustration(
+          id: _uuid.v4(),
+          chapterId: chapterId,
+          offset: offset.clamp(-1, chapter.text.length),
+          imagePath: asset.path,
+          assetHash: asset.hash,
+          createdAtMs: stamp - index,
+          updatedAtMs: stamp,
+        ),
+    ];
+    _pushStoryUndo(
+      story.book,
+      appended: inserted.map((e) => e.id).toSet(),
+      artOnly: true,
+    );
+    _lastStoryContinuationPrevContent = null;
+    updateActiveStory(
+      story.copyWith(
+        illustrations: [...inserted, ...story.illustrations],
+        updatedAtMs: stamp,
+      ),
+      immediatePersist: true,
+    );
+    return true;
+  }
+
   /// Attaches a local or cloud image to a Story as a scene illustration (and
   /// optionally as its cover), and optionally tags it under the "故事插图"
   /// gallery collection so Story & Gallery stay seamlessly connected.
@@ -1694,6 +2151,8 @@ class AppController extends ChangeNotifier {
     String cloudFileId = '',
     String caption = '',
     String excerpt = '',
+    String? chapterId,
+    int? offset,
     bool setAsCover = false,
     bool alsoAddToStoryCollection = true,
   }) {
@@ -1701,9 +2160,17 @@ class AppController extends ChangeNotifier {
     if (idx < 0) return null;
     if (imagePath.trim().isEmpty && cloudFileId.trim().isEmpty) return null;
 
-    final now = DateTime.now().millisecondsSinceEpoch;
     final story = _stories[idx];
+    final now = _nextEdit(max(story.updatedAtMs, story.coverUpdatedAtMs));
+    final chapter =
+        story.book.chapter(
+          chapterId ?? _storyProgress[storyId]?.chapterId ?? '',
+        ) ??
+        story.book.chapters.last;
     final ill = StoryIllustration(
+      chapterId: chapter.id,
+      offset: (offset ?? -1).clamp(-1, chapter.text.length),
+      updatedAtMs: now,
       id: _uuid.v4(),
       imagePath: imagePath.trim(),
       cloudFileId: cloudFileId.trim(),
@@ -1712,15 +2179,12 @@ class AppController extends ChangeNotifier {
       createdAtMs: now,
     );
     final nextList = [ill, ...story.illustrations];
-    final nextCover =
-        (setAsCover || story.coverImagePath.isEmpty) &&
-            imagePath.trim().isNotEmpty
-        ? imagePath.trim()
-        : story.coverImagePath;
+    final replaceCover = setAsCover || story.coverIllustration == null;
     final list = List<StoryDocument>.from(_stories);
     list[idx] = story.copyWith(
       illustrations: nextList,
-      coverImagePath: nextCover,
+      coverImagePath: replaceCover ? ill.imagePath : null,
+      coverIllustrationId: replaceCover ? ill.id : null,
       updatedAtMs: now,
     );
     _stories = list;
@@ -1759,34 +2223,72 @@ class AppController extends ChangeNotifier {
     final remaining = story.illustrations
         .where((i) => i.id != illustrationId)
         .toList();
-    var nextCover = story.coverImagePath;
-    if (removed != null && removed.imagePath == nextCover) {
-      nextCover = remaining
-          .map((i) => i.imagePath)
-          .firstWhere((p) => p.isNotEmpty, orElse: () => '');
-    }
-    final list = List<StoryDocument>.from(_stories);
-    list[idx] = story.copyWith(
-      illustrations: remaining,
-      coverImagePath: nextCover,
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    if (removed == null) return;
+    final now = _nextEdit(
+      max(story.updatedAtMs, max(removed.updatedAtMs, story.coverUpdatedAtMs)),
     );
-    _stories = list;
+    final cover = story.isCover(removed)
+        ? remaining.firstOrNull
+        : story.coverIllustration;
+    _replaceStoryArt(
+      idx,
+      story.copyWith(
+        illustrations: remaining,
+        deletedIllustrations: {
+          ...story.deletedIllustrations,
+          illustrationId: now,
+        },
+        coverImagePath: cover?.imagePath ?? '',
+        coverIllustrationId: cover?.id ?? '',
+        updatedAtMs: now,
+      ),
+    );
+  }
+
+  void _replaceStoryArt(int index, StoryDocument doc) {
+    _stories = List.of(_stories)..[index] = doc;
     notifyListeners();
     unawaited(_persist());
   }
 
-  void setStoryCoverImage(String storyId, String imagePath) {
+  void setStoryCoverIllustration(String storyId, String illustrationId) {
     final idx = _stories.indexWhere((s) => s.id == storyId);
     if (idx < 0) return;
-    final list = List<StoryDocument>.from(_stories);
-    list[idx] = list[idx].copyWith(
-      coverImagePath: imagePath.trim(),
-      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    final story = _stories[idx];
+    final image = story.illustrations
+        .where((i) => i.id == illustrationId)
+        .firstOrNull;
+    if (image == null && illustrationId.isNotEmpty ||
+        story.coverIllustrationId == illustrationId) {
+      return;
+    }
+    _replaceStoryArt(
+      idx,
+      story.copyWith(
+        coverImagePath: image?.imagePath ?? '',
+        coverIllustrationId: illustrationId,
+        updatedAtMs: _nextEdit(max(story.updatedAtMs, story.coverUpdatedAtMs)),
+      ),
     );
-    _stories = list;
-    notifyListeners();
-    unawaited(_persist());
+  }
+
+  void setStoryCoverImage(String storyId, String imagePath) {
+    final path = imagePath.trim();
+    final story = _stories.where((s) => s.id == storyId).firstOrNull;
+    if (story == null) return;
+    final image = story.illustrations
+        .where((i) => i.imagePath == path)
+        .firstOrNull;
+    if (path.isEmpty || image != null) {
+      setStoryCoverIllustration(storyId, path.isEmpty ? '' : image!.id);
+    } else {
+      attachImageToStory(
+        storyId: storyId,
+        imagePath: path,
+        setAsCover: true,
+        alsoAddToStoryCollection: false,
+      );
+    }
   }
 
   /// Imports a Snippet (including any default outfit/accessory branches) from
@@ -1894,8 +2396,42 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setGenerationDefaults(GenerationConfig config, {bool debounce = false}) {
+    _generationDefaults = GenerationDefaults.fromConfig(
+      config,
+      updatedAt: _nextEdit(_generationDefaults.updatedAt),
+    );
+    notifyListeners();
+    if (debounce) {
+      _schedulePersist();
+    } else {
+      unawaited(_persist());
+    }
+  }
+
+  void resetGenerationDefaults() =>
+      setGenerationDefaults(const GenerationConfig());
+
+  void applyGenerationDefaults() {
+    _captureUndo(strings.zh ? '应用生图启动默认项' : 'Apply generation defaults');
+    updateConfig(_generationDefaults.applyTo(_config));
+  }
+
   void updateConfig(GenerationConfig next, {bool syncBlocksFromRaw = false}) {
+    // Keep the complete draft when switching models. A lower model limit
+    // must not cut off roles, and Medium only suspends negative prompting.
+    if (_config.isV5Medium &&
+        next.isV5Medium &&
+        (next.negativePrompt != _config.negativePrompt ||
+            next.ucPreset != _config.ucPreset)) {
+      next = next.copyWith(
+        negativePrompt: _config.negativePrompt,
+        ucPreset: _config.ucPreset,
+      );
+    }
+    final rolesChanged = !identical(next.characters, _config.characters);
     _config = next;
+    if (rolesChanged) _rebuildCharacterBlocksFromConfig();
     if (syncBlocksFromRaw) {
       _syncRawToSingleBlockIfNeeded(next.prompt);
     }
@@ -2042,6 +2578,8 @@ class AppController extends ChangeNotifier {
   void removeCharacterPromptBlock(int charIndex, String blockId) {
     _ensureCharacterBlocksAligned();
     if (charIndex < 0 || charIndex >= _characterPromptBlocks.length) return;
+    if (!_characterPromptBlocks[charIndex].any((b) => b.id == blockId)) return;
+    _captureUndo(strings.t('移除角色积木块', 'Remove character block'));
     _characterPromptBlocks[charIndex] = _characterPromptBlocks[charIndex]
         .where((b) => b.id != blockId)
         .toList();
@@ -2112,6 +2650,8 @@ class AppController extends ChangeNotifier {
   }
 
   void removePromptBlock(String id) {
+    if (!_promptBlocks.any((b) => b.id == id)) return;
+    _captureUndo(strings.t('移除积木块', 'Remove block'));
     _promptBlocks = _promptBlocks.where((b) => b.id != id).toList();
     _syncBlocksToConfig();
     notifyListeners();
@@ -2128,25 +2668,59 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addCharacter() {
-    if (_config.characters.length >= 6) return;
-    final nextIndex = _config.characters.length;
-    final pos = CharacterStage2D.defaultPositionFor(nextIndex);
+  String get mediumNegativeNotice => strings.t(
+    'V5 Medium 已停用负面词和负面预设。切回 High 可恢复使用。',
+    'V5 Medium pauses negative prompts and presets. Switch to High to use them again.',
+  );
+
+  String get characterLimitNotice {
+    final model = _config.model;
+    if (!model.isV4Family) {
+      return strings.t(
+        '独立角色需要 V4 或更高版本。请切换模型或移除角色。',
+        'Character prompts require V4 or later. Switch models or remove the roles.',
+      );
+    }
+    return strings.t(
+      '${model.shortLabel} 最多支持 ${model.maxCharacters} 个角色。请减少角色或切换模型。',
+      '${model.shortLabel} supports up to ${model.maxCharacters} characters. Remove roles or switch models.',
+    );
+  }
+
+  void _appendCharacter(
+    List<CharacterPrompt> existing, {
+    AiRoleResult? aiRole,
+  }) {
+    final nextIndex = existing.length;
     // If adding Role #2 while Role #1 is still at center (50, 50), gently shift
     // Role #1 to (30, 50) so Role #1 and Role #2 sit cleanly side by side.
-    final existing = List<CharacterPrompt>.from(_config.characters);
     if (nextIndex == 1 &&
-        existing.length == 1 &&
         existing.first.x == 50.0 &&
         existing.first.y == 50.0) {
       existing[0] = existing[0].copyWith(x: 30.0, y: 50.0);
     }
-    _config = _config.copyWith(
-      characters: [
-        ...existing,
-        CharacterPrompt(name: '角色 #${nextIndex + 1}', x: pos.x, y: pos.y),
-      ],
+    final pos = CharacterStage2D.defaultPositionFor(
+      nextIndex,
+      existing: existing,
     );
+    existing.add(
+      CharacterPrompt(
+        name:
+            aiRole?.name ??
+            strings.t('角色 #${nextIndex + 1}', 'Role #${nextIndex + 1}'),
+        prompt: aiRole?.prompt ?? '',
+        negative: aiRole?.negative ?? '',
+        x: pos.x,
+        y: pos.y,
+      ),
+    );
+  }
+
+  void addCharacter() {
+    if (_config.characters.length >= _config.model.maxCharacters) return;
+    final existing = List<CharacterPrompt>.from(_config.characters);
+    _appendCharacter(existing);
+    _config = _config.copyWith(characters: existing);
     _characterPromptBlocks = [..._characterPromptBlocks, []];
     _activeCharacterIndex = _config.characters.length - 1;
     notifyListeners();
@@ -2159,7 +2733,9 @@ class AppController extends ChangeNotifier {
   }) {
     if (index < 0 || index >= _config.characters.length) return;
     final list = List<CharacterPrompt>.from(_config.characters);
-    list[index] = updated;
+    list[index] = _config.isV5Medium
+        ? updated.copyWith(negative: list[index].negative)
+        : updated;
     _config = _config.copyWith(characters: list);
     if (syncBlocksFromRaw) {
       _syncRawToSingleCharacterBlockIfNeeded(index, updated.prompt);
@@ -2210,18 +2786,32 @@ class AppController extends ChangeNotifier {
 
   // ---- Image Generation & Auto-Save ----
 
-  Future<List<GeneratedImageResult>> generateImages() async {
+  Future<List<GeneratedImageResult>> generateImages() => _runImageBatch();
+
+  Future<List<GeneratedImageResult>> runImageTool(ImageEditRequest request) =>
+      _runImageBatch(edit: request);
+
+  Future<List<GeneratedImageResult>> _runImageBatch({
+    ImageEditRequest? edit,
+  }) async {
     if (_isGenerating) return const [];
-    if (_useBlocksMode) {
+    if (edit == null && _useBlocksMode) {
       _syncBlocksToConfig();
     }
 
-    final snapshotConfig = _config;
+    final snapshotConfig = edit?.effective ?? _config;
+    final images = edit?.inputs ?? _studioImages;
+    final service = _imageService;
+    final token = _novelAiToken;
+    final beforeEncodings = vibeCache.newEncodings;
     final usageAtStart = subscriptionStale ? null : _subscription?.usage;
     final isOpus =
         _subscription?.tier == SubscriptionTier.opus &&
         (_subscription?.active ?? false);
-    final useClientQueue = snapshotConfig.usesClientQueueBatch(isOpus: isOpus);
+    final useClientQueue =
+        edit == null &&
+        images.active.isEmpty &&
+        snapshotConfig.usesClientQueueBatch(isOpus: isOpus);
 
     _isGenerating = true;
     _generationError = null;
@@ -2269,6 +2859,15 @@ class AppController extends ChangeNotifier {
     }
 
     try {
+      final problem = edit == null
+          ? images.problem(snapshotConfig, strings.zh)
+          : edit.problem(strings.zh);
+      if (problem != null) throw NovelAiApiException(problem);
+      if (edit == null &&
+          snapshotConfig.characters.length >
+              snapshotConfig.model.maxCharacters) {
+        throw NovelAiApiException(characterLimitNotice);
+      }
       if (useClientQueue) {
         // Sequential client-side single-image requests so every image stays
         // Opus unlimited free (0 Anlas), showing each result live as it finishes!
@@ -2282,7 +2881,7 @@ class AppController extends ChangeNotifier {
             seed: snapshotConfig.seed != null ? snapshotConfig.seed! + i : null,
             clearSeed: snapshotConfig.seed == null,
           );
-          final oneList = await _imageService.generate(
+          final oneList = await service.generate(
             token: _novelAiToken,
             config: singleCfg,
           );
@@ -2297,10 +2896,17 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         }
       } else {
-        final results = await _imageService.generate(
-          token: _novelAiToken,
-          config: snapshotConfig,
-        );
+        final results = edit != null
+            ? await service.editImage(
+                token: token,
+                request: edit,
+                zh: strings.zh,
+              )
+            : await service.generate(
+                token: token,
+                config: snapshotConfig,
+                images: images,
+              );
         for (var i = 0; i < results.length; i++) {
           finalResults.add(await archiveAndStore(results[i], i));
         }
@@ -2312,12 +2918,20 @@ class AppController extends ChangeNotifier {
       }
 
       if (finalResults.isNotEmpty) {
-        final estimatedCost = useClientQueue
+        final estimatedCost = edit != null
+            ? edit.estimate(
+                isOpus: isOpus,
+                usage: usageAtStart,
+                newEncodings: vibeCache.newEncodings - beforeEncodings,
+              )
+            : useClientQueue
             ? 0
             : NovelAiImageService.estimateAnlasCost(
                 snapshotConfig,
                 isOpus: isOpus,
                 usage: usageAtStart,
+                images: images,
+                newEncodings: vibeCache.newEncodings - beforeEncodings,
               );
         _usageEvents = [
           UsageEvent(
@@ -2325,7 +2939,9 @@ class AppController extends ChangeNotifier {
             timestampMs: DateTime.now().millisecondsSinceEpoch,
             count: finalResults.length,
             cost: estimatedCost,
-            modelId: snapshotConfig.resolvedApiModelId,
+            modelId: edit != null
+                ? finalResults.first.modelId
+                : snapshotConfig.resolvedApiModelId,
           ),
           ..._usageEvents,
         ];
@@ -2339,6 +2955,21 @@ class AppController extends ChangeNotifier {
           unawaited(refreshGallery());
         }
       }
+      if (!_disposed &&
+          token == _novelAiToken &&
+          !_cancelBatchRequested &&
+          finalResults.isNotEmpty &&
+          (finalResults.length > 1 || snapshotConfig.nSamples > 1) &&
+          (_localPreferences.notifications || _localPreferences.sound)) {
+        unawaited(
+          WindowChrome.notifyGenerationComplete(
+            zh: strings.zh,
+            count: finalResults.length,
+            notify: _localPreferences.notifications,
+            sound: _localPreferences.sound,
+          ),
+        );
+      }
       return finalResults;
     } catch (e) {
       if (finalResults.isNotEmpty) {
@@ -2348,7 +2979,9 @@ class AppController extends ChangeNotifier {
             timestampMs: DateTime.now().millisecondsSinceEpoch,
             count: finalResults.length,
             cost: useClientQueue ? 0 : null,
-            modelId: snapshotConfig.resolvedApiModelId,
+            modelId: edit != null
+                ? finalResults.first.modelId
+                : snapshotConfig.resolvedApiModelId,
           ),
           ..._usageEvents,
         ];
@@ -2358,6 +2991,9 @@ class AppController extends ChangeNotifier {
         }
       }
       _generationError = e.toString();
+      if (vibeCache.newEncodings > beforeEncodings && token == _novelAiToken) {
+        unawaited(refreshSubscription(silent: true));
+      }
       rethrow;
     } finally {
       _isGenerating = false;
@@ -3070,16 +3706,17 @@ class AppController extends ChangeNotifier {
 
   /// Inserts snippets into Studio, routing base positive/negative and character
   /// positive/negative automatically and preserving independent PromptBlocks.
+  /// Returns -1 if the entire selection was rejected before editing the draft.
   int applySnippetsToStudio({
     required List<Snippet> items,
     Map<String, double> weights = const {},
     required bool replace,
     int? targetCharacterIndex,
     bool createNewCharacter = false,
+    ValueChanged<String>? onRejected,
   }) {
     final desiredIdx = targetCharacterIndex ?? activeCharacterIndex;
     if (items.isEmpty) return desiredIdx;
-    _captureUndo('应用词块 (${items.length} 项)');
 
     final posItems = items
         .where((s) => s.target == SnippetTarget.positive)
@@ -3093,6 +3730,23 @@ class AppController extends ChangeNotifier {
     final charNegItems = items
         .where((s) => s.target == SnippetTarget.characterNegative)
         .toList();
+
+    if (_config.isV5Medium &&
+        (negItems.isNotEmpty || charNegItems.isNotEmpty)) {
+      onRejected?.call(mediumNegativeNotice);
+      return -1;
+    }
+    final hasCharacters = charItems.isNotEmpty || charNegItems.isNotEmpty;
+    final resolvedCharIdx = createNewCharacter
+        ? _config.characters.length
+        : desiredIdx;
+    if (hasCharacters &&
+        (resolvedCharIdx < 0 ||
+            resolvedCharIdx >= _config.model.maxCharacters)) {
+      onRejected?.call(characterLimitNotice);
+      return -1;
+    }
+    _captureUndo('应用词块 (${items.length} 项)');
 
     if (posItems.isNotEmpty) {
       final newBlocks = posItems.asMap().entries.map((e) {
@@ -3127,28 +3781,16 @@ class AppController extends ChangeNotifier {
       );
     }
 
-    var resolvedCharIdx = desiredIdx;
-    if (charItems.isNotEmpty || charNegItems.isNotEmpty) {
+    if (hasCharacters) {
       final roles = List<CharacterPrompt>.from(_config.characters);
       _ensureCharacterBlocksAligned();
       final blockLists = _characterPromptBlocks
           .map((l) => List<PromptBlock>.from(l))
           .toList();
 
-      if (createNewCharacter || roles.isEmpty) {
-        if (roles.length < 6) {
-          roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
-          blockLists.add([]);
-          resolvedCharIdx = roles.length - 1;
-        } else {
-          resolvedCharIdx = roles.length - 1;
-        }
-      } else {
-        while (roles.length <= resolvedCharIdx && roles.length < 6) {
-          roles.add(CharacterPrompt(name: '角色 #${roles.length + 1}'));
-          blockLists.add([]);
-        }
-        resolvedCharIdx = resolvedCharIdx.clamp(0, roles.length - 1);
+      while (roles.length <= resolvedCharIdx) {
+        _appendCharacter(roles);
+        blockLists.add([]);
       }
 
       var role = roles[resolvedCharIdx];
@@ -3346,34 +3988,72 @@ class AppController extends ChangeNotifier {
     required String fileName,
     String? group,
   }) {
-    final parts = PromptTools.splitPromptParts(meta.prompt);
     final name = fileName
         .replaceFirst(RegExp(r'\.png$', caseSensitive: false), '')
         .trim();
     return upsertPreset(
-      Preset(
-        id: '',
+      _pngPreset(
+        meta,
         name: name.isEmpty ? strings.t('PNG 预设', 'PNG Preset') : name,
         group: group,
-        style: parts.style,
-        prompt: parts.prompt,
-        quality: parts.quality,
-        negative: meta.negative,
-        model: meta.modelLabel,
-        width: meta.width,
-        height: meta.height,
-        steps: meta.steps,
-        guidance: meta.scale,
-        sampler: meta.sampler,
-        seed: meta.seed,
-        useCoords: meta.useCoords,
-        roles: meta.characters,
       ),
     );
   }
 
+  // Imported captions can be order-sensitive. Keep the editor's split
+  // sections, but do not reorder tags or change separators when applying.
+  String? _originalIfRegrouped(String source, SplitPromptParts parts) {
+    final joined = [
+      parts.style,
+      parts.prompt,
+      parts.quality,
+    ].where((part) => part.isNotEmpty).join(',\n');
+    return source.trim() == joined ? null : source.trim();
+  }
+
+  Preset _pngPreset(ParsedPngMeta meta, {String name = '', String? group}) {
+    final parts = PromptTools.splitPromptParts(meta.prompt);
+    // Whitelist generation settings only. Image bytes and reference data in
+    // rawComment never enter a preset, a portable backup or Drive sync.
+    return Preset(
+      id: '',
+      name: name,
+      group: group,
+      style: parts.style,
+      prompt: parts.prompt,
+      quality: parts.quality,
+      originalPrompt: _originalIfRegrouped(meta.prompt, parts),
+      negative: meta.negative,
+      model: meta.modelLabel,
+      v5Effort: meta.v5Effort,
+      v5Quality: meta.v5Quality,
+      transparentBackground: meta.transparentBackground,
+      img2img: meta.img2img,
+      width: meta.width,
+      height: meta.height,
+      steps: meta.steps,
+      guidance: meta.scale,
+      sampler: meta.sampler,
+      noiseSchedule: meta.noiseSchedule,
+      cfgRescale: meta.cfgRescale,
+      nSamples: meta.nSamples,
+      seed: meta.seed,
+      qualityToggle: meta.qualityToggle,
+      ucPreset: meta.ucPreset,
+      smea: meta.smea,
+      smeaDyn: meta.smeaDyn,
+      varietyPlus: meta.varietyPlus,
+      useCoords: meta.useCoords,
+      roles: meta.characters,
+      clearWhenEmpty: {
+        if (meta.hasPrompt) PresetField.prompt,
+        if (meta.hasNegative) PresetField.negative,
+        if (meta.hasCharacters) PresetField.roles,
+      },
+    );
+  }
+
   Preset createPresetFromStudio({required String name, String? group}) {
-    if (_useBlocksMode) _syncBlocksToConfig();
     final parts = PromptTools.splitPromptParts(_config.prompt);
     final now = DateTime.now().millisecondsSinceEpoch;
     final p = Preset(
@@ -3383,18 +4063,31 @@ class AppController extends ChangeNotifier {
       style: parts.style,
       prompt: parts.prompt,
       quality: parts.quality,
+      originalPrompt: _originalIfRegrouped(_config.prompt, parts),
       negative: _config.negativePrompt,
       model: _config.model.id,
+      v5Effort: _config.v5Effort,
+      v5Quality: _config.v5Quality,
+      transparentBackground: _config.transparentBackground,
+      img2img: _config.img2img,
       width: _config.width,
       height: _config.height,
       steps: _config.steps,
       guidance: _config.scale,
       sampler: _config.sampler.id,
+      noiseSchedule: _config.noiseSchedule,
+      cfgRescale: _config.cfgRescale,
+      nSamples: _config.nSamples,
+      batchMode: _config.batchMode,
       seed: _config.seed,
       qualityToggle: _config.qualityToggle,
       ucPreset: _config.ucPreset,
+      smea: _config.smea,
+      smeaDyn: _config.smeaDyn,
+      varietyPlus: _config.varietyPlus,
       useCoords: _config.useCoords,
       roles: _config.characters,
+      clearWhenEmpty: PresetField.values.toSet(),
       createdAt: now,
       updatedAt: now,
     );
@@ -3432,73 +4125,13 @@ class AppController extends ChangeNotifier {
   }) {
     _captureUndo('应用预设：${preset.name}');
     _activePresetName = preset.name;
-
-    if (applyPrompt) {
-      final blocks = <PromptBlock>[];
-      if (preset.style.trim().isNotEmpty) {
-        blocks.add(
-          PromptBlock(
-            id: _uuid.v4(),
-            title: '画风',
-            content: preset.style.trim(),
-            colorIndex: 1,
-          ),
-        );
-      }
-      if (preset.prompt.trim().isNotEmpty) {
-        blocks.add(
-          PromptBlock(
-            id: _uuid.v4(),
-            title: '主体',
-            content: preset.prompt.trim(),
-            colorIndex: 0,
-          ),
-        );
-      }
-      if (preset.quality.trim().isNotEmpty) {
-        blocks.add(
-          PromptBlock(
-            id: _uuid.v4(),
-            title: '质量词',
-            content: preset.quality.trim(),
-            colorIndex: 2,
-          ),
-        );
-      }
-      _promptBlocks = blocks;
-      _syncBlocksToConfig();
-    }
-
-    if (applyNegative && preset.negative.trim().isNotEmpty) {
-      _config = _config.copyWith(negativePrompt: preset.negative.trim());
-    }
-    if (applyRoles && preset.roles.isNotEmpty) {
-      _config = _config.copyWith(
-        characters: List<CharacterPrompt>.from(preset.roles),
-        useCoords: preset.useCoords,
-      );
-      _rebuildCharacterBlocksFromConfig();
-    }
-    if (applyParams) {
-      _config = _config.copyWith(
-        model: preset.model.isNotEmpty
-            ? NaiModel.fromIdOrLabel(preset.model)
-            : _config.model,
-        width: preset.width ?? _config.width,
-        height: preset.height ?? _config.height,
-        steps: preset.steps ?? _config.steps,
-        scale: preset.guidance ?? _config.scale,
-        sampler: preset.sampler.isNotEmpty
-            ? NaiSampler.fromIdOrLabel(preset.sampler)
-            : _config.sampler,
-        seed: preset.seed,
-        clearSeed: preset.seed == null,
-        qualityToggle: preset.qualityToggle ?? _config.qualityToggle,
-        ucPreset: preset.ucPreset ?? _config.ucPreset,
-      );
-    }
-
-    notifyListeners();
+    _applyPreset(
+      preset,
+      applyPrompt: applyPrompt,
+      applyNegative: applyNegative,
+      applyRoles: applyRoles,
+      applyParams: applyParams,
+    );
   }
 
   void importMetadataToStudio(
@@ -3507,67 +4140,102 @@ class AppController extends ChangeNotifier {
     bool applyParams = true,
   }) {
     _captureUndo('导入 PNG 元数据');
-    if (applyPrompt) {
-      if (meta.prompt.trim().isNotEmpty) {
-        final parts = PromptTools.splitPromptParts(meta.prompt);
-        final blocks = <PromptBlock>[];
-        if (parts.style.isNotEmpty) {
-          blocks.add(
-            PromptBlock(
-              id: _uuid.v4(),
-              title: '画风',
-              content: parts.style,
-              colorIndex: 1,
-            ),
-          );
-        }
-        if (parts.prompt.isNotEmpty) {
-          blocks.add(
-            PromptBlock(
-              id: _uuid.v4(),
-              title: '主体',
-              content: parts.prompt,
-              colorIndex: 0,
-            ),
-          );
-        }
-        if (parts.quality.isNotEmpty) {
-          blocks.add(
-            PromptBlock(
-              id: _uuid.v4(),
-              title: '质量词',
-              content: parts.quality,
-              colorIndex: 2,
-            ),
-          );
-        }
-        _promptBlocks = blocks;
-        _syncBlocksToConfig();
-      }
-      if (meta.negative.trim().isNotEmpty) {
-        _config = _config.copyWith(negativePrompt: meta.negative.trim());
-      }
-      if (meta.characters.isNotEmpty) {
-        _config = _config.copyWith(
-          characters: List<CharacterPrompt>.from(meta.characters),
-          useCoords: meta.useCoords,
+    _applyPreset(
+      _pngPreset(meta),
+      applyPrompt: applyPrompt,
+      applyNegative: applyPrompt,
+      applyRoles: applyPrompt,
+      applyParams: applyParams,
+    );
+  }
+
+  void _applyPreset(
+    Preset preset, {
+    required bool applyPrompt,
+    required bool applyNegative,
+    required bool applyRoles,
+    required bool applyParams,
+  }) {
+    if (applyPrompt &&
+        (preset.combinedPositive.isNotEmpty ||
+            preset.clears(PresetField.prompt))) {
+      final blocks = <PromptBlock>[];
+      void addBlock(String title, String text, int color) {
+        if (text.trim().isEmpty) return;
+        blocks.add(
+          PromptBlock(
+            id: _uuid.v4(),
+            title: title,
+            content: text.trim(),
+            colorIndex: color,
+          ),
         );
-        _rebuildCharacterBlocksFromConfig();
       }
+
+      if (preset.originalPrompt != null) {
+        addBlock(
+          strings.t('原始提示词', 'Original prompt'),
+          preset.originalPrompt!,
+          0,
+        );
+      } else {
+        addBlock(strings.t('画风', 'Style'), preset.style, 1);
+        addBlock(strings.t('主体', 'Subject'), preset.prompt, 0);
+        addBlock(strings.t('质量词', 'Quality'), preset.quality, 2);
+      }
+      _promptBlocks = blocks;
+      _syncBlocksToConfig();
+    }
+    if (applyNegative &&
+        (preset.negative.trim().isNotEmpty ||
+            preset.clears(PresetField.negative))) {
+      _config = _config.copyWith(negativePrompt: preset.negative.trim());
+    }
+    if (applyRoles &&
+        (preset.roles.isNotEmpty || preset.clears(PresetField.roles))) {
+      _config = _config.copyWith(
+        characters: List<CharacterPrompt>.from(preset.roles),
+        useCoords: preset.useCoords,
+      );
+      _rebuildCharacterBlocksFromConfig();
     }
     if (applyParams) {
+      final model = preset.model.isEmpty
+          ? null
+          : NaiModel.fromIdOrLabel(preset.model);
+      final effort =
+          preset.v5Effort ??
+          (model?.isV5 == true
+              ? (preset.model.toLowerCase().contains('medium')
+                    ? V5Effort.medium
+                    : V5Effort.high)
+              : null);
       _config = _config.copyWith(
-        model: meta.modelLabel.isNotEmpty
-            ? NaiModel.fromIdOrLabel(meta.modelLabel)
-            : _config.model,
-        width: meta.width ?? _config.width,
-        height: meta.height ?? _config.height,
-        steps: meta.steps ?? _config.steps,
-        scale: meta.scale ?? _config.scale,
-        sampler: meta.sampler.isNotEmpty
-            ? NaiSampler.fromIdOrLabel(meta.sampler)
-            : _config.sampler,
-        seed: meta.seed,
+        model: model,
+        v5Effort: effort,
+        v5Quality: preset.v5Quality,
+        transparentBackground: preset.transparentBackground,
+        img2img: preset.img2img,
+        clearImg2Img:
+            preset.img2img == null && preset.clears(PresetField.img2img),
+        width: preset.width,
+        height: preset.height,
+        steps: preset.steps,
+        scale: preset.guidance,
+        sampler: preset.sampler.isEmpty
+            ? null
+            : NaiSampler.fromIdOrLabel(preset.sampler),
+        noiseSchedule: preset.noiseSchedule,
+        cfgRescale: preset.cfgRescale,
+        nSamples: preset.nSamples,
+        batchMode: preset.batchMode,
+        seed: preset.seed,
+        clearSeed: preset.seed == null && preset.clears(PresetField.seed),
+        qualityToggle: preset.qualityToggle,
+        ucPreset: preset.ucPreset,
+        smea: preset.smea,
+        smeaDyn: preset.smeaDyn,
+        varietyPlus: preset.varietyPlus,
       );
     }
     notifyListeners();
@@ -3634,8 +4302,9 @@ class AppController extends ChangeNotifier {
         mode: mode,
         style: style,
         syntax: syntax,
-        includeNegative: includeNegative,
-        splitCharacters: splitCharacters,
+        includeNegative: includeNegative && !_config.isV5Medium,
+        splitCharacters: splitCharacters && _config.model.isV4Family,
+        maxCharacters: _config.model.maxCharacters,
         currentDraft: mode == AiConvertMode.refine ? _config : null,
       );
       _aiHistory.insert(0, result);
@@ -3649,7 +4318,24 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void applyAiResultToStudio(AiConvertResult result, {required bool replace}) {
+  /// A failed conversion insert must leave the current draft and undo intact.
+  String? applyAiResultToStudio(
+    AiConvertResult result, {
+    required bool replace,
+  }) {
+    if (result.roles.isNotEmpty &&
+        result.roles.length + (replace ? 0 : _config.characters.length) >
+            _config.model.maxCharacters) {
+      return characterLimitNotice;
+    }
+    if (_config.isV5Medium &&
+        (result.negative.trim().isNotEmpty ||
+            result.roles.any((r) => r.negative.trim().isNotEmpty) ||
+            (replace &&
+                result.roles.isNotEmpty &&
+                _config.characters.any((r) => r.negative.trim().isNotEmpty)))) {
+      return mediumNegativeNotice;
+    }
     _captureUndo('应用 AI 转换结果');
     if (result.positive.trim().isNotEmpty) {
       final block = PromptBlock(
@@ -3669,23 +4355,21 @@ class AppController extends ChangeNotifier {
       );
     }
     if (result.roles.isNotEmpty) {
-      final converted = result.roles
-          .map(
-            (r) => CharacterPrompt(
-              name: r.name,
-              prompt: r.prompt,
-              negative: r.negative,
-            ),
-          )
-          .toList();
-      _config = _config.copyWith(
-        characters: replace
-            ? converted
-            : [..._config.characters, ...converted].take(6).toList(),
-      );
-      _rebuildCharacterBlocksFromConfig();
+      final roles = replace
+          ? <CharacterPrompt>[]
+          : List<CharacterPrompt>.from(_config.characters);
+      for (final role in result.roles) {
+        _appendCharacter(roles, aiRole: role);
+      }
+      _config = _config.copyWith(characters: roles);
+      if (replace) {
+        _rebuildCharacterBlocksFromConfig();
+      } else {
+        _ensureCharacterBlocksAligned();
+      }
     }
     notifyListeners();
+    return null;
   }
 
   // ---- Archive & Gallery ----
@@ -3978,6 +4662,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<Directory?> _resolveThumbCacheDir() async {
+    if (_localPreferences.diskCacheMiB == 0) return null;
     if (_thumbCacheDirResolved) return _thumbCacheDir;
     _thumbCacheDirResolved = true;
     try {
@@ -4139,7 +4824,10 @@ class AppController extends ChangeNotifier {
         if (dir != null && !_removedCloudIds.contains(img.id)) {
           final file = File(p.join(dir.path, _safeThumbFileName(key)));
           unawaited(
-            file.writeAsBytes(bytes, flush: false).catchError((_) => file),
+            file
+                .writeAsBytes(bytes, flush: false)
+                .then<void>((_) => _scheduleCacheTrim())
+                .catchError((_) {}),
           );
         }
       }
@@ -4718,6 +5406,10 @@ class AppController extends ChangeNotifier {
 
   AppPersistedState _syncState() => AppPersistedState(
     drive: _drive,
+    workflow: _drive.syncConfig ? _workflow : const WorkflowPreferences(),
+    generationDefaults: _drive.syncConfig
+        ? _generationDefaults
+        : const GenerationDefaults(),
     archive: _archive,
     snippets: _drive.syncConfig ? List.of(_snippets) : const [],
     categories: _drive.syncConfig ? List.of(_categories) : const [],
@@ -4772,6 +5464,8 @@ class AppController extends ChangeNotifier {
       start.conflictPolicy == _drive.conflictPolicy;
 
   static String _syncContents(AppPersistedState state) => jsonEncode([
+    state.workflow.toJson(),
+    state.generationDefaults.toJson(),
     state.presets,
     state.snippets,
     state.categories,
@@ -4791,6 +5485,8 @@ class AppController extends ChangeNotifier {
   ]);
 
   void _applyDriveConfiguration(AppPersistedState next) {
+    _workflow = next.workflow;
+    _generationDefaults = next.generationDefaults;
     _presets = List.of(next.presets);
     _snippets = List.of(next.snippets);
     _categories = List.of(next.categories);
@@ -4812,6 +5508,10 @@ class AppController extends ChangeNotifier {
       _activeStoryId = _stories.first.id;
     }
     if (oldStory?.id != _activeStoryId ||
+        oldStory?.updatedAtMs != activeStory.updatedAtMs ||
+        oldStory?.title != activeStory.title ||
+        oldStory?.memory != activeStory.memory ||
+        oldStory?.authorsNote != activeStory.authorsNote ||
         oldStory?.content != activeStory.content) {
       _clearStoryUndoHistory();
       _storyContentVersion++;
@@ -4932,6 +5632,7 @@ class AppController extends ChangeNotifier {
       }
       if (start.syncConfig) {
         _reconcileGalleryImageCollectionKeys();
+        flushStoryEdits?.call();
       }
       final local = _syncState();
       final plan = DriveSyncPlan(
@@ -4993,6 +5694,7 @@ class AppController extends ChangeNotifier {
       final baseline = _syncContents(local);
       bool unchanged() {
         if (!sameSession()) return false;
+        if (start.syncConfig) flushStoryEdits?.call();
         if (_syncContents(_syncState()) == baseline) return true;
         _driveStatusMessage = strings.zh
             ? '同步期间本地数据有变化，已保留本地修改，请重新同步。'
@@ -5015,9 +5717,13 @@ class AppController extends ChangeNotifier {
         }
         if (!unchanged()) return skipped;
       }
+      final missingImages = start.syncConfig
+          ? await _syncStoryPictures(next.stories, start)
+          : 0;
+      if (!unchanged()) return skipped;
       final payload = _storage.buildPortableBackupJson(next);
       final saved = await _driveService.writeSyncSnapshot(
-        config: batch.updatedConfig,
+        config: _drive.copyWith(deviceId: batch.updatedConfig.deviceId),
         fileId: batch.fileId,
         localPayloadJson: payload,
       );
@@ -5066,6 +5772,11 @@ class AppController extends ChangeNotifier {
               ? 'Drive 同步成功，但未能完整保存本机同步历史。'
               : 'Drive synced, but local history could not be fully saved.';
         }
+      }
+      if (missingImages > 0 && !_disposed) {
+        _driveStatusMessage = strings.zh
+            ? '正文已同步。$missingImages 张故事图片暂不可用，请检查原图或网络后重新同步。'
+            : 'Text synced. $missingImages story images unavailable. Check the originals or connection and sync again.';
       }
       return DriveSyncResult(
         pulledPresets: result.presets,
@@ -5754,6 +6465,8 @@ class AppController extends ChangeNotifier {
   String exportBackupJson() {
     return _storage.buildPortableBackupJson(
       AppPersistedState(
+        workflow: _workflow,
+        generationDefaults: _generationDefaults,
         themePreset: _themePreset,
         language: _language,
         sidebarExpanded: _sidebarExpanded,
@@ -5779,6 +6492,10 @@ class AppController extends ChangeNotifier {
 
   BackupImportSummary importBackupJson(String rawJson) {
     final parsed = _storage.parseBackupJson(rawJson);
+    _workflow = WorkflowPreferences.latest(_workflow, parsed.workflow);
+    if (parsed.generationDefaults.updatedAt > _generationDefaults.updatedAt) {
+      _generationDefaults = parsed.generationDefaults;
+    }
 
     final existingPresetIds = _presets.map((e) => e.id).toSet();
     final mergedPresets = [..._presets];

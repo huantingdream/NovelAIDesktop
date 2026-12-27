@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -6,6 +5,8 @@ import '../../app/app_destinations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/generation_models.dart';
 import '../../core/models/prompt_models.dart';
+import '../../core/models/shortcut_bindings.dart';
+import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/novelai_api.dart';
@@ -17,13 +18,18 @@ import '../../shared/widgets/character_stage_2d.dart';
 import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
+import '../../shared/widgets/prompt_tag_field.dart';
 import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/split_image_compare.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'character_prompts_panel.dart';
+import 'canvas_editor_dialog.dart';
 import 'generated_image_actions.dart';
+import 'generation_confirmation.dart';
 import 'prompt_blocks_editor.dart';
 import 'studio_library_panel.dart';
+import 'image_tools_dialog.dart';
+import 'studio_images_panel.dart';
 
 /// Pro-Studio 3-Column Single-Screen Creative Workspace:
 /// - Left Dock (resizable, toggleable): Snippets + AI Converter + Presets
@@ -36,10 +42,10 @@ class StudioPage extends StatefulWidget {
   final AppController controller;
 
   @override
-  State<StudioPage> createState() => _StudioPageState();
+  State<StudioPage> createState() => StudioPageState();
 }
 
-class _StudioPageState extends State<StudioPage> {
+class StudioPageState extends State<StudioPage> {
   late final TextEditingController _rawPromptCtrl;
   late final TextEditingController _negPromptCtrl;
   late final TextEditingController _seedCtrl;
@@ -98,6 +104,10 @@ class _StudioPageState extends State<StudioPage> {
     super.dispose();
   }
 
+  void submitShortcut() {
+    if (!widget.controller.isGenerating) _onGenerate();
+  }
+
   Future<void> _onGenerate() async {
     final zh = widget.controller.strings.zh;
     if (!widget.controller.isLoggedIn) {
@@ -114,6 +124,11 @@ class _StudioPageState extends State<StudioPage> {
       return;
     }
     try {
+      if (widget.controller.isGenerating ||
+          !await confirmGenerationCost(context, widget.controller) ||
+          !mounted) {
+        return;
+      }
       final results = await widget.controller.generateImages();
       if (!mounted) return;
       if (results.isNotEmpty) {
@@ -180,7 +195,9 @@ class _StudioPageState extends State<StudioPage> {
       items: bundle.items,
       replace: false,
       targetCharacterIndex: c.activeCharacterIndex,
+      onRejected: (reason) => showStudioFeedback(context, reason),
     );
+    if (resolvedRoleIdx < 0) return;
 
     final hasPos = bundle.items.any((s) => s.target == SnippetTarget.positive);
     final hasNeg = bundle.items.any((s) => s.target == SnippetTarget.negative);
@@ -363,6 +380,8 @@ class _StudioPageState extends State<StudioPage> {
                                   imagePath: selected.savedPath!,
                                   caption: 'Seed ${selected.seed}',
                                   excerpt: task?.excerpt ?? '',
+                                  chapterId: task?.chapterId,
+                                  offset: task?.offset,
                                   setAsCover: task?.setAsCover ?? false,
                                 );
                                 c.clearPendingStoryIllustration();
@@ -453,14 +472,15 @@ class _StudioPageState extends State<StudioPage> {
   @override
   Widget build(BuildContext context) {
     final c = widget.controller;
-    final isMac = DesktopPlatform.isMacOS;
+    final keys = ShortcutBindings(c.workflow.shortcuts);
     final showLibrary = c.showLibraryPane;
     final showParams = c.showParamsPane;
 
     return CallbackShortcuts(
       bindings: {
-        SingleActivator(LogicalKeyboardKey.enter, meta: isMac, control: !isMac):
-            _onGenerate,
+        if (c.destination == AppDestination.studio &&
+            c.studioMode == StudioWorkspaceMode.image)
+          keys.activator(ShortcutAction.submit): submitShortcut,
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -479,6 +499,8 @@ class _StudioPageState extends State<StudioPage> {
               cfg,
               isOpus: isOpus,
               usage: c.subscriptionStale ? null : c.subscription?.usage,
+              images: c.studioImages,
+              pendingEncodings: c.pendingVibeEncodings,
             );
 
             return Column(
@@ -550,6 +572,7 @@ class _StudioPageState extends State<StudioPage> {
                             ),
                           ),
                           child: StudioGenerateButton(
+                            shortcuts: c.workflow.shortcuts,
                             label: c.isClientQueueBatchRunning
                                 ? (zh
                                       ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
@@ -691,7 +714,8 @@ class _StudioPageState extends State<StudioPage> {
         30 * MediaQuery.textScalerOf(context).scale(11);
     final compareIndex = c.selectedResultIndex == 0 ? 1 : 0;
     final comparison = canCompare ? c.sessionResults[compareIndex] : null;
-    final mod = DesktopPlatform.primaryModifierLabel;
+    final submit = ShortcutBindings(c.workflow.shortcuts)
+        .label(ShortcutAction.submit, compact: true);
     final isTouchCompact =
         DesktopPlatform.isMobile || MediaQuery.sizeOf(context).width < 760;
 
@@ -798,8 +822,8 @@ class _StudioPageState extends State<StudioPage> {
                                         _HintBadge(
                                           icon: Icons.keyboard_return_rounded,
                                           label: zh
-                                              ? '$mod↵ 立即生图'
-                                              : '$mod↵ Generate',
+                                              ? '$submit 立即生图'
+                                              : '$submit Generate',
                                         ),
                                       ],
                               ),
@@ -948,6 +972,31 @@ class _StudioPageState extends State<StudioPage> {
                   ),
                 );
 
+                final canvasButton = StudioTopPill(
+                  icon: Icons.draw_outlined,
+                  label: selected == null ? c.strings.t('画布', 'Canvas') : null,
+                  tooltip: selected == null
+                      ? c.strings.t('新建画布', 'New canvas')
+                      : c.strings.t('在画布中编辑', 'Edit on canvas'),
+                  onTap: () =>
+                      showCanvasEditor(context, c, bytes: selected?.bytes),
+                );
+                final toolButton = StudioTopPill(
+                  icon: Icons.auto_fix_high_outlined,
+                  label: selected == null
+                      ? c.strings.t('图片工具', 'Image tools')
+                      : null,
+                  tooltip: selected == null
+                      ? c.strings.t('打开本地图片', 'Open local image')
+                      : c.strings.t('图片工具', 'Image tools'),
+                  onTap: () => showStudioImageTools(
+                    context,
+                    c,
+                    readBytes: selected == null
+                        ? null
+                        : () async => selected.bytes,
+                  ),
+                );
                 final actionsPill = selected == null
                     ? null
                     : Container(
@@ -982,6 +1031,8 @@ class _StudioPageState extends State<StudioPage> {
                                 () async => selected.bytes,
                               ),
                             ),
+                            canvasButton,
+                            toolButton,
                             Builder(
                               builder: (button) => StudioTopPill(
                                 icon: Icons.more_horiz_rounded,
@@ -1031,6 +1082,8 @@ class _StudioPageState extends State<StudioPage> {
                                     imagePath: selected.savedPath!,
                                     caption: 'Seed ${selected.seed}',
                                     excerpt: task?.excerpt ?? '',
+                                    chapterId: task?.chapterId,
+                                    offset: task?.offset,
                                     setAsCover: task?.setAsCover ?? false,
                                   );
                                   c.clearPendingStoryIllustration();
@@ -1081,7 +1134,15 @@ class _StudioPageState extends State<StudioPage> {
                     alignment: Alignment.centerLeft,
                     child: SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
-                      child: statusPill,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          canvasButton,
+                          toolButton,
+                          const SizedBox(width: 6),
+                          statusPill,
+                        ],
+                      ),
                     ),
                   );
                 }
@@ -1212,7 +1273,7 @@ class _StudioPageState extends State<StudioPage> {
             ),
             child: LayoutBuilder(
               builder: (context, dockConstraints) {
-                final children = <Widget>[
+                final tabs = <Widget>[
                   _DockTabButton(
                     label: zh ? '正向提示词' : 'Positive',
                     badge: '${posLint.tags}',
@@ -1222,8 +1283,11 @@ class _StudioPageState extends State<StudioPage> {
                   ),
                   const SizedBox(width: 4),
                   _DockTabButton(
+                    key: const ValueKey('studio-negative-tab'),
                     label: zh ? '负面词' : 'Negative',
-                    dot: c.config.negativePrompt.trim().isNotEmpty,
+                    dot:
+                        !c.config.isV5Medium &&
+                        c.config.negativePrompt.trim().isNotEmpty,
                     selected: _promptDockTab == 1,
                     onTap: () => setState(() => _promptDockTab = 1),
                     onDropSnippet: _acceptSmartDrop,
@@ -1276,12 +1340,19 @@ class _StudioPageState extends State<StudioPage> {
                                     ),
                                   ),
                                   const SizedBox(width: 4),
-                                  Text(
-                                    zh ? '目标: $label' : 'Target: $label',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: color,
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 148,
+                                    ),
+                                    child: Text(
+                                      zh ? '目标: $label' : 'Target: $label',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: color,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1292,10 +1363,9 @@ class _StudioPageState extends State<StudioPage> {
                       },
                     ),
                   ],
-                  if (dockConstraints.maxWidth >= 560)
-                    const Spacer()
-                  else
-                    const SizedBox(width: 8),
+                  const SizedBox(width: 8),
+                ];
+                final actions = <Widget>[
                   if (_promptDockTab == 0 || _promptDockTab == 2) ...[
                     StudioSegment<bool>(
                       compact: true,
@@ -1321,12 +1391,21 @@ class _StudioPageState extends State<StudioPage> {
                   ),
                 ];
 
-                if (dockConstraints.maxWidth >= 560) {
-                  return Row(children: children);
-                }
                 return SingleChildScrollView(
+                  primary: false,
                   scrollDirection: Axis.horizontal,
-                  child: Row(children: children),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minWidth: dockConstraints.maxWidth,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(mainAxisSize: MainAxisSize.min, children: tabs),
+                        Row(mainAxisSize: MainAxisSize.min, children: actions),
+                      ],
+                    ),
+                  ),
                 );
               },
             ),
@@ -1361,7 +1440,8 @@ class _StudioPageState extends State<StudioPage> {
                                 key: const ValueKey('dock-raw'),
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  TextField(
+                                  PromptTagField(
+                                    app: c,
                                     controller: _rawPromptCtrl,
                                     minLines: 4,
                                     maxLines: 9,
@@ -1400,6 +1480,18 @@ class _StudioPageState extends State<StudioPage> {
               1 => DragTarget<DraggedSnippetBundle>(
                 onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
                 builder: (ctx, candidates, _) {
+                  if (c.config.isV5Medium) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          c.mediumNegativeNotice,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                    );
+                  }
                   final hovering = candidates.isNotEmpty;
                   return Container(
                     decoration: BoxDecoration(
@@ -1415,7 +1507,8 @@ class _StudioPageState extends State<StudioPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          TextField(
+                          PromptTagField(
+                            app: c,
                             controller: _negPromptCtrl,
                             minLines: 4,
                             maxLines: 8,
@@ -1503,6 +1596,8 @@ class _StudioPageState extends State<StudioPage> {
       cfg,
       isOpus: isOpus,
       usage: c.subscriptionStale ? null : c.subscription?.usage,
+      images: c.studioImages,
+      pendingEncodings: c.pendingVibeEncodings,
     );
 
     return Material(
@@ -1578,15 +1673,27 @@ class _StudioPageState extends State<StudioPage> {
                       if (v != null) c.updateConfig(cfg.copyWith(model: v));
                     },
                   ),
+                  if (cfg.characters.length > cfg.model.maxCharacters)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        c.characterLimitNotice,
+                        style: textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
                   if (cfg.model == NaiModel.v5Full) ...[
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      spacing: 6,
+                      runSpacing: 2,
                       children: [
                         Text(
                           zh ? 'V5 精细度 (Effort)' : 'V5 Effort',
                           style: textTheme.labelSmall,
                         ),
-                        const Spacer(),
                         Text(
                           cfg.isV5Medium
                               ? (zh ? '14 步 · 省 ~42% 额度' : '14 steps · -42%')
@@ -1620,6 +1727,8 @@ class _StudioPageState extends State<StudioPage> {
                           c.updateConfig(cfg.copyWith(v5Effort: v)),
                     ),
                   ],
+                  const SizedBox(height: 8),
+                  StudioImagesPanel(controller: c),
                   const SizedBox(height: 12),
                   Text(
                     zh ? '画幅尺寸' : 'Aspect Ratio',
@@ -1715,8 +1824,8 @@ class _StudioPageState extends State<StudioPage> {
                       ),
                       child: Text(
                         zh
-                            ? 'V5 Medium 蒸馏档位已自动锁定：14 步 · Euler Ancestral 采样器（更快且省约 42% 额度/Anlas）'
-                            : 'V5 Medium locks 14 steps & Euler Ancestral (~42% lower quota/Anlas)',
+                            ? '固定 14 步和 Euler Ancestral 采样器。负面词、负面预设和 CFG 重缩放将在切回 High 后恢复。'
+                            : 'Fixed at 14 steps with Euler Ancestral. Switch to High to restore negative prompts, presets and CFG rescale.',
                         style: textTheme.labelSmall?.copyWith(
                           fontSize: 10.5,
                           height: 1.35,
@@ -1724,7 +1833,7 @@ class _StudioPageState extends State<StudioPage> {
                         ),
                       ),
                     ),
-                    _ParamSlider(
+                    StudioParamSlider(
                       label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
                       valueText: cfg.scale.toStringAsFixed(1),
                       value: cfg.scale,
@@ -1734,7 +1843,7 @@ class _StudioPageState extends State<StudioPage> {
                       onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
                     ),
                   ] else ...[
-                    _ParamSlider(
+                    StudioParamSlider(
                       label: zh ? '步数 (Steps)' : 'Steps',
                       valueText: '${cfg.steps}',
                       value: cfg.steps.toDouble(),
@@ -1744,7 +1853,7 @@ class _StudioPageState extends State<StudioPage> {
                       onChanged: (v) =>
                           c.updateConfig(cfg.copyWith(steps: v.round())),
                     ),
-                    _ParamSlider(
+                    StudioParamSlider(
                       label: zh ? '引导系数 (CFG)' : 'Prompt Guidance',
                       valueText: cfg.scale.toStringAsFixed(1),
                       value: cfg.scale,
@@ -1753,7 +1862,7 @@ class _StudioPageState extends State<StudioPage> {
                       divisions: 90,
                       onChanged: (v) => c.updateConfig(cfg.copyWith(scale: v)),
                     ),
-                    _ParamSlider(
+                    StudioParamSlider(
                       label: zh ? 'CFG 重缩放' : 'CFG Rescale',
                       valueText: cfg.cfgRescale.toStringAsFixed(2),
                       value: cfg.cfgRescale,
@@ -1862,7 +1971,7 @@ class _StudioPageState extends State<StudioPage> {
                         ),
                     ],
                   ),
-                  if (cfg.nSamples > 1) ...[
+                  if (cfg.nSamples > 1 && c.studioImages.active.isEmpty) ...[
                     const SizedBox(height: 8),
                     Row(
                       children: [
@@ -1952,30 +2061,68 @@ class _StudioPageState extends State<StudioPage> {
                     label: zh
                         ? '追加官方质量词 (Add Quality Tags)'
                         : 'Add Quality Tags',
-                    subtitle: zh
-                        ? '自动在末尾附带 masterpiece 等画质词（与 V5 High/Medium 无关）'
-                        : 'Appends official quality tags (separate from V5 Effort)',
+                    subtitle: cfg.model.isV5 && cfg.qualityToggle
+                        ? cfg.qualitySuffix
+                        : (zh
+                              ? '自动附加模型对应的质量词'
+                              : 'Adds quality tags for this model'),
                     value: cfg.qualityToggle,
                     onChanged: (v) =>
                         c.updateConfig(cfg.copyWith(qualityToggle: v)),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    zh ? '自动负面预设 (UC Preset)' : 'Undesired Content Preset',
-                    style: textTheme.labelSmall,
-                  ),
-                  const SizedBox(height: 5),
-                  StudioSegment<int>(
-                    compact: true,
-                    items: [
-                      (value: 0, label: zh ? '重度' : 'Heavy', icon: null),
-                      (value: 1, label: zh ? '轻度' : 'Light', icon: null),
-                      (value: 2, label: zh ? '人物' : 'Human', icon: null),
-                      (value: 3, label: zh ? '关闭' : 'None', icon: null),
-                    ],
-                    selected: cfg.ucPreset.clamp(0, 3),
-                    onChanged: (v) => c.updateConfig(cfg.copyWith(ucPreset: v)),
-                  ),
+                  if (cfg.model.isV5) ...[
+                    if (cfg.qualityToggle)
+                      StudioSegment<V5Quality>(
+                        compact: true,
+                        items: [
+                          (
+                            value: V5Quality.light,
+                            label: zh ? '轻量' : 'Light',
+                            icon: null,
+                          ),
+                          (
+                            value: V5Quality.standard,
+                            label: zh ? '标准' : 'Standard',
+                            icon: null,
+                          ),
+                        ],
+                        selected: cfg.v5Quality,
+                        onChanged: (v) =>
+                            c.updateConfig(cfg.copyWith(v5Quality: v)),
+                      ),
+                    StudioSwitchRow(
+                      label: zh ? '透明背景' : 'Transparent background',
+                      subtitle: zh
+                          ? '生成时添加 transparent background'
+                          : 'Adds the transparent background tag',
+                      value: cfg.transparentBackground,
+                      onChanged: (v) => c.updateConfig(
+                        cfg.copyWith(transparentBackground: v),
+                      ),
+                    ),
+                  ],
+                  if (!cfg.isV5Medium) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      zh ? '自动负面预设 (UC Preset)' : 'Undesired Content Preset',
+                      style: textTheme.labelSmall,
+                    ),
+                    const SizedBox(height: 5),
+                    StudioSegment<int>(
+                      compact: true,
+                      items: [
+                        (value: 0, label: zh ? '重度' : 'Heavy', icon: null),
+                        (value: 1, label: zh ? '轻度' : 'Light', icon: null),
+                        (value: 2, label: zh ? '人物' : 'Human', icon: null),
+                        if (cfg.model.isV5)
+                          (value: 4, label: zh ? '兽人' : 'Furry', icon: null),
+                        (value: 3, label: zh ? '关闭' : 'None', icon: null),
+                      ],
+                      selected: cfg.effectiveUcPreset,
+                      onChanged: (v) =>
+                          c.updateConfig(cfg.copyWith(ucPreset: v)),
+                    ),
+                  ],
                   const SizedBox(height: 4),
                   if (cfg.model.isV4Family)
                     StudioSwitchRow(
@@ -2083,6 +2230,7 @@ class _StudioPageState extends State<StudioPage> {
                   ),
                 ),
                 StudioGenerateButton(
+                  shortcuts: c.workflow.shortcuts,
                   label: c.isClientQueueBatchRunning
                       ? (zh
                             ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
@@ -2113,6 +2261,7 @@ class _StudioPageState extends State<StudioPage> {
 
 class _DockTabButton extends StatefulWidget {
   const _DockTabButton({
+    super.key,
     required this.label,
     this.badge,
     this.dot = false,
@@ -2259,65 +2408,6 @@ class _HintBadge extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _ParamSlider extends StatelessWidget {
-  const _ParamSlider({
-    required this.label,
-    required this.valueText,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.divisions,
-    required this.onChanged,
-  });
-
-  final String label;
-  final String valueText;
-  final double value;
-  final double min;
-  final double max;
-  final int divisions;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = StudioPalette.of(context);
-    return Column(
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: palette.mutedText),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              valueText,
-              style: StudioFonts.monoStyle(
-                size: 11.5,
-                weight: FontWeight.w600,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
-          ],
-        ),
-        SizedBox(
-          height: 24,
-          child: Slider(
-            value: value,
-            min: min,
-            max: max,
-            divisions: divisions,
-            onChanged: onChanged,
-          ),
-        ),
-      ],
     );
   }
 }

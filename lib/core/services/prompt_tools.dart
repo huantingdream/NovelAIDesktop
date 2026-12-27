@@ -398,9 +398,14 @@ abstract final class PromptTools {
     final segments = <String>[];
     for (final b in blocks) {
       if (b.muted) continue;
-      final normalized = normalizePromptLines(b.content);
-      if (normalized.isEmpty) continue;
-      segments.add(applyWeight(normalized, b.weight));
+      if (b.content.trim().isEmpty) continue;
+      // A neutral block must preserve imported syntax, including an explicit
+      // 1.25::...:: weight and paragraph breaks in a natural-language prompt.
+      segments.add(
+        b.weight == 1
+            ? b.content.trim()
+            : applyWeight(normalizePromptLines(b.content), b.weight),
+      );
     }
     return segments.join(',\n');
   }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/account_models.dart';
 import '../../core/theme/app_theme.dart';
+import 'official_account_links.dart';
 
 String formatAccountTime(DateTime value) =>
     value.toLocal().toString().split('.').first;
@@ -82,7 +83,10 @@ class _AccountDetailsState extends State<AccountDetails> {
               ),
           ],
         ),
-        if (_expanded) _buildGroups(context),
+        if (_expanded) ...[
+          _buildGroups(context),
+          OfficialAccountLinks(zh: c.strings.zh, signedIn: true),
+        ],
       ],
     );
   }

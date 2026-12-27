@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/shortcut_bindings.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
@@ -113,6 +114,66 @@ void showDeleteUndo(
     onAction: onUndo,
     haptic: false,
   );
+}
+
+class StudioParamSlider extends StatelessWidget {
+  const StudioParamSlider({
+    super.key,
+    required this.label,
+    required this.valueText,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String valueText;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    return Column(
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: palette.mutedText),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              valueText,
+              style: StudioFonts.monoStyle(
+                size: 11.5,
+                weight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+            ),
+          ],
+        ),
+        SizedBox(
+          height: 24,
+          child: Slider(
+            value: value,
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Sleek 34×19 macOS-inspired toggle switch replacing bulky Material switches.
@@ -518,6 +579,7 @@ class _AspectRatioTileState extends State<AspectRatioTile> {
 class StudioGenerateButton extends StatefulWidget {
   const StudioGenerateButton({
     super.key,
+    this.shortcuts = const {},
     required this.label,
     required this.costBadge,
     required this.loading,
@@ -525,6 +587,7 @@ class StudioGenerateButton extends StatefulWidget {
   });
 
   final String label;
+  final Map<String, String> shortcuts;
   final String costBadge;
   final bool loading;
   final VoidCallback onTap;
@@ -539,7 +602,8 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final mod = DesktopPlatform.primaryModifierLabel;
+    final submit = ShortcutBindings(widget.shortcuts)
+        .label(ShortcutAction.submit, compact: true);
 
     return MouseRegion(
       cursor: widget.loading
@@ -631,7 +695,7 @@ class _StudioGenerateButtonState extends State<StudioGenerateButton> {
                     borderRadius: BorderRadius.circular(5),
                   ),
                   child: Text(
-                    '$mod↵',
+                    submit,
                     style: TextStyle(
                       color: cs.onPrimary.withValues(alpha: 0.9),
                       fontSize: 9.5,

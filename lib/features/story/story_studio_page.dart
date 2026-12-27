@@ -3,24 +3,41 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart'
+    show XFile, XTypeGroup, openFiles;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
 
 import '../../app/app_controller.dart';
 import '../../app/app_destinations.dart';
 import '../../core/models/account_models.dart';
 import '../../core/models/prompt_models.dart';
+import '../../core/models/shortcut_bindings.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
+import '../../core/services/image_archive.dart';
+import '../../core/services/image_clipboard.dart';
+import '../../core/services/story_book_files.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
+import 'story_advanced_settings.dart';
+import 'story_book_panel.dart';
+import 'story_book_settings.dart';
+import 'story_file_transfer.dart';
+import 'story_illustrations.dart';
+import 'story_scripts_dialog.dart';
 import 'story_markdown_view.dart';
+import 'story_speech_dialog.dart';
+
+part 'story_book_view.dart';
+part 'story_art_tools.dart';
+part 'story_art_layout.dart';
 
 class StoryStudioPage extends StatefulWidget {
   const StoryStudioPage({super.key, required this.controller});
@@ -28,10 +45,10 @@ class StoryStudioPage extends StatefulWidget {
   final AppController controller;
 
   @override
-  State<StoryStudioPage> createState() => _StoryStudioPageState();
+  State<StoryStudioPage> createState() => StoryStudioPageState();
 }
 
-class _StoryStudioPageState extends State<StoryStudioPage> {
+class StoryStudioPageState extends State<StoryStudioPage> {
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _contentCtrl = TextEditingController();
   final TextEditingController _memoryCtrl = TextEditingController();
@@ -40,8 +57,26 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _editorScrollCtrl = ScrollController();
   final ScrollController _previewScrollCtrl = ScrollController();
+  final _proseField = GlobalKey();
+  final _proseStack = GlobalKey();
+  final _markdownView = GlobalKey<StoryMarkdownViewState>();
+  final _dropCaret = ValueNotifier<Rect?>(null);
+  final _droppingFiles = ValueNotifier<bool>(false);
+
+  void showStoryDrop(Offset? global) => _previewDrop(global);
+  Future<void> dropStoryPictures(List<XFile> files, Offset global) =>
+      _dropFiles(files, global);
 
   String _boundStoryId = '';
+  String _boundChapterId = '';
+  bool _showDirectory = false;
+  void _toggleDirectory(bool value) {
+    _flushPendingEdits();
+    setState(() => _showDirectory = value);
+  }
+
+  bool _restoringPosition = false;
+  int _positionEpoch = 0;
   int _boundContentVersion = -1;
   int _inspectorTab = 0; // 0: Context, 1: Lorebook, 2: Model & Params
   String _shelfCategoryFilter = ''; // '' = all, '__pinned__' = starred
@@ -60,12 +95,20 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   @override
   void initState() {
     super.initState();
+    widget.controller.flushStoryEdits = _flushPendingEdits;
+    _contentCtrl.addListener(_rememberPosition);
+    _editorScrollCtrl.addListener(_rememberPosition);
+    _previewScrollCtrl.addListener(_rememberPosition);
     _syncFromController(forceAll: true);
     widget.controller.addListener(_onControllerChanged);
   }
 
   @override
   void dispose() {
+    if (widget.controller.flushStoryEdits == _flushPendingEdits) {
+      widget.controller.flushStoryEdits = null;
+    }
+    _rememberPosition();
     _editDebounceTimer?.cancel();
     if (_hasUncommittedEdits) {
       _commitStoryEdits(notify: false, immediatePersist: true);
@@ -79,6 +122,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     _searchCtrl.dispose();
     _editorScrollCtrl.dispose();
     _previewScrollCtrl.dispose();
+    _dropCaret.dispose();
+    _droppingFiles.dispose();
     super.dispose();
   }
 
@@ -98,7 +143,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     if (!mounted || !identical(c, widget.controller)) return false;
     if (c.activeStory.id == id &&
         (originalText == null ||
-            (c.activeStory.content == originalText &&
+            (c.activeStoryText == originalText &&
                 _contentCtrl.text == originalText))) {
       return true;
     }
@@ -114,29 +159,48 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   void _syncFromController({bool forceAll = false}) {
     final c = widget.controller;
     final doc = c.activeStory;
+    final selected = c.activeChapterId;
     final switchedStory = forceAll || doc.id != _boundStoryId;
+    final switchedScope = switchedStory || _boundChapterId != selected;
     final versionChanged = c.storyContentVersion != _boundContentVersion;
 
-    if (!switchedStory && !versionChanged) return;
+    if (!switchedScope && !versionChanged) return;
     _syncingControllers = true;
     try {
-      if (switchedStory) {
+      if (switchedScope) {
+        _boundChapterId = selected;
         _editDebounceTimer?.cancel();
         _hasUncommittedEdits = false;
         _selectedPreviewText = '';
         _boundStoryId = doc.id;
-        _titleCtrl.text = doc.title;
-        _memoryCtrl.text = doc.memory;
-        _authorsNoteCtrl.text = doc.authorsNote;
+        if (switchedStory) _showDirectory = selected.isNotEmpty;
       }
-      if (switchedStory || versionChanged) {
+      if (!_hasUncommittedEdits) {
+        if (_titleCtrl.text != doc.title) _titleCtrl.text = doc.title;
+        if (_memoryCtrl.text != doc.memory) _memoryCtrl.text = doc.memory;
+        if (_authorsNoteCtrl.text != doc.authorsNote) {
+          _authorsNoteCtrl.text = doc.authorsNote;
+        }
+      }
+      if (switchedScope || versionChanged) {
         _boundContentVersion = c.storyContentVersion;
-        if (_contentCtrl.text != doc.content) {
+        final text = c.activeStoryText;
+        final saved = c.storyProgress.positions[selected];
+        if (switchedScope || _contentCtrl.text != text) {
           _contentCtrl.value = TextEditingValue(
-            text: doc.content,
-            selection: TextSelection.collapsed(offset: doc.content.length),
+            text: text,
+            selection: TextSelection.collapsed(
+              offset: switchedScope
+                  ? (saved?.cursor ?? (selected.isEmpty ? text.length : 0))
+                        .clamp(0, text.length)
+                  : text.length,
+            ),
           );
-          _scrollReadersToBottom();
+          if (switchedScope) {
+            _restorePosition(saved);
+          } else if (c.isGeneratingStory) {
+            _scrollReadersToBottom();
+          }
         }
       }
     } finally {
@@ -192,44 +256,51 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     _hasUncommittedEdits = false;
     final c = widget.controller;
     final doc = c.activeStory;
+    if (doc.id != _boundStoryId || c.activeChapterId != _boundChapterId) return;
     final nextTitle = _titleCtrl.text.trim().isEmpty
         ? (c.strings.zh ? '未命名故事' : 'Untitled Story')
         : _titleCtrl.text;
     if (doc.title == nextTitle &&
-        doc.content == _contentCtrl.text &&
+        c.activeStoryText == _contentCtrl.text &&
         doc.memory == _memoryCtrl.text &&
         doc.authorsNote == _authorsNoteCtrl.text) {
       return;
     }
     c.updateActiveStory(
-      doc.copyWith(
-        title: nextTitle,
-        content: _contentCtrl.text,
-        memory: _memoryCtrl.text,
-        authorsNote: _authorsNoteCtrl.text,
-      ),
+      c
+          .editStoryText(doc, _boundChapterId, _contentCtrl.text)
+          .copyWith(
+            title: nextTitle,
+            memory: _memoryCtrl.text,
+            authorsNote: _authorsNoteCtrl.text,
+          ),
       notify: notify,
+      rememberPreviousText: c.activeStoryText != _contentCtrl.text,
       immediatePersist: immediatePersist,
     );
   }
 
   AssembledStoryContext _resolveAssembled(AppController c, StoryDocument doc) {
     final key =
-        '${doc.id}|${doc.updatedAtMs}|${doc.content.length}|${doc.memory.length}|'
+        '${doc.id}|${c.activeChapterId}|${doc.updatedAtMs}|${doc.book.length}|${doc.memory.length}|'
         '${doc.authorsNote.length}|${doc.lorebook.length}|${doc.adventureMode}|'
-        '${c.storyConfig.model.id}|${_guidanceCtrl.text.length}';
+        '${c.storyConfig.model.id}|${identityHashCode(c.storyConfig)}|'
+        '${c.subscription?.perks?.contextTokens}|${_guidanceCtrl.text}';
     if (_cachedAssembled != null && _cachedAssembleKey == key) {
       return _cachedAssembled!;
     }
-    final built = StoryContextBuilder.assemble(
-      doc,
+    final built = StoryContextBuilder.forGeneration(
+      c.storyForModel(doc),
+      c.storyConfig,
       guidance: _guidanceCtrl.text,
-      maxChars: c.storyConfig.model.maxContextChars,
+      subscriptionLimit: c.subscription?.perks?.contextTokens,
     );
     _cachedAssembleKey = key;
     _cachedAssembled = built;
     return built;
   }
+
+  void submitShortcut() => unawaited(_triggerContinue());
 
   Future<void> _triggerContinue() async {
     final c = widget.controller;
@@ -291,8 +362,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   Future<void> _copyStoryText() async {
     _flushPendingEdits();
     final zh = widget.controller.strings.zh;
-    final doc = widget.controller.activeStory;
-    await Clipboard.setData(ClipboardData(text: doc.content));
+    await Clipboard.setData(
+      ClipboardData(text: widget.controller.activeStoryText),
+    );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -326,18 +398,18 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
 
   Future<void> _importStoryFromFile() async {
     _flushPendingEdits();
-    final zh = widget.controller.strings.zh;
-    try {
-      final file = await FileTransferService.pickTextFile(
-        acceptedTypeGroups: const [FileTransferService.storyTextTypeGroup],
-      );
-      if (file == null || !mounted) return;
-      final baseName = p.basenameWithoutExtension(file.name);
-      _importStoryRawText(file.content, fallbackTitle: baseName);
-    } catch (e) {
-      if (!mounted) return;
-      showStudioFeedback(context, zh ? '导入失败：$e' : 'Import failed: $e');
-    }
+    await importNovelAiStoryFile(context, widget.controller);
+  }
+
+  Future<void> _openStoryFiles({bool loreOnly = false}) async {
+    _flushPendingEdits(immediatePersist: true);
+    await showStoryFileTransfer(
+      context,
+      widget.controller,
+      exportMarkdown: loreOnly ? null : _exportStory,
+      chapterId: _boundChapterId.isEmpty ? null : _boundChapterId,
+      loreOnly: loreOnly,
+    );
   }
 
   Future<void> _importStoryFromPaste() async {
@@ -357,12 +429,13 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   Future<void> _exportStory() async {
     _flushPendingEdits(immediatePersist: true);
     final c = widget.controller;
+    if (c.activeChapterId.isNotEmpty) {
+      await showBookExport(context, c, chapterId: c.activeChapterId);
+      return;
+    }
     final zh = c.strings.zh;
     final doc = c.activeStory;
-    final safeName = doc.title
-        .trim()
-        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
-        .trim();
+    final safeName = ImageArchiveService.safeSegment(doc.title);
     final fileName = '${safeName.isEmpty ? "story" : safeName}.md';
     final buf = StringBuffer()
       ..writeln('# ${doc.title}')
@@ -414,15 +487,30 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  String get _artSelection {
+    final mode = widget.controller.storyConfig.viewMode;
+    if (mode == StoryViewMode.edit ||
+        (mode == StoryViewMode.split && !_contentCtrl.selection.isCollapsed)) {
+      return '';
+    }
+    return _selectedPreviewText.trim();
+  }
+
+  StoryArtAnchor _artAnchor(StoryBook book) => storyArtAnchor(
+    book,
+    widget.controller.activeChapterId,
+    _contentCtrl.selection,
+    previewText: _artSelection,
+  );
+
   void _illustrateCurrentScene({bool setAsCover = false}) {
     _flushPendingEdits();
     final c = widget.controller;
     final zh = c.strings.zh;
-    String excerpt = '';
-    if (c.storyConfig.viewMode == StoryViewMode.preview &&
-        _selectedPreviewText.trim().isNotEmpty) {
-      excerpt = _selectedPreviewText.trim();
-    } else {
+    final book = c.activeStory.book;
+    final target = _artAnchor(book);
+    String excerpt = _artSelection;
+    if (excerpt.isEmpty) {
       final sel = _contentCtrl.selection;
       if (sel.isValid && !sel.isCollapsed) {
         final s = sel.start.clamp(0, _contentCtrl.text.length);
@@ -433,8 +521,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
       }
     }
     if (excerpt.isEmpty) {
-      final full = _contentCtrl.text.trim();
-      if (full.isEmpty) {
+      final text = book.chapter(target.chapterId)?.text ?? _contentCtrl.text;
+      excerpt = storyParagraphAt(text, target.offset);
+      if (excerpt.isEmpty) {
         showStudioFeedback(
           context,
           zh
@@ -443,16 +532,13 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         );
         return;
       }
-      final paras = full
-          .split(RegExp(r'\n{2,}'))
-          .map((p) => p.trim())
-          .where((p) => p.isNotEmpty)
-          .toList();
-      excerpt = paras.isNotEmpty
-          ? paras.last
-          : (full.length > 320 ? full.substring(full.length - 320) : full);
     }
-    c.sendStoryExcerptToImageStudio(excerpt, setAsCover: setAsCover);
+    c.sendStoryExcerptToImageStudio(
+      excerpt,
+      setAsCover: setAsCover,
+      chapterId: target.chapterId,
+      offset: target.offset,
+    );
     showStudioFeedback(
       context,
       zh
@@ -716,7 +802,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
         title: Row(
           children: [
-            Expanded(child: Text(zh ? '章节大纲目录' : 'Chapter Outline')),
+            Expanded(child: Text(zh ? '文内标题' : 'Headings')),
             FilledButton.tonalIcon(
               onPressed: () {
                 Navigator.pop(ctx);
@@ -728,7 +814,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 );
               },
               icon: const Icon(Icons.add_rounded, size: 15),
-              label: Text(zh ? '插入章节' : 'Add Chapter'),
+              label: Text(zh ? '插入标题' : 'Add heading'),
             ),
           ],
         ),
@@ -739,8 +825,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               ? Center(
                   child: Text(
                     zh
-                        ? '暂未检测到 Markdown 章节标题。\n点击右上角「插入章节」或使用 ## 标题 即可自动生成目录。'
-                        : 'No Markdown headings yet. Use ## Heading or click Add Chapter.',
+                        ? '暂未检测到 Markdown 标题。\n点击「插入标题」或使用 ## 标题。管理卷和章节请打开左栏「目录」。'
+                        : 'No Markdown headings yet. Use ## Heading or click Add heading. Manage volumes and chapters in the Chapters pane.',
                     textAlign: TextAlign.center,
                     style: Theme.of(ctx).textTheme.bodySmall
                         ?.copyWith(color: palette.mutedText),
@@ -1007,8 +1093,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   }
 
   Future<void> _openAttachGalleryImageDialog() async {
+    _flushPendingEdits();
     final c = widget.controller;
     final storyId = c.activeStory.id;
+    final scope = c.activeChapterId;
+    final text = c.activeStoryText;
+    final target = _artAnchor(c.activeStory.book);
     final zh = c.strings.zh;
     if (c.galleryItems.isEmpty) {
       await c.refreshGallery();
@@ -1041,7 +1131,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               final item = items[i];
               return GestureDetector(
                 onTap: () {
-                  if (!_isCurrentStory(c, storyId)) {
+                  if (!_isCurrentStory(c, storyId, originalText: text) ||
+                      scope != c.activeChapterId) {
                     Navigator.pop(ctx);
                     return;
                   }
@@ -1049,12 +1140,17 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     storyId: storyId,
                     imagePath: item.path,
                     caption: item.fileName,
-                    setAsCover: c.activeStory.coverImagePath.isEmpty,
+                    chapterId: target.chapterId,
+                    offset: target.offset,
+                    setAsCover:
+                        c.activeStory.coverImagePath.isEmpty &&
+                        c.activeStory.coverIllustrationId.isEmpty,
                   );
                   Navigator.pop(ctx);
                   showStudioFeedback(
                     context,
                     zh ? '已添加为故事插图' : 'Added illustration to story',
+                    bottomClearance: 56,
                   );
                 },
                 child: ClipRRect(
@@ -1062,8 +1158,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   child: Image.file(
                     File(item.path),
                     fit: BoxFit.cover,
-                    cacheWidth: 320,
+                    cacheWidth: 640,
                     filterQuality: FilterQuality.medium,
+                    errorBuilder: (_, _, _) =>
+                        const Icon(Icons.broken_image_outlined),
                   ),
                 ),
               );
@@ -1215,6 +1313,26 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           );
         },
       ),
+    );
+  }
+
+  void _speak() {
+    final text = _contentCtrl.text;
+    final selection = _contentCtrl.selection;
+    final preview = widget.controller.storyConfig.viewMode != StoryViewMode.edit
+        ? _selectedPreviewText.trim()
+        : '';
+    final source = preview.isNotEmpty
+        ? preview
+        : selection.isValid &&
+              !selection.isCollapsed &&
+              selection.end <= text.length
+        ? selection.textInside(text)
+        : text;
+    showDialog<void>(
+      context: context,
+      builder: (_) =>
+          StorySpeechDialog(controller: widget.controller, source: source),
     );
   }
 
@@ -1411,23 +1529,23 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     final c = widget.controller;
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
-    final isMac = DesktopPlatform.isMacOS;
+    final keys = ShortcutBindings(c.workflow.shortcuts);
     final doc = c.activeStory;
     final assembled = _resolveAssembled(c, doc);
 
     return CallbackShortcuts(
       bindings: {
-        SingleActivator(
-          LogicalKeyboardKey.enter,
-          meta: isMac,
-          control: !isMac,
-        ): () {
-          unawaited(_triggerContinue());
-        },
+        if (c.destination == AppDestination.studio &&
+            c.studioMode == StudioWorkspaceMode.story)
+          keys.activator(ShortcutAction.submit): submitShortcut,
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isCompact = constraints.maxWidth < 820;
+          final editorWidth =
+              constraints.maxWidth -
+              (c.showStoryShelfPane ? 257 : 0) -
+              (c.showStoryInspectorPane ? 325 : 0);
+          final isCompact = constraints.maxWidth < 820 || editorWidth < 620;
           if (isCompact) {
             return _buildEditorColumn(
               context,
@@ -1548,7 +1666,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
-  Widget _buildShelfColumn(
+  Widget _buildStories(
     BuildContext context,
     AppController c,
     bool zh,
@@ -1605,7 +1723,9 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 ),
                 const Spacer(),
                 Tooltip(
-                  message: zh ? '导入 .md / .txt 文件' : 'Import .md / .txt',
+                  message: zh
+                      ? '导入 .epub / .md / .txt / .story / .scenario / .lorebook'
+                      : 'Import .epub / .md / .txt / .story / .scenario / .lorebook',
                   child: IconButton(
                     icon: const Icon(Icons.file_upload_outlined, size: 17),
                     padding: EdgeInsets.zero,
@@ -1801,6 +1921,21 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     );
   }
 
+  void _openIllustration(
+    AppController c,
+    StoryDocument doc,
+    StoryIllustration image,
+  ) {
+    showStoryArtwork(
+      context,
+      image: image,
+      zh: c.strings.zh,
+      isCover: doc.isCover(image),
+      loadCloud: c.loadCloudImageBytesById,
+      onAction: (action) => _runIllustrationAction(c, doc.id, image.id, action),
+    );
+  }
+
   void _runIllustrationAction(
     AppController c,
     String storyId,
@@ -1813,19 +1948,26 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         .firstOrNull;
     if (image == null) return;
     switch (action) {
+      case 'edit':
+        unawaited(_editArt(image));
+      case 'move':
+        _moveArtToCaret(image.id);
       case 'copy':
         copyImageToClipboard(context, c, () async {
           if (image.isLocal) {
             final file = File(image.imagePath);
-            if (await file.exists()) return file.readAsBytes();
+            if (await file.exists()) {
+              return storyClipboardPng(await file.readAsBytes());
+            }
           }
-          if (image.isCloud) {
-            return c.loadCloudImageBytesById(image.cloudFileId);
+          if (image.isCloud && image.assetHash.isEmpty) {
+            final data = await c.loadCloudImageBytesById(image.cloudFileId);
+            if (data != null) return storyClipboardPng(data);
           }
           return null;
         });
       case 'cover':
-        c.setStoryCoverImage(storyId, image.imagePath);
+        c.setStoryCoverIllustration(storyId, image.id);
         showStudioFeedback(context, c.strings.zh ? '已设为故事封面' : 'Set as cover');
       case 'unlink':
         c.removeStoryIllustration(storyId, image.id);
@@ -1843,13 +1985,15 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
   }) {
     final primary = Theme.of(context).colorScheme.primary;
     final fg = Theme.of(context).colorScheme.onSurface;
-    final mod = DesktopPlatform.primaryModifierLabel;
+    final submit = ShortcutBindings(c.workflow.shortcuts)
+        .label(ShortcutAction.submit, compact: true);
     final cfg = c.storyConfig;
     final effectiveViewMode = compact && cfg.viewMode == StoryViewMode.split
         ? StoryViewMode.preview
         : cfg.viewMode;
     final showBeginnerGuide = _showBeginnerGuideOverride ?? !compact;
-    final metrics = StoryTextMetrics.analyze(doc.content);
+    final metrics = StoryTextMetrics.analyze(c.activeStoryText);
+    final images = storyStripImages(doc, c.activeChapterId);
 
     return Container(
       color: palette.canvasBg,
@@ -1920,7 +2064,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     selected: effectiveViewMode,
                     onChanged: (mode) {
                       _flushPendingEdits();
+                      _selectedPreviewText = '';
+                      _rememberPosition();
+                      final saved =
+                          c.storyProgress.positions[c.activeChapterId];
                       c.updateStoryConfig(cfg.copyWith(viewMode: mode));
+                      _restorePosition(saved);
                     },
                   ),
                 ),
@@ -1937,6 +2086,8 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     padding: EdgeInsets.zero,
                     onSelected: (v) {
                       switch (v) {
+                        case 'scripts':
+                          unawaited(showStoryScripts(context, c));
                         case 'outline':
                           _showOutlineDialog(context, zh);
                         case 'snapshots':
@@ -1945,14 +2096,22 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           unawaited(_openRewriteDialog());
                         case 'gallery':
                           unawaited(_openAttachGalleryImageDialog());
+                        case 'local_art':
+                          unawaited(_pickArt());
+                        case 'paste_art':
+                          unawaited(_pasteArt());
                         case 'aa':
                           _showTypographyDialog(context, c, zh);
                         case 'copy':
                           unawaited(_copyStoryText());
                         case 'ctx':
                           _showContextPreviewDialog(context, zh);
+                        case 'speech':
+                          _speak();
                         case 'export':
                           unawaited(_exportStory());
+                        case 'story_files':
+                          unawaited(_openStoryFiles());
                         case 'paste_import':
                           unawaited(_importStoryFromPaste());
                         case 'guide':
@@ -1964,8 +2123,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     },
                     itemBuilder: (_) => [
                       PopupMenuItem(
+                        value: 'scripts',
+                        child: Text(zh ? '写作脚本' : 'Story scripts'),
+                      ),
+                      PopupMenuItem(
                         value: 'outline',
-                        child: Text(zh ? '章节大纲目录' : 'Chapter Outline'),
+                        child: Text(zh ? '文内标题与跳转' : 'Headings'),
                       ),
                       PopupMenuItem(
                         value: 'snapshots',
@@ -1979,6 +2142,16 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         value: 'rewrite',
                         enabled: !c.isGeneratingStory,
                         child: Text(zh ? 'AI 润色 / 改写段落' : 'AI Rewrite Excerpt'),
+                      ),
+                      PopupMenuItem(
+                        value: 'local_art',
+                        enabled: !c.isGeneratingStory,
+                        child: Text(zh ? '从本地插入图片' : 'Insert local images'),
+                      ),
+                      PopupMenuItem(
+                        value: 'paste_art',
+                        enabled: !c.isGeneratingStory,
+                        child: Text(zh ? '粘贴图片' : 'Paste image'),
                       ),
                       PopupMenuItem(
                         value: 'gallery',
@@ -1998,12 +2171,24 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         child: Text(zh ? '查看上下文预览' : 'Preview Context'),
                       ),
                       PopupMenuItem(
+                        value: 'speech',
+                        child: Text(zh ? '语音朗读' : 'Text to speech'),
+                      ),
+                      PopupMenuItem(
                         value: 'paste_import',
                         child: Text(zh ? '粘贴文本导入新故事' : 'Paste Text Import'),
                       ),
                       PopupMenuItem(
                         value: 'export',
-                        child: Text(zh ? '导出 Markdown' : 'Export'),
+                        child: Text(
+                          c.activeChapterId.isNotEmpty
+                              ? (zh ? '导出整本或单章' : 'Export book or chapter')
+                              : (zh ? '导出 Markdown' : 'Export'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'story_files',
+                        child: Text(zh ? '与官网交换故事文件' : 'NovelAI story files'),
                       ),
                       PopupMenuItem(
                         value: 'guide',
@@ -2013,7 +2198,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                   ),
                 ] else ...[
                   Tooltip(
-                    message: zh ? '章节大纲与跳转' : 'Chapter Outline',
+                    message: zh ? '文内标题与跳转' : 'Headings',
                     child: IconButton(
                       icon: const Icon(
                         Icons.format_list_bulleted_rounded,
@@ -2055,11 +2240,23 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     ),
                   ),
                   const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: zh ? '写作脚本' : 'Story scripts',
+                    icon: const Icon(Icons.code_rounded, size: 17),
+                    onPressed: () => showStoryScripts(context, c),
+                  ),
                   Tooltip(
                     message: zh ? '复制全文 Markdown' : 'Copy Story',
                     child: IconButton(
                       icon: const Icon(Icons.copy_all_outlined, size: 17),
                       onPressed: _copyStoryText,
+                    ),
+                  ),
+                  Tooltip(
+                    message: zh ? '语音朗读' : 'Text to speech',
+                    child: IconButton(
+                      icon: const Icon(Icons.volume_up_outlined, size: 17),
+                      onPressed: _speak,
                     ),
                   ),
                   Tooltip(
@@ -2070,10 +2267,12 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     ),
                   ),
                   Tooltip(
-                    message: zh ? '导出为 Markdown / TXT' : 'Export Story',
+                    message: zh
+                        ? '导入导出图书 / 与官网交换故事文件'
+                        : 'Import or export books / NovelAI story files',
                     child: IconButton(
                       icon: const Icon(Icons.download_outlined, size: 17),
-                      onPressed: _exportStory,
+                      onPressed: _openStoryFiles,
                     ),
                   ),
                   Tooltip(
@@ -2096,6 +2295,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             ),
           ),
 
+          if (MediaQuery.sizeOf(context).height -
+                  MediaQuery.viewInsetsOf(context).bottom >=
+              435)
+            _bookBar(context, c, zh, palette, compact),
           // Compact Markdown formatting bar & live metrics strip
           Container(
             padding: EdgeInsets.symmetric(
@@ -2162,6 +2365,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           lineStart: true,
                         ),
                       ),
+                      _artInsertMenu(c, zh),
                     ],
                   )
                 else
@@ -2175,6 +2379,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         style: Theme.of(context).textTheme.labelSmall
                             ?.copyWith(color: palette.mutedText),
                       ),
+                      _artInsertMenu(c, zh),
                     ],
                   ),
                 Text(
@@ -2313,7 +2518,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             ),
 
           // Story Illustrations Strip (integrated with Image Studio & Gallery)
-          if (doc.illustrations.isNotEmpty)
+          if (images.isNotEmpty)
             Container(
               margin: EdgeInsets.fromLTRB(
                 compact ? 10 : 18,
@@ -2338,30 +2543,44 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                         color: primary,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        zh
-                            ? '故事插图 (${doc.illustrations.length})'
-                            : 'Illustrations (${doc.illustrations.length})',
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: _openAttachGalleryImageDialog,
-                        icon: const Icon(
-                          Icons.add_photo_alternate_outlined,
-                          size: 14,
+                      Expanded(
+                        child: Text(
+                          zh
+                              ? '故事插图 (${images.length})'
+                              : 'Illustrations (${images.length})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
                         ),
-                        label: Text(zh ? '关联画廊图' : 'Add from Gallery'),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
+                      ),
+                      if (compact)
+                        IconButton(
+                          tooltip: zh ? '关联画廊图' : 'Add from Gallery',
+                          icon: const Icon(
+                            Icons.add_photo_alternate_outlined,
+                            size: 16,
                           ),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          onPressed: _openAttachGalleryImageDialog,
+                          visualDensity: VisualDensity.compact,
+                        )
+                      else
+                        TextButton.icon(
+                          onPressed: _openAttachGalleryImageDialog,
+                          icon: const Icon(
+                            Icons.add_photo_alternate_outlined,
+                            size: 14,
+                          ),
+                          label: Text(zh ? '关联画廊图' : 'Add from Gallery'),
+                          style: TextButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
                         ),
-                      ),
                       IconButton(
                         icon: Icon(
                           _showIllustrationsStrip
@@ -2387,183 +2606,111 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                       height: 64,
                       child: ListView.separated(
                         scrollDirection: Axis.horizontal,
-                        itemCount: doc.illustrations.length,
+                        itemCount: images.length,
                         findItemIndexCallback: listIndexById(
-                          doc.illustrations.map((item) => item.id),
+                          images.map((item) => item.id),
                         ),
                         separatorBuilder: (_, _) => const SizedBox(width: 8),
                         itemBuilder: (ctx, i) {
-                          final ill = doc.illustrations[i];
-                          final isCover =
-                              ill.imagePath.isNotEmpty &&
-                              ill.imagePath == doc.coverImagePath;
-                          final exists =
-                              ill.imagePath.isNotEmpty &&
-                              File(ill.imagePath).existsSync();
+                          final ill = images[i];
+                          final isCover = doc.isCover(ill);
                           void act(String action) =>
                               _runIllustrationAction(c, doc.id, ill.id, action);
-                          return _StoryMenuTarget(
-                            key: ValueKey(ill.id),
-                            menu: PopupMenuButton<String>(
-                              onSelected: act,
-                              itemBuilder: (_) => [
-                                PopupMenuItem(
-                                  value: 'copy',
-                                  child: Text(zh ? '复制图片' : 'Copy image'),
-                                ),
-                                if (ill.isLocal && !isCover)
+                          return _draggableThumbnail(
+                            doc,
+                            ill,
+                            _StoryMenuTarget(
+                              menu: PopupMenuButton<String>(
+                                onSelected: act,
+                                itemBuilder: (_) => [
                                   PopupMenuItem(
-                                    value: 'cover',
-                                    child: Text(zh ? '设为封面' : 'Set Cover'),
-                                  ),
-                                const PopupMenuDivider(),
-                                PopupMenuItem(
-                                  value: 'unlink',
-                                  child: Text(
-                                    zh ? '移除关联' : 'Remove',
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error,
+                                    value: 'edit',
+                                    enabled: !c.isGeneratingStory,
+                                    child: Text(
+                                      zh ? '位置与大小' : 'Position and size',
                                     ),
                                   ),
-                                ),
-                              ],
-                            ),
-                            onTap: () {
-                              showDialog<void>(
-                                context: context,
-                                builder: (dCtx) => AlertDialog(
-                                  title: Text(
-                                    ill.caption.isEmpty
-                                        ? (zh ? '故事插图' : 'Illustration')
-                                        : ill.caption,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                                  PopupMenuItem(
+                                    value: 'move',
+                                    enabled: !c.isGeneratingStory,
+                                    child: Text(zh ? '移到光标处' : 'Move to caret'),
                                   ),
-                                  content: SizedBox(
-                                    width: 420,
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        if (exists)
-                                          ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                              maxHeight: 340,
-                                            ),
-                                            child: ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                              child: Image.file(
-                                                File(ill.imagePath),
-                                                fit: BoxFit.contain,
-                                                filterQuality:
-                                                    FilterQuality.medium,
-                                              ),
-                                            ),
+                                  PopupMenuItem(
+                                    value: 'copy',
+                                    child: Text(zh ? '复制图片' : 'Copy image'),
+                                  ),
+                                  if (!isCover)
+                                    PopupMenuItem(
+                                      value: 'cover',
+                                      child: Text(zh ? '设为封面' : 'Set Cover'),
+                                    ),
+                                  const PopupMenuDivider(),
+                                  PopupMenuItem(
+                                    value: 'unlink',
+                                    child: Text(
+                                      zh ? '移除关联' : 'Remove',
+                                      style: TextStyle(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .error,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              onTap: () => _openIllustration(c, doc, ill),
+                              child: Stack(
+                                children: [
+                                  Container(
+                                    width: 64,
+                                    height: 64,
+                                    decoration: BoxDecoration(
+                                      color: palette.elevatedBg,
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: isCover
+                                            ? primary
+                                            : palette.hairline,
+                                        width: isCover ? 1.8 : 1,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: StoryArtImage(
+                                      image: ill,
+                                      zh: zh,
+                                      cacheWidth: 640,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                  if (isCover)
+                                    Positioned(
+                                      left: 3,
+                                      bottom: 3,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: primary,
+                                          borderRadius: BorderRadius.circular(
+                                            4,
                                           ),
-                                        if (ill.excerpt.isNotEmpty) ...[
-                                          const SizedBox(height: 8),
-                                          Text(
-                                            ill.excerpt,
-                                            maxLines: 4,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(dCtx)
-                                                .textTheme
-                                                .bodySmall,
+                                        ),
+                                        child: Text(
+                                          zh ? '封面' : 'Cover',
+                                          style: TextStyle(
+                                            fontSize: 8.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onPrimary,
                                           ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () {
-                                        Navigator.pop(dCtx);
-                                        act('unlink');
-                                      },
-                                      child: Text(
-                                        zh ? '移除关联' : 'Remove',
-                                        style: TextStyle(
-                                          color: Theme.of(dCtx)
-                                              .colorScheme
-                                              .error,
                                         ),
                                       ),
                                     ),
-                                    if (ill.imagePath.isNotEmpty && !isCover)
-                                      OutlinedButton(
-                                        onPressed: () {
-                                          Navigator.pop(dCtx);
-                                          act('cover');
-                                        },
-                                        child: Text(zh ? '设为封面' : 'Set Cover'),
-                                      ),
-                                    FilledButton(
-                                      onPressed: () => Navigator.pop(dCtx),
-                                      child: Text(zh ? '关闭' : 'Close'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                            },
-                            child: Stack(
-                              children: [
-                                Container(
-                                  width: 64,
-                                  height: 64,
-                                  decoration: BoxDecoration(
-                                    color: palette.elevatedBg,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color: isCover
-                                          ? primary
-                                          : palette.hairline,
-                                      width: isCover ? 1.8 : 1,
-                                    ),
-                                  ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: exists
-                                      ? Image.file(
-                                          File(ill.imagePath),
-                                          fit: BoxFit.cover,
-                                          cacheWidth: 200,
-                                          filterQuality: FilterQuality.medium,
-                                        )
-                                      : Icon(
-                                          Icons.image_outlined,
-                                          size: 20,
-                                          color: palette.mutedText,
-                                        ),
-                                ),
-                                if (isCover)
-                                  Positioned(
-                                    left: 3,
-                                    bottom: 3,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 4,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: primary,
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        zh ? '封面' : 'Cover',
-                                        style: TextStyle(
-                                          fontSize: 8.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .onPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
+                                ],
+                              ),
                             ),
                           );
                         },
@@ -2583,13 +2730,16 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                 compact ? 10 : 18,
                 8,
               ),
-              child: _buildStoryCanvas(
-                context,
-                c,
-                doc,
-                cfg.copyWith(viewMode: effectiveViewMode),
+              child: _withDropHint(
+                _buildStoryCanvas(
+                  context,
+                  c,
+                  doc,
+                  cfg.copyWith(viewMode: effectiveViewMode),
+                  zh,
+                  palette,
+                ),
                 zh,
-                palette,
               ),
             ),
           ),
@@ -2703,6 +2853,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           onPressed: c.isGeneratingStory || !c.canUndoStory
                               ? null
                               : () {
+                                  _flushPendingEdits();
                                   c.undoLastStoryContinuation();
                                   showStudioFeedback(
                                     context,
@@ -2716,7 +2867,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                           OutlinedButton.icon(
                             onPressed: c.isGeneratingStory
                                 ? null
-                                : c.redoLastStoryChange,
+                                : () {
+                                    _flushPendingEdits();
+                                    c.redoLastStoryChange();
+                                  },
                             icon: const Icon(Icons.redo_rounded, size: 15),
                             label: Text(zh ? '重做' : 'Redo'),
                           ),
@@ -2776,10 +2930,10 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                                     ? (zh ? '执行行动' : 'Act')
                                     : (zh ? '续写故事' : 'Continue'))
                               : (doc.adventureMode
-                                    ? (zh ? '执行行动 ($mod+↵)' : 'Act ($mod+↵)')
+                                    ? (zh ? '执行行动 ($submit)' : 'Act ($submit)')
                                     : (zh
-                                          ? '续写故事 ($mod+↵)'
-                                          : 'Continue ($mod+↵)')),
+                                          ? '续写故事 ($submit)'
+                                          : 'Continue ($submit)')),
                         ),
                       ),
                   ],
@@ -2830,31 +2984,39 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
             final hPad = centered
                 ? math.max(22.0, (box.maxWidth - 740.0) / 2.0)
                 : 20.0;
-            return TextField(
-              controller: _contentCtrl,
-              scrollController: _editorScrollCtrl,
-              onChanged: (_) => _scheduleStoryCommit(_contentCtrl),
-              expands: true,
-              maxLines: null,
-              minLines: null,
-              textAlignVertical: TextAlignVertical.top,
-              readOnly: c.isGeneratingStory,
-              style: proseStyle,
-              strutStyle: strut,
-              scrollPadding: const EdgeInsets.symmetric(vertical: 40),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                filled: false,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: hPad,
-                  vertical: 22,
+            return _artWriteTarget(
+              doc,
+              TextField(
+                key: _proseField,
+                controller: _contentCtrl,
+                contextMenuBuilder: _storyContextMenu,
+                scrollController: _editorScrollCtrl,
+                onChanged: (_) {
+                  _selectedPreviewText = '';
+                  _scheduleStoryCommit(_contentCtrl);
+                },
+                expands: true,
+                maxLines: null,
+                minLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                readOnly: c.isGeneratingStory,
+                style: proseStyle,
+                strutStyle: strut,
+                scrollPadding: const EdgeInsets.symmetric(vertical: 40),
+                decoration: InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  filled: false,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: hPad,
+                    vertical: 22,
+                  ),
+                  hintText: zh
+                      ? '在这里开始写你的故事（支持 Markdown：# 标题、**加粗**、*斜体*、> 引用、--- 分隔线）…\n\n小提示：点上方「双栏 / 阅读」可即时预览排版效果，选中段落点「为本段配图」可直接生成插图提示词！'
+                      : 'Begin writing your story (Markdown supported: # Heading, **bold**, *italic*, > quote, --- divider)…',
+                  hintStyle: proseStyle.copyWith(color: palette.mutedText),
                 ),
-                hintText: zh
-                    ? '在这里开始写你的故事（支持 Markdown：# 标题、**加粗**、*斜体*、> 引用、--- 分隔线）…\n\n小提示：点上方「双栏 / 阅读」可即时预览排版效果，选中段落点「为本段配图」可直接生成插图提示词！'
-                    : 'Begin writing your story (Markdown supported: # Heading, **bold**, *italic*, > quote, --- divider)…',
-                hintStyle: proseStyle.copyWith(color: palette.mutedText),
               ),
             );
           },
@@ -2863,6 +3025,7 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     }
 
     Widget buildMarkdownPane() {
+      final positions = storyArtPositions(doc, c.activeChapterId);
       return Container(
         decoration: BoxDecoration(
           color: palette.panelBg,
@@ -2873,7 +3036,29 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         child: ValueListenableBuilder<TextEditingValue>(
           valueListenable: _contentCtrl,
           builder: (ctx, val, _) => StoryMarkdownView(
+            key: _markdownView,
+            storyId: doc.id,
+            onDropIllustration: c.isGeneratingStory
+                ? null
+                : (id, offset) => _moveArtToOffset(id, offset),
             content: val.text,
+            illustrations: positions,
+            illustrationBuilder: (position) => StoryInlineArt(
+              storyId: doc.id,
+              onEdit: c.isGeneratingStory
+                  ? null
+                  : () => _editArt(position.image),
+              onMove: c.isGeneratingStory
+                  ? null
+                  : () => _moveArtToCaret(position.image.id),
+              onResize: c.isGeneratingStory
+                  ? null
+                  : (width) => _resizeArt(position.image.id, width),
+              position: position,
+              zh: zh,
+              loadCloud: c.loadCloudImageBytesById,
+              onTap: () => _openIllustration(c, doc, position.image),
+            ),
             fontPreset: cfg.fontPreset,
             fontSize: cfg.editorFontSize,
             lineHeight: cfg.editorLineHeight,
@@ -2967,6 +3152,13 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
     StudioPalette palette,
   ) {
     final fg = Theme.of(context).colorScheme.onSurface;
+    final chapter =
+        doc.book.chapter(c.activeChapterId) ?? doc.book.chapters.last;
+    final scoped =
+        c.activeChapterId.isNotEmpty ||
+        doc.book.chapters.length > 1 ||
+        chapter.memory != null ||
+        chapter.authorsNote != null;
     final fieldStyle = StudioFonts.storyStyle(
       preset: StoryFontPreset.systemSans,
       size: 13,
@@ -3031,6 +3223,26 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           children: [
             Expanded(
               child: OutlinedButton.icon(
+                onPressed: c.isGeneratingStory ? null : _pickArt,
+                icon: const Icon(Icons.folder_open_outlined, size: 15),
+                label: Text(zh ? '从本地选择' : 'Local files'),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: c.isGeneratingStory ? null : _pasteArt,
+                icon: const Icon(Icons.content_paste_rounded, size: 15),
+                label: Text(zh ? '粘贴图片' : 'Paste image'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
                 onPressed: _openAttachGalleryImageDialog,
                 icon: const Icon(Icons.add_photo_alternate_outlined, size: 15),
                 label: Text(zh ? '关联画廊插图' : 'Attach Art'),
@@ -3047,11 +3259,35 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
           ],
         ),
         const SizedBox(height: 14),
+        if (scoped) ...[
+          OutlinedButton.icon(
+            onPressed: c.isGeneratingStory
+                ? null
+                : () => _bookSettings(chapter.id),
+            icon: const Icon(Icons.edit_note_rounded, size: 16),
+            label: Text(
+              c.activeChapterId.isEmpty
+                  ? (zh ? '末章摘要与设置' : 'Final chapter settings')
+                  : (zh ? '编辑本章摘要与设置' : 'Edit chapter settings'),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         Text(
-          zh ? '核心记忆 (Memory)' : 'Memory',
+          scoped
+              ? (zh ? '全书核心记忆' : 'Book memory')
+              : (zh ? '核心记忆 (Memory)' : 'Memory'),
           style: Theme.of(context).textTheme.labelLarge
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
+        if (chapter.memory != null)
+          Text(
+            zh
+                ? '续写时将使用章节独立记忆。'
+                : 'Chapter memory overrides this for continuations.',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: Theme.of(context).colorScheme.primary),
+          ),
         const SizedBox(height: 4),
         Text(
           zh ? '放在上下文最顶部，写故事背景、主角身份、当前主线目标——防止 AI 写着写着忘掉设定。' : 'Pinned at the top of context: world, protagonist, and current goal.',
@@ -3075,10 +3311,20 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
         ),
         const SizedBox(height: 16),
         Text(
-          zh ? '作者注 / 文风控制 (Author\'s Note)' : 'Author\'s Note',
+          scoped
+              ? (zh ? '全书作者注 / 文风控制' : 'Book author’s note')
+              : (zh ? '作者注 / 文风控制 (Author\'s Note)' : 'Author\'s Note'),
           style: Theme.of(context).textTheme.labelLarge
               ?.copyWith(fontWeight: FontWeight.w600),
         ),
+        if (chapter.authorsNote != null)
+          Text(
+            zh
+                ? '续写时将使用章节独立作者注。'
+                : 'The chapter note overrides this for continuations.',
+            style: Theme.of(context).textTheme.labelSmall
+                ?.copyWith(color: Theme.of(context).colorScheme.primary),
+          ),
         const SizedBox(height: 4),
         Text(
           zh ? '紧贴最新剧情插入，最适合控制当下的氛围、语气和节奏。点下方标签即可一键套用：' : 'Injected near the bottom of your story to strongly steer tone & pacing:',
@@ -3197,6 +3443,11 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
                     onPressed: _openImportSnippetToLorebookDialog,
                     icon: const Icon(Icons.widgets_outlined, size: 14),
                     label: Text(zh ? '从词库导入' : 'From Library'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openStoryFiles(loreOnly: true),
+                    icon: const Icon(Icons.import_export_rounded, size: 14),
+                    label: Text(zh ? '设定集文件' : 'Lorebook files'),
                   ),
                   OutlinedButton.icon(
                     onPressed: _extractingLore
@@ -3678,6 +3929,22 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               : (cfg.maxLength >= 240 ? 280 : 160),
           onChanged: (v) => c.updateStoryConfig(cfg.copyWith(maxLength: v)),
         ),
+        if (cfg.backend == StoryEngineBackend.novelAi) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            key: const ValueKey('advanced-story-settings'),
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => StoryAdvancedSettings(controller: c),
+            ),
+            icon: const Icon(Icons.tune_rounded, size: 16),
+            label: Text(
+              cfg.model.usesOpenAiEndpoint
+                  ? (zh ? '上下文、系统提示与词元偏置' : 'Context, system prompt and bias')
+                  : (zh ? '上下文、短语偏置与禁词' : 'Context, phrase bias and bans'),
+            ),
+          ),
+        ],
         const SizedBox(height: 12),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
@@ -3708,34 +3975,59 @@ class _StoryStudioPageState extends State<StoryStudioPage> {
               onChanged: (v) =>
                   c.updateStoryConfig(cfg.copyWith(maxLength: v.round())),
             ),
-            _ParamSliderRow(
-              label: 'Top-P',
-              valueLabel: cfg.topP.toStringAsFixed(2),
-              value: cfg.topP.clamp(0.5, 1.0),
-              min: 0.5,
-              max: 1.0,
-              divisions: 25,
-              onChanged: (v) => c.updateStoryConfig(cfg.copyWith(topP: v)),
-            ),
-            _ParamSliderRow(
-              label: zh ? '重复惩罚 Rep. Penalty' : 'Repetition Penalty',
-              valueLabel: cfg.repetitionPenalty.toStringAsFixed(2),
-              value: cfg.repetitionPenalty.clamp(1.0, 4.0),
-              min: 1.0,
-              max: 4.0,
-              divisions: 30,
-              onChanged: (v) =>
-                  c.updateStoryConfig(cfg.copyWith(repetitionPenalty: v)),
-            ),
-            StudioSwitchRow(
-              label: zh ? '尽量补全完整句子' : 'Finish complete sentence',
-              subtitle: zh
-                  ? '防止在句号前突然截断'
-                  : 'Avoid cutting off mid-sentence at token limit',
-              value: cfg.generateUntilSentence,
-              onChanged: (v) =>
-                  c.updateStoryConfig(cfg.copyWith(generateUntilSentence: v)),
-            ),
+            if (cfg.backend == StoryEngineBackend.novelAi) ...[
+              _ParamSliderRow(
+                label: 'Top-K',
+                valueLabel: '${cfg.topK}',
+                value: cfg.topK.toDouble().clamp(0, 200),
+                min: 0,
+                max: 200,
+                divisions: 200,
+                onChanged: (v) =>
+                    c.updateStoryConfig(cfg.copyWith(topK: v.round())),
+              ),
+              _ParamSliderRow(
+                label: 'Top-P',
+                valueLabel: cfg.topP.toStringAsFixed(2),
+                value: cfg.topP.clamp(0.5, 1.0),
+                min: 0.5,
+                max: 1.0,
+                divisions: 25,
+                onChanged: (v) => c.updateStoryConfig(cfg.copyWith(topP: v)),
+              ),
+              if (!cfg.model.usesOpenAiEndpoint) ...[
+                _ParamSliderRow(
+                  label: 'Tail Free Sampling',
+                  valueLabel: cfg.tailFreeSampling.toStringAsFixed(2),
+                  value: cfg.tailFreeSampling.clamp(0, 1),
+                  min: 0,
+                  max: 1,
+                  divisions: 100,
+                  onChanged: (v) =>
+                      c.updateStoryConfig(cfg.copyWith(tailFreeSampling: v)),
+                ),
+                _ParamSliderRow(
+                  label: zh ? '重复惩罚 Rep. Penalty' : 'Repetition Penalty',
+                  valueLabel: cfg.repetitionPenalty.toStringAsFixed(2),
+                  value: cfg.repetitionPenalty.clamp(1.0, 4.0),
+                  min: 1.0,
+                  max: 4.0,
+                  divisions: 30,
+                  onChanged: (v) =>
+                      c.updateStoryConfig(cfg.copyWith(repetitionPenalty: v)),
+                ),
+                StudioSwitchRow(
+                  label: zh ? '尽量补全完整句子' : 'Finish complete sentence',
+                  subtitle: zh
+                      ? '防止在句号前突然截断'
+                      : 'Avoid cutting off mid-sentence at token limit',
+                  value: cfg.generateUntilSentence,
+                  onChanged: (v) => c.updateStoryConfig(
+                    cfg.copyWith(generateUntilSentence: v),
+                  ),
+                ),
+              ],
+            ],
           ],
         ),
       ],
@@ -3912,9 +4204,10 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
         ? palette.accentSoft
         : (_hovered ? palette.hoverBg : palette.hoverBg.withValues(alpha: 0.0));
     final count = StoryTextMetrics.analyze(widget.story.content).effectiveChars;
-    final hasCover =
-        widget.story.coverImagePath.isNotEmpty &&
-        File(widget.story.coverImagePath).existsSync();
+    final cover = widget.story.coverIllustration;
+    final coverPath = cover != null && cover.isLocal
+        ? cover.imagePath
+        : widget.story.coverImagePath;
     final menu = PopupMenuButton<String>(
       padding: EdgeInsets.zero,
       iconSize: 17,
@@ -3970,16 +4263,18 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
             ),
             child: Row(
               children: [
-                if (hasCover) ...[
+                if (coverPath.isNotEmpty) ...[
                   ClipRRect(
                     borderRadius: BorderRadius.circular(5),
                     child: Image.file(
-                      File(widget.story.coverImagePath),
+                      File(coverPath),
+                      key: ValueKey('shelf-cover-${widget.story.id}'),
                       width: 28,
                       height: 36,
                       fit: BoxFit.cover,
-                      cacheWidth: 100,
+                      cacheWidth: 640,
                       filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
                   ),
                   const SizedBox(width: 8),

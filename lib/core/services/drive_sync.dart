@@ -1,15 +1,21 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 
 import '../models/account_models.dart';
 import '../models/drive_models.dart';
 import '../models/gallery_models.dart';
+import '../models/generation_defaults.dart';
+import '../models/workflow_preferences.dart';
 import '../models/prompt_models.dart';
 import '../models/story_models.dart';
+import 'drive_story_fields.dart';
 import 'snippet_dedup.dart';
 import 'snippet_tree.dart';
 import 'storage_service.dart';
+
+part 'drive_book_sync.dart';
 
 /// Combine peer snapshots first, so a stale peer can never win merely by
 /// being downloaded last. Honors `{ id, deleted: true, updatedAt }` tombstones
@@ -17,6 +23,8 @@ import 'storage_service.dart';
 /// and collapses duplicate snippets / presets / albums deterministically so
 /// repeated syncs converge cleanly without accumulation.
 class DriveSyncPlan {
+  var _defaults = const GenerationDefaults();
+  var _workflow = const WorkflowPreferences();
   final Map<String, String> _baseline;
   final _presets = <String, Preset>{};
   final _snippets = <String, Snippet>{};
@@ -48,6 +56,7 @@ class DriveSyncPlan {
     List<String> payloads, {
     this._baseline = const {},
   }) {
+    final storyPeers = <String, List<StoryDocument>>{};
     for (final raw in payloads) {
       final ({
         List<Preset> presets,
@@ -65,6 +74,8 @@ class DriveSyncPlan {
         Map<String, int> deletedGalleryCollectionIds,
         Map<String, int> deletedCategoryTimestamps,
         Map<String, int> categoryUpdatedAt,
+        GenerationDefaults generationDefaults,
+        WorkflowPreferences workflow,
         BackupImportSummary summary,
       })
       data;
@@ -74,6 +85,8 @@ class DriveSyncPlan {
         continue;
       }
 
+      _defaults = _latestDefaults(_defaults, data.generationDefaults);
+      _workflow = WorkflowPreferences.latest(_workflow, data.workflow);
       _mergeTombstones(_deletedPresets, data.deletedPresetIds);
       _mergeTombstones(_deletedSnippets, data.deletedSnippetIds);
       _mergeTombstones(_deletedStories, data.deletedStoryIds);
@@ -107,9 +120,7 @@ class DriveSyncPlan {
         _events.putIfAbsent(e.id, () => e);
       }
       for (final st in data.stories) {
-        if ((_stories[st.id]?.updatedAtMs ?? -1) < st.updatedAtMs) {
-          _stories[st.id] = st;
-        }
+        (storyPeers[st.id] ??= []).add(driveRemoteStory(st));
       }
       for (final se in data.storyEvents) {
         _storyEvents.putIfAbsent(se.id, () => se);
@@ -162,10 +173,13 @@ class DriveSyncPlan {
       final delAt = _deletedSnippets[id] ?? 0;
       return delAt > 0 && delAt >= (s.updatedAt ?? 0);
     });
-    _stories.removeWhere((id, s) {
-      final delAt = _deletedStories[id] ?? 0;
-      return delAt > 0 && delAt >= s.updatedAtMs;
-    });
+    for (final MapEntry(:key, :value) in storyPeers.entries) {
+      final deleted = _deletedStories[key];
+      if (deleted != null) {
+        value.removeWhere((s) => s.updatedAtMs <= deleted);
+      }
+      if (value.isNotEmpty) _stories[key] = _BookMerge.aggregate(value);
+    }
     _galleryCollections.removeWhere((id, gc) {
       final delAt = _deletedGalleryCollections[id] ?? 0;
       return delAt > 0 && delAt >= gc.updatedAtMs;
@@ -192,6 +206,18 @@ class DriveSyncPlan {
 
   static String _content(Map<String, dynamic> json) =>
       jsonEncode(_fields(json));
+
+  static GenerationDefaults _latestDefaults(
+    GenerationDefaults a,
+    GenerationDefaults b,
+  ) {
+    if (a.updatedAt == b.updatedAt) {
+      return jsonEncode(a.toJson()).compareTo(jsonEncode(b.toJson())) >= 0
+          ? a
+          : b;
+    }
+    return a.updatedAt > b.updatedAt ? a : b;
+  }
 
   static String _digest(String text) =>
       sha256.convert(utf8.encode(text)).toString();
@@ -270,6 +296,20 @@ class DriveSyncPlan {
       }
     }
 
+    if (state.drive.syncConfig && state.workflow.updatedAt > 0) {
+      remember(
+        'workflow/controls',
+        state.workflow.toJson(),
+        _workflow.updatedAt > 0 ? _workflow.toJson() : null,
+      );
+    }
+    if (state.drive.syncConfig && state.generationDefaults.updatedAt > 0) {
+      remember(
+        'settings/generationDefaults',
+        state.generationDefaults.toJson(),
+        _defaults.updatedAt > 0 ? _defaults.toJson() : null,
+      );
+    }
     for (final p in state.presets) {
       remember(
         'preset/${p.id}',
@@ -292,13 +332,18 @@ class DriveSyncPlan {
         deletedAt: _deletedSnippets[s.id],
       );
     }
-    for (final s in state.stories) {
-      remember(
-        'story/${s.id}',
-        s.toJson(),
-        _stories[s.id]?.toJson(),
-        deletedAt: _deletedStories[s.id],
-      );
+    if (state.drive.syncConfig) {
+      for (final s in state.stories) {
+        final peer = _stories[s.id];
+        remember(
+          'story/${s.id}',
+          driveStoryFields(s),
+          peer == null ? null : driveStoryFields(peer),
+          peerTime: peer?.updatedAtMs,
+          deletedAt: _deletedStories[s.id],
+        );
+        _BookMerge.remember(output, s, peer);
+      }
     }
     for (final g in state.galleryCollections) {
       remember(
@@ -350,26 +395,31 @@ class DriveSyncPlan {
     final differences = <String, String>{};
     final details = <String, DriveConflict>{};
     final changed = <String, int>{};
+    final revisions = local.drive.syncConfig
+        ? _BookMerge.upgradeBaseline(_baseline, local.stories, _stories.values)
+        : _baseline;
     final useBaseline =
         conflictsOnly ||
         policy == DriveConflictPolicy.ask ||
         policy == DriveConflictPolicy.merge;
 
     bool unchangedPeer(String revision, String content, int time) {
-      final prior = _baseline['peer/$revision'];
+      final prior = revisions['peer/$revision'];
       return (prior != null && _digest('$time/$content') == prior) ||
-          (content != 'null' && _digest(content) == _baseline[revision]);
+          (content != 'null' && _digest(content) == revisions[revision]);
     }
 
     DriveConflictPolicy registerConflict(
       String kind,
       String id,
       Map<String, dynamic>? left,
-      Map<String, dynamic>? right,
-    ) {
+      Map<String, dynamic>? right, {
+      String? label,
+    }) {
       final key = '$kind/$id';
       final name =
-          (left?['name'] ??
+          (label ??
+                  left?['name'] ??
                   left?['title'] ??
                   right?['name'] ??
                   right?['title'] ??
@@ -399,6 +449,7 @@ class DriveSyncPlan {
       T Function(T, T) merge, {
       int? Function(T)? time,
       T Function(T, int)? stamp,
+      T Function(T, T)? mergeParts,
     }) {
       final result = {for (final item in items) key(item): item};
       final mergedDeleted = <String, int>{...localDeleted};
@@ -413,7 +464,7 @@ class DriveSyncPlan {
         required bool deletedLocally,
       }) {
         final revision = '$kind/$id';
-        final previous = _baseline[revision];
+        final previous = revisions[revision];
         final updatedAt = time?.call(item) ?? 0;
         var remove = deletedAt >= updatedAt;
         var decision = conflictsOnly ? DriveConflictPolicy.merge : policy;
@@ -493,6 +544,14 @@ class DriveSyncPlan {
 
         // Present on both sides -> check for content conflict.
         mergedDeleted.remove(id);
+        if (mergeParts != null) {
+          final combined = mergeParts(a, b);
+          if (_content(encode(combined)) != _content(encode(a))) {
+            changed[kind] = (changed[kind] ?? 0) + 1;
+          }
+          result[id] = combined;
+          continue;
+        }
         final localFields = _fields(encode(a));
         final remoteFields = _fields(encode(b));
         final left = jsonEncode(localFields);
@@ -600,6 +659,8 @@ class DriveSyncPlan {
     final config = local.drive;
 
     var presets = local.presets;
+    var defaults = local.generationDefaults;
+    var workflow = local.workflow;
     var deletedPresets = Map<String, int>.from(local.deletedPresetIds);
     var snippets = local.snippets;
     var deletedSnippets = Map<String, int>.from(local.deletedSnippetIds);
@@ -633,6 +694,34 @@ class DriveSyncPlan {
     var deduplicatedCount = 0;
 
     if (config.syncConfig) {
+      if (_workflow.updatedAt > 0) {
+        workflow = combineWithTombstones<WorkflowPreferences>(
+          'workflow',
+          [if (workflow.updatedAt > 0) workflow],
+          {'controls': _workflow},
+          const {},
+          const {},
+          (_) => 'controls',
+          (p) => p.toJson(),
+          WorkflowPreferences.latest,
+          time: (p) => p.updatedAt,
+          stamp: (p, t) => p.copyWith(updatedAt: t),
+        ).items.single;
+      }
+      if (_defaults.updatedAt > 0) {
+        defaults = combineWithTombstones<GenerationDefaults>(
+          'settings',
+          [if (defaults.updatedAt > 0) defaults],
+          {'generationDefaults': _defaults},
+          const {},
+          const {},
+          (_) => 'generationDefaults',
+          (d) => d.toJson(),
+          _latestDefaults,
+          time: (d) => d.updatedAt,
+          stamp: (d, t) => d.withUpdatedAt(t),
+        ).items.single;
+      }
       final presetRes = combineWithTombstones(
         'preset',
         local.presets,
@@ -867,10 +956,17 @@ class DriveSyncPlan {
         local.deletedStoryIds,
         _deletedStories,
         (s) => s.id,
-        (s) => s.toJson(),
+        driveStoryFields,
         (a, b) => b.updatedAtMs > a.updatedAtMs ? b : a,
         time: (s) => s.updatedAtMs,
         stamp: (s, t) => s.copyWith(updatedAtMs: t),
+        mergeParts: (a, b) => _BookMerge(
+          a,
+          b,
+          baseline: revisions,
+          useBaseline: useBaseline,
+          conflict: registerConflict,
+        ).merge(),
       );
       stories = storyRes.items
         ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
@@ -964,6 +1060,8 @@ class DriveSyncPlan {
     return DriveResolution(
       state: AppPersistedState(
         drive: config,
+        generationDefaults: defaults,
+        workflow: workflow,
         archive: local.archive,
         presets: presets,
         snippets: snippets,
@@ -978,7 +1076,9 @@ class DriveSyncPlan {
         deletedStoryIds: deletedStories,
         deletedGalleryCollectionIds: deletedGalleryCollections,
         usageEvents: events,
-        stories: stories,
+        // Bind local illustration paths and Drive IDs before applying the
+        // plan without replacing entries in the original local state.
+        stories: List.of(stories),
         storyEvents: storyEvents,
         galleryCollections: galleryCollections,
         galleryImageCollections: mergedGalleryMap,

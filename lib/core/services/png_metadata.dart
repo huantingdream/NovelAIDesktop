@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 
 import '../models/gallery_models.dart';
+import '../models/generation_fields.dart';
 import '../models/generation_models.dart';
 
 /// Pure-Dart PNG metadata reader supporting NovelAI V3 / V4 / V4.5 / V5
@@ -58,78 +59,112 @@ abstract final class PngMetadataParser {
       throw const FormatException('未在图片中检测到 NovelAI 元数据（可能已被压缩或非原图）');
     }
 
-    final v4Prompt = comment['v4_prompt'] as Map<String, dynamic>?;
-    final v4PosCap = v4Prompt?['caption'] as Map<String, dynamic>?;
-    final v4Neg = comment['v4_negative_prompt'] as Map<String, dynamic>?;
-    final v4NegCap = v4Neg?['caption'] as Map<String, dynamic>?;
-
+    final parameters = _map(comment['parameters']);
+    final data = parameters.isEmpty ? comment : {...comment, ...parameters};
+    final params = GenerationFields(data);
+    final source = chunks['Source'] ?? '';
+    final modelId = params.text('model') ?? chunks['Model'] ?? '';
+    final model = modelFromSource(modelId) ?? modelFromSource(source);
+    final medium =
+        '$modelId $source'.toLowerCase().contains('medium') ||
+        const {'93F4BD30', '70AB5786'}.contains(_sourceCode(source));
+    final v4Prompt = _map(data['v4_prompt']);
+    final v4PosCap = _map(v4Prompt['caption']);
+    final v4NegCap = _map(_map(data['v4_negative_prompt'])['caption']);
     final prompt =
-        (v4PosCap?['base_caption'] as String?) ??
-        (comment['prompt'] as String?) ??
-        chunks['Description'] ??
-        '';
+        GenerationFields(v4PosCap).text('base_caption') ??
+        params.text('prompt') ??
+        params.text('input') ??
+        chunks['Description'];
     final negative =
-        (v4NegCap?['base_caption'] as String?) ??
-        (comment['uc'] as String?) ??
-        (comment['negative_prompt'] as String?) ??
-        '';
+        GenerationFields(v4NegCap).text('base_caption') ??
+        params.text('uc') ??
+        params.text('negative_prompt');
 
-    final posChars = (v4PosCap?['char_captions'] as List<dynamic>?) ?? const [];
-    final negChars = (v4NegCap?['char_captions'] as List<dynamic>?) ?? const [];
-    final roleCount = posChars.length > negChars.length
-        ? posChars.length
-        : negChars.length;
-
+    final posChars = _list(v4PosCap['char_captions']);
+    final negChars = _list(v4NegCap['char_captions']);
+    final legacy = _list(data['characterPrompts'] ?? data['character_prompts']);
+    final hasCaptions = posChars != null || negChars != null;
+    final posCount = posChars?.length ?? 0;
+    final negCount = negChars?.length ?? 0;
+    final roleCount = hasCaptions
+        ? (posCount > negCount ? posCount : negCount)
+        : (legacy?.length ?? 0);
     final characters = <CharacterPrompt>[];
     var hasCustomCoord = false;
-    for (var i = 0; i < roleCount && i < 22; i++) {
-      final pc = i < posChars.length && posChars[i] is Map<String, dynamic>
-          ? posChars[i] as Map<String, dynamic>
-          : const <String, dynamic>{};
-      final nc = i < negChars.length && negChars[i] is Map<String, dynamic>
-          ? negChars[i] as Map<String, dynamic>
-          : const <String, dynamic>{};
-      final centers = pc['centers'] as List<dynamic>?;
-      final firstCenter =
-          centers != null && centers.isNotEmpty && centers.first is Map
-          ? centers.first as Map
-          : null;
-      final x = _toCoordPercent(firstCenter?['x']);
-      final y = _toCoordPercent(firstCenter?['y']);
-      if (firstCenter != null && (x != 50 || y != 50)) {
-        hasCustomCoord = true;
-      }
+    final limit = model?.maxCharacters ?? NaiModel.v5Full.maxCharacters;
+    for (var i = 0; i < roleCount && characters.length < limit; i++) {
+      final pc = _map(posChars?.elementAtOrNull(i));
+      final nc = _map(negChars?.elementAtOrNull(i));
+      final old = _map(legacy?.elementAtOrNull(i));
+      if (!hasCaptions && old['enabled'] == false) continue;
+      final center = _map(
+        _list(pc['centers'])?.firstOrNull ??
+            _list(nc['centers'])?.firstOrNull ??
+            old['center'],
+      );
+      final x = _toCoordPercent(center['x']);
+      final y = _toCoordPercent(center['y']);
+      if (x != 50 || y != 50) hasCustomCoord = true;
       characters.add(
         CharacterPrompt(
-          name: '角色 #${i + 1}',
-          prompt: (pc['char_caption'] ?? '').toString(),
-          negative: (nc['char_caption'] ?? '').toString(),
+          name: '角色 #${characters.length + 1}',
+          prompt:
+              GenerationFields(pc).text('char_caption') ??
+              GenerationFields(old).text('prompt') ??
+              '',
+          negative:
+              GenerationFields(nc).text('char_caption') ??
+              GenerationFields(old).text('uc') ??
+              '',
           x: x,
           y: y,
         ),
       );
     }
 
-    final useCoords = v4Prompt?['use_coords'] is bool
-        ? v4Prompt!['use_coords'] as bool
-        : hasCustomCoord;
-
+    final useCoords =
+        GenerationFields(v4Prompt).useCoords ??
+        params.useCoords ??
+        hasCustomCoord;
+    final v5Quality =
+        params.v5Quality ??
+        (model?.isV5 == true ? _qualitySuffix(prompt) : null);
     return ParsedPngMeta(
       title: chunks['Title'] ?? '',
-      source: chunks['Source'] ?? '',
+      source: source,
       software: chunks['Software'] ?? '',
       generationTime: chunks['Generation time'] ?? '',
       prompt: prompt,
       negative: negative,
-      modelLabel: _mapModelLabel(chunks['Source'] ?? ''),
-      sampler: _mapSampler(comment['sampler']),
-      width: (comment['width'] as num?)?.toInt(),
-      height: (comment['height'] as num?)?.toInt(),
-      steps: (comment['steps'] as num?)?.toInt(),
-      scale: (comment['scale'] as num?)?.toDouble(),
-      seed: (comment['seed'] as num?)?.toInt(),
+      modelLabel: model?.label ?? '',
+      v5Effort: model == NaiModel.v5Full
+          ? (medium ? V5Effort.medium : params.v5Effort ?? V5Effort.high)
+          : model?.isV5 == true
+          ? V5Effort.high
+          : params.v5Effort,
+      v5Quality: v5Quality,
+      transparentBackground: params.transparentBackground,
+      img2img: params.img2img,
+      sampler: _mapSampler(params.text('sampler')),
+      noiseSchedule: params.noiseSchedule,
+      width: params.integer('width'),
+      height: params.integer('height'),
+      steps: params.integer('steps'),
+      scale: params.number('scale') ?? params.number('guidance'),
+      cfgRescale: params.cfgRescale,
+      nSamples: params.nSamples,
+      seed: params.integer('seed'),
+      // Rendered captions may already contain generated tags. Numeric
+      // tag_hint_* values are not the UI quality / UC preset identifiers.
+      qualityToggle:
+          params.qualityToggle ?? (prompt == null ? null : v5Quality != null),
+      ucPreset: params.ucPreset ?? (negative == null ? null : 3),
+      smea: params.smea,
+      smeaDyn: params.smeaDyn,
+      varietyPlus: params.varietyPlus,
       useCoords: useCoords,
-      characters: characters,
+      characters: hasCaptions || legacy != null ? characters : null,
       rawComment: comment,
     );
   }
@@ -214,33 +249,73 @@ abstract final class PngMetadataParser {
   static double _toCoordPercent(dynamic raw) {
     if (raw is! num || !raw.isFinite) return 50;
     final pct = raw >= 0 && raw <= 1 ? raw * 100 : raw.toDouble();
-    return pct.roundToDouble().clamp(0, 100);
+    return pct.clamp(0, 100).toDouble();
   }
 
-  static String _mapModelLabel(String source) {
-    final s = source.trim();
-    if (s.isEmpty) return '';
-    final lower = s.toLowerCase();
-    if (lower.contains('4.5') && lower.contains('curated')) {
-      return NaiModel.v45Curated.label;
+  static Map<String, dynamic> _map(Object? raw) =>
+      raw is Map<String, dynamic> ? raw : const {};
+
+  static List<dynamic>? _list(Object? raw) => raw is List ? raw : null;
+
+  static V5Quality? _qualitySuffix(String? prompt) {
+    final text = prompt?.trim().toLowerCase();
+    if (text == null) return null;
+    for (final quality in V5Quality.values) {
+      final suffix = GenerationConfig(
+        model: NaiModel.v5Full,
+        v5Quality: quality,
+      ).qualitySuffix;
+      if (text.endsWith(suffix)) return quality;
     }
-    if (lower.contains('4.5') || lower.contains('4-5')) {
-      return NaiModel.v45Full.label;
-    }
-    if (RegExp(r'(?:\bv?5\b|diffusion-5)').hasMatch(lower)) {
-      return NaiModel.v5Full.label;
-    }
-    if (lower.contains('4') && lower.contains('curated')) {
-      return NaiModel.v4Curated.label;
-    }
-    if (lower.contains('4')) return NaiModel.v4Full.label;
-    if (lower.contains('furry')) return NaiModel.v3Furry.label;
-    if (lower.contains('3')) return NaiModel.v3Anime.label;
-    return s;
+    return null;
   }
 
-  static String _mapSampler(dynamic raw) {
-    if (raw is! String || raw.trim().isEmpty) return '';
-    return NaiSampler.fromIdOrLabel(raw).label;
+  static String _sourceCode(String source) =>
+      source.trim().split(' ').last.toUpperCase();
+
+  static NaiModel? modelFromSource(String raw) {
+    if (raw.isEmpty) return null;
+    // The Source chunk often contains only the model family and a build ID.
+    // https://github.com/LlmKira/novelai-python/pull/150/files
+    return switch (_sourceCode(raw)) {
+      'AD5A716B' || 'DB276663' => NaiModel.v5Curated,
+      '81E2A1BD' ||
+      '657484A5' ||
+      '0ADF9AB7' ||
+      '93F4BD30' ||
+      '70AB5786' => NaiModel.v5Full,
+      'C02D4F98' || '5AB81C7C' || 'B5A2A797' => NaiModel.v45Curated,
+      '4BDE2A90' || '1229B44F' || 'B9F340FD' || 'F3D95188' => NaiModel.v45Full,
+      '37442FCA' ||
+      '4F49EC75' ||
+      'CA4B7203' ||
+      '79F47848' ||
+      'F6302A9D' => NaiModel.v4Full,
+      '7ABFFA2A' || 'C1CCBA86' || '770A9E12' => NaiModel.v4Curated,
+      'B0BDF6C1' ||
+      'C1E1DE52' ||
+      '7BCCAA2C' ||
+      '1120E6A9' ||
+      '8BA2AF87' => NaiModel.v3Anime,
+      '4BE8C60C' ||
+      'C8704949' ||
+      '37C2B166' ||
+      'F306816B' ||
+      '9CC2F394' => NaiModel.v3Furry,
+      _ =>
+        RegExp(r'\bv?[345]\b', caseSensitive: false).hasMatch(raw)
+            ? NaiModel.fromIdOrLabel(raw)
+            : null,
+    };
+  }
+
+  static String _mapSampler(String? raw) {
+    final lower = raw?.trim().toLowerCase();
+    for (final sampler in NaiSampler.values) {
+      if (sampler.id == lower || sampler.label.toLowerCase() == lower) {
+        return sampler.label;
+      }
+    }
+    return '';
   }
 }

@@ -1,3 +1,4 @@
+import 'generation_fields.dart';
 import 'generation_models.dart';
 
 enum SnippetTarget {
@@ -312,6 +313,10 @@ class ArchiveConfig {
   }
 }
 
+/// Empty values in older Chrome / desktop presets reset only prompt and seed.
+/// A partial PNG may omit either, while a studio snapshot restores all fields.
+enum PresetField { prompt, negative, roles, seed, img2img }
+
 class Preset {
   const Preset({
     required this.id,
@@ -321,18 +326,31 @@ class Preset {
     this.style = '',
     this.prompt = '',
     this.quality = '',
+    this.originalPrompt,
     this.negative = '',
     this.model = '',
+    this.v5Effort,
+    this.v5Quality,
+    this.transparentBackground,
+    this.img2img,
     this.width,
     this.height,
     this.steps,
     this.guidance,
     this.sampler = '',
+    this.noiseSchedule,
+    this.cfgRescale,
+    this.nSamples,
+    this.batchMode,
     this.seed,
     this.qualityToggle,
     this.ucPreset,
+    this.smea,
+    this.smeaDyn,
+    this.varietyPlus,
     this.useCoords = false,
     this.roles = const [],
+    this.clearWhenEmpty,
     this.customDirTemplate,
     this.customFileTemplate,
     this.createdAt,
@@ -346,30 +364,50 @@ class Preset {
   final String style;
   final String prompt;
   final String quality;
+
+  /// Retain the exact text if regrouping style, subject and quality changed it.
+  final String? originalPrompt;
   final String negative;
   final String model;
+  final V5Effort? v5Effort;
+  final V5Quality? v5Quality;
+  final bool? transparentBackground;
+  final Img2ImgSettings? img2img;
   final int? width;
   final int? height;
   final int? steps;
   final double? guidance;
   final String sampler;
+  final NaiNoiseSchedule? noiseSchedule;
+  final double? cfgRescale;
+  final int? nSamples;
+  final BatchGenerationMode? batchMode;
   final int? seed;
   final bool? qualityToggle;
   final int? ucPreset;
+  final bool? smea;
+  final bool? smeaDyn;
+  final bool? varietyPlus;
   final bool useCoords;
   final List<CharacterPrompt> roles;
+  final Set<PresetField>? clearWhenEmpty;
   final String? customDirTemplate;
   final String? customFileTemplate;
   final int? createdAt;
   final int? updatedAt;
 
   String get combinedPositive {
-    return [
-      style,
-      prompt,
-      quality,
-    ].map((e) => e.trim()).where((e) => e.isNotEmpty).join(',\n');
+    return originalPrompt ??
+        [
+          style,
+          prompt,
+          quality,
+        ].map((e) => e.trim()).where((e) => e.isNotEmpty).join(',\n');
   }
+
+  bool clears(PresetField field) =>
+      clearWhenEmpty?.contains(field) ??
+      (field == PresetField.prompt || field == PresetField.seed);
 
   Preset copyWith({
     String? id,
@@ -382,15 +420,27 @@ class Preset {
     String? quality,
     String? negative,
     String? model,
+    V5Effort? v5Effort,
+    V5Quality? v5Quality,
+    bool? transparentBackground,
+    Img2ImgSettings? img2img,
+    bool clearImg2Img = false,
     int? width,
     int? height,
     int? steps,
     double? guidance,
     String? sampler,
+    NaiNoiseSchedule? noiseSchedule,
+    double? cfgRescale,
+    int? nSamples,
+    BatchGenerationMode? batchMode,
     int? seed,
     bool clearSeed = false,
     bool? qualityToggle,
     int? ucPreset,
+    bool? smea,
+    bool? smeaDyn,
+    bool? varietyPlus,
     bool? useCoords,
     List<CharacterPrompt>? roles,
     String? customDirTemplate,
@@ -398,6 +448,10 @@ class Preset {
     int? createdAt,
     int? updatedAt,
   }) {
+    final editedPrompt =
+        (style != null && style != this.style) ||
+        (prompt != null && prompt != this.prompt) ||
+        (quality != null && quality != this.quality);
     return Preset(
       id: id ?? this.id,
       name: name ?? this.name,
@@ -406,24 +460,69 @@ class Preset {
       style: style ?? this.style,
       prompt: prompt ?? this.prompt,
       quality: quality ?? this.quality,
+      originalPrompt: editedPrompt ? null : originalPrompt,
       negative: negative ?? this.negative,
       model: model ?? this.model,
+      v5Effort: v5Effort ?? this.v5Effort,
+      v5Quality: v5Quality ?? this.v5Quality,
+      transparentBackground:
+          transparentBackground ?? this.transparentBackground,
+      img2img: clearImg2Img ? null : (img2img ?? this.img2img),
       width: width ?? this.width,
       height: height ?? this.height,
       steps: steps ?? this.steps,
       guidance: guidance ?? this.guidance,
       sampler: sampler ?? this.sampler,
+      noiseSchedule: noiseSchedule ?? this.noiseSchedule,
+      cfgRescale: cfgRescale ?? this.cfgRescale,
+      nSamples: nSamples ?? this.nSamples,
+      batchMode: batchMode ?? this.batchMode,
       seed: clearSeed ? null : (seed ?? this.seed),
       qualityToggle: qualityToggle ?? this.qualityToggle,
       ucPreset: ucPreset ?? this.ucPreset,
+      smea: smea ?? this.smea,
+      smeaDyn: smeaDyn ?? this.smeaDyn,
+      varietyPlus: varietyPlus ?? this.varietyPlus,
       useCoords: useCoords ?? this.useCoords,
       roles: roles ?? this.roles,
+      clearWhenEmpty: clearWhenEmpty == null
+          ? null
+          : {
+              ...clearWhenEmpty!,
+              if (editedPrompt) PresetField.prompt,
+              if (negative != null) PresetField.negative,
+              if (roles != null) PresetField.roles,
+              if (clearSeed || seed != null) PresetField.seed,
+              if (clearImg2Img || img2img != null) PresetField.img2img,
+            },
       customDirTemplate: customDirTemplate ?? this.customDirTemplate,
       customFileTemplate: customFileTemplate ?? this.customFileTemplate,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
   }
+
+  /// Also included in sync identity. Leave legacy payloads unchanged.
+  Map<String, dynamic> get extraValues => {
+    if (originalPrompt != null) 'originalPrompt': originalPrompt,
+    if (v5Effort != null) 'v5Effort': v5Effort!.name,
+    if (v5Quality != null) 'v5Quality': v5Quality!.name,
+    if (transparentBackground != null)
+      'transparentBackground': transparentBackground,
+    if (img2img != null) 'img2img': img2img!.toJson(),
+    if (noiseSchedule != null) 'noiseSchedule': noiseSchedule!.id,
+    if (cfgRescale != null) 'cfgRescale': cfgRescale,
+    if (nSamples != null) 'nSamples': nSamples,
+    if (batchMode != null) 'batchMode': batchMode!.name,
+    if (smea != null) 'smea': smea,
+    if (smeaDyn != null) 'smeaDyn': smeaDyn,
+    if (varietyPlus != null) 'varietyPlus': varietyPlus,
+    if (clearWhenEmpty != null)
+      'clearWhenEmpty': [
+        for (final field in PresetField.values)
+          if (clearWhenEmpty!.contains(field)) field.name,
+      ],
+  };
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -446,6 +545,7 @@ class Preset {
       'ucPreset': ucPreset,
       'custom': useCoords,
       'roles': roles.map((r) => r.toJson()).toList(),
+      ...extraValues,
     },
     if (customDirTemplate != null || customFileTemplate != null)
       'archive': {
@@ -458,21 +558,11 @@ class Preset {
 
   factory Preset.fromJson(Map<String, dynamic> json) {
     final values = (json['values'] as Map<String, dynamic>?) ?? json;
-    int? parseInt(dynamic v) {
-      if (v is int) return v;
-      if (v is num) return v.toInt();
-      if (v is String && v.trim().isNotEmpty) return int.tryParse(v.trim());
-      return null;
-    }
-
-    double? parseDouble(dynamic v) {
-      if (v is num) return v.toDouble();
-      if (v is String && v.trim().isNotEmpty) return double.tryParse(v.trim());
-      return null;
-    }
+    final params = GenerationFields(values);
 
     final rawRoles = (values['roles'] as List<dynamic>?) ?? const [];
     final archive = json['archive'] as Map<String, dynamic>?;
+    final emptyFields = values['clearWhenEmpty'];
 
     return Preset(
       id: (json['id'] ?? '').toString(),
@@ -482,17 +572,34 @@ class Preset {
       style: (values['style'] ?? '').toString(),
       prompt: (values['prompt'] ?? '').toString(),
       quality: (values['quality'] ?? '').toString(),
+      originalPrompt: values['originalPrompt'] as String?,
       negative: (values['negative'] ?? '').toString(),
       model: (values['model'] ?? '').toString(),
-      width: parseInt(values['width']),
-      height: parseInt(values['height']),
-      steps: parseInt(values['steps']),
-      guidance: parseDouble(values['guidance']),
+      v5Effort: params.v5Effort,
+      v5Quality: params.v5Quality,
+      transparentBackground: params.transparentBackground,
+      img2img: params.img2img,
+      width: params.integer('width'),
+      height: params.integer('height'),
+      steps: params.integer('steps'),
+      guidance: params.number('guidance') ?? params.number('scale'),
       sampler: (values['sampler'] ?? '').toString(),
-      seed: parseInt(values['seed']),
-      qualityToggle: values['qualityToggle'] as bool?,
-      ucPreset: parseInt(values['ucPreset']),
-      useCoords: values['custom'] == true,
+      noiseSchedule: params.noiseSchedule,
+      cfgRescale: params.cfgRescale,
+      nSamples: params.nSamples,
+      batchMode: BatchGenerationMode.values.asNameMap()[values['batchMode']],
+      seed: params.integer('seed'),
+      qualityToggle: params.qualityToggle,
+      ucPreset: params.ucPreset,
+      smea: params.smea,
+      smeaDyn: params.smeaDyn,
+      varietyPlus: params.varietyPlus,
+      useCoords: params.flag('custom') ?? params.useCoords ?? false,
+      clearWhenEmpty: emptyFields is List
+          ? PresetField.values
+                .where((f) => emptyFields.contains(f.name))
+                .toSet()
+          : null,
       roles: rawRoles
           .whereType<Map<String, dynamic>>()
           .map(CharacterPrompt.fromJson)

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
@@ -7,7 +8,16 @@ import 'package:http/http.dart' as http;
 
 import '../models/account_models.dart';
 import '../models/generation_models.dart';
+import '../models/image_tools.dart';
+import '../models/studio_images.dart';
+import 'inpaint_codec.dart';
 import 'png_metadata.dart';
+import 'studio_image_codec.dart';
+import 'v5_prompt.dart';
+import 'vibe_cache.dart';
+
+part 'image_edits.dart';
+part 'image_tools_api.dart';
 
 class NovelAiApiException implements Exception {
   const NovelAiApiException(this.message, {this.statusCode});
@@ -55,12 +65,15 @@ class GenerationBillingEstimate {
 class NovelAiImageService {
   NovelAiImageService({
     http.Client? client,
+    VibeCache? vibeCache,
     this.imageBaseUrl = defaultImageBaseUrl,
-  }) : _client = client ?? http.Client();
+  }) : _client = client ?? http.Client(),
+       vibeCache = vibeCache ?? VibeCache();
 
   static const String defaultImageBaseUrl = 'https://image.novelai.net';
 
   final http.Client _client;
+  final VibeCache vibeCache;
   final String imageBaseUrl;
   final Random _random = Random.secure();
 
@@ -71,8 +84,17 @@ class NovelAiImageService {
     required int resolvedSeed,
   }) {
     final model = config.model;
-    final cleanPrompt = config.prompt.trim();
-    final cleanNegative = config.negativePrompt.trim();
+    final cleanPrompt = model.isV5
+        ? V5Prompt.positive(config)
+        : config.prompt.trim();
+    final cleanNegative = model.isV5
+        ? V5Prompt.negative(config)
+        : config.negativePrompt.trim();
+    if (config.characters.length > model.maxCharacters) {
+      throw NovelAiApiException(
+        '${model.shortLabel} 最多支持 ${model.maxCharacters} 个角色，请调整角色或切换模型。',
+      );
+    }
 
     final params = <String, dynamic>{
       'params_version': model.paramsVersion,
@@ -82,8 +104,19 @@ class NovelAiImageService {
       'sampler': config.effectiveSampler.id,
       'steps': config.effectiveSteps,
       'n_samples': config.nSamples,
-      'ucPreset': config.ucPreset,
-      'qualityToggle': config.qualityToggle,
+      if (model.isV5) ...{
+        'ucPresetId': config.v5UcPresetId,
+        'qualityPresetId': config.qualityToggle
+            ? config.v5Quality.name
+            : 'none',
+        'tag_hint_qt': 1,
+        'tag_hint_uc_preset': 2,
+        'tag_hint_transparent_background': config.transparentBackground,
+        'straight_alpha': true,
+      } else ...{
+        'ucPreset': config.effectiveUcPreset,
+        'qualityToggle': config.qualityToggle,
+      },
       'seed': resolvedSeed,
       'extra_noise_seed': resolvedSeed,
       'dynamic_thresholding': false,
@@ -100,7 +133,9 @@ class NovelAiImageService {
     if (model.isV4Family) {
       final activeRoles = config.characters
           .where(
-            (c) => c.prompt.trim().isNotEmpty || c.negative.trim().isNotEmpty,
+            (c) =>
+                c.prompt.trim().isNotEmpty ||
+                (!config.isV5Medium && c.negative.trim().isNotEmpty),
           )
           .toList();
 
@@ -121,7 +156,7 @@ class NovelAiImageService {
       final negCharCaptions = activeRoles
           .map(
             (c) => {
-              'char_caption': c.negative.trim(),
+              'char_caption': config.isV5Medium ? '' : c.negative.trim(),
               'centers': [
                 {
                   'x': double.parse((c.x / 100.0).toStringAsFixed(2)),
@@ -142,7 +177,7 @@ class NovelAiImageService {
           .map(
             (c) => {
               'prompt': c.prompt.trim(),
-              'uc': c.negative.trim(),
+              'uc': config.isV5Medium ? '' : c.negative.trim(),
               'center': {
                 'x': double.parse((c.x / 100.0).toStringAsFixed(2)),
                 'y': double.parse((c.y / 100.0).toStringAsFixed(2)),
@@ -183,6 +218,7 @@ class NovelAiImageService {
   Future<List<GeneratedImageResult>> generate({
     required String token,
     required GenerationConfig config,
+    StudioImages images = const StudioImages(),
   }) async {
     final cleanToken = token.trim();
     if (cleanToken.isEmpty) {
@@ -194,65 +230,230 @@ class NovelAiImageService {
 
     final seed = config.seed ?? _random.nextInt(4294967295);
     final payload = buildPayload(config, resolvedSeed: seed);
+    if (images.active.isNotEmpty) {
+      await _attachImages(payload, config, images, cleanToken);
+    }
+    return _submitGeneration(
+      cleanToken,
+      config,
+      payload,
+      seed,
+      hasInput: images.active.isNotEmpty,
+    );
+  }
+
+  Future<List<GeneratedImageResult>> _submitGeneration(
+    String cleanToken,
+    GenerationConfig config,
+    Map<String, dynamic> payload,
+    int seed, {
+    required bool hasInput,
+    bool zh = true,
+  }) async {
     final base = imageBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse('$base/ai/generate-image');
 
-    final response = await _client
-        .post(
-          uri,
-          headers: {
-            'Authorization': 'Bearer $cleanToken',
-            'Content-Type': 'application/json',
-            'Accept': '*/*',
-          },
-          body: jsonEncode(payload),
-        )
-        .timeout(const Duration(seconds: 120));
+    final http.Response response;
+    try {
+      response = await _client
+          .post(
+            uri,
+            headers: {
+              'Authorization': 'Bearer $cleanToken',
+              'Content-Type': 'application/json',
+              'Accept': '*/*',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 120));
+    } on TimeoutException {
+      throw NovelAiApiException(
+        zh
+            ? '生图请求超时。请先核对用量，避免重复扣费。'
+            : 'Generation timed out. Check your balance before retrying.',
+      );
+    } on http.ClientException {
+      throw NovelAiApiException(
+        zh ? '无法连接生图服务，请检查网络或接口地址。' : 'Cannot reach the image service. Check the connection and endpoint.',
+      );
+    }
 
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw NovelAiApiException(
-        '认证失败 (${response.statusCode})，请检查账号登录或 Token 权限',
+        zh
+            ? '认证失败 (${response.statusCode})，请检查账号登录或 Token 权限'
+            : 'Access denied. Check your login and token permissions.',
         statusCode: response.statusCode,
       );
     }
     if (response.statusCode == 402) {
-      throw const NovelAiApiException(
-        'Anlas 余额不足或订阅状态不支持当前参数 (402)',
+      throw NovelAiApiException(
+        zh
+            ? 'Anlas 余额不足或订阅状态不支持当前参数 (402)'
+            : 'Insufficient Anlas or subscription access (402).',
         statusCode: 402,
       );
     }
     if (response.statusCode == 429) {
-      throw const NovelAiApiException(
-        '请求过于频繁或并发受限 (429)，请稍后再试',
+      throw NovelAiApiException(
+        zh
+            ? '请求过于频繁或并发受限 (429)，请稍后再试'
+            : 'Too many requests. Try again later (429).',
         statusCode: 429,
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw NovelAiApiException(
-        '生图请求失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
+        hasInput
+            ? (zh
+                  ? '生图请求失败 (HTTP ${response.statusCode})，请检查模型、图片与参数。'
+                  : 'Generation failed (HTTP ${response.statusCode}). Check the model, image and settings.')
+            : '生图请求失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
         statusCode: response.statusCode,
       );
     }
 
     final rawImages = unpackImageResponse(response.bodyBytes);
     if (rawImages.isEmpty) {
-      throw const NovelAiApiException('接口未返回有效的图片数据');
+      throw NovelAiApiException(
+        zh ? '接口未返回有效的图片数据' : 'No valid images received.',
+      );
     }
 
     final now = DateTime.now();
     return rawImages.map((bytes) {
       final parsed = PngMetadataParser.tryParse(bytes);
+      final size = StudioImageCodec.pngSize(bytes);
       return GeneratedImageResult(
         bytes: bytes,
         seed: parsed?.seed ?? seed,
         createdAt: now,
-        modelId: config.model.id,
-        width: parsed?.width ?? config.width,
-        height: parsed?.height ?? config.height,
+        modelId: payload['model'] as String,
+        width: size?.$1 ?? parsed?.width ?? config.width,
+        height: size?.$2 ?? parsed?.height ?? config.height,
         prompt: config.prompt.trim(),
-        negativePrompt: config.negativePrompt.trim(),
+        negativePrompt: config.isV5Medium ? '' : config.negativePrompt.trim(),
       );
     }).toList();
+  }
+
+  Future<Uint8List> _encodeVibe(
+    StudioImage item,
+    NaiModel model,
+    String token,
+  ) async {
+    final base = imageBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final response = await _client
+        .post(
+          Uri.parse('$base/ai/encode-vibe'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+            'Accept': 'application/binary',
+          },
+          body: jsonEncode({
+            'model': model.id,
+            'image': base64Encode(item.bytes),
+            'information_extracted': item.information,
+          }),
+        )
+        .timeout(const Duration(seconds: 120));
+    final type = response.headers['content-type'] ?? '';
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        response.bodyBytes.isEmpty ||
+        type.contains('json') ||
+        type.startsWith('text/')) {
+      throw NovelAiApiException(
+        '风格编码失败 (HTTP ${response.statusCode})，请检查图片、模型和 Anlas 余额。',
+        statusCode: response.statusCode,
+      );
+    }
+    return response.bodyBytes;
+  }
+
+  Future<void> _attachImages(
+    Map<String, dynamic> payload,
+    GenerationConfig config,
+    StudioImages images,
+    String token,
+  ) async {
+    final issue = images.problem(config, true);
+    if (issue != null) throw NovelAiApiException(issue);
+    final params = payload['parameters'] as Map<String, dynamic>;
+    final model = config.model;
+    final base = images.base;
+    if (base != null) {
+      final pixels = await StudioImageCodec.render(
+        base.bytes,
+        v5: model.isV5,
+        outputSize: (config.width, config.height),
+      );
+      payload['action'] = 'img2img';
+      params.addAll({
+        'image': base64Encode(pixels),
+        'strength': config.img2img?.strength ?? base.strength,
+        'noise': config.img2img?.noise ?? base.noise,
+        'color_correct': config.img2img?.colorCorrect ?? base.colorCorrect,
+        'extra_noise_seed': ?config.img2img?.extraNoiseSeed,
+      });
+    }
+    final refs = images.precise;
+    if (refs.isNotEmpty) {
+      final pictures = <String>[];
+      // Process large references one at a time to bound decoded pixel memory.
+      for (final ref in refs) {
+        final png = await StudioImageCodec.render(ref.bytes, v5: model.isV5);
+        pictures.add(base64Encode(png));
+      }
+      params.addAll({
+        'director_reference_images': pictures,
+        'director_reference_descriptions': [
+          for (final ref in refs)
+            {
+              'caption': {
+                'base_caption': ref.type.caption(
+                  v5: model.isV5,
+                  sameOutfit: ref.sameOutfit,
+                ),
+                'char_captions': <Object>[],
+              },
+            },
+        ],
+        'director_reference_strength_values': [
+          for (final ref in refs) ref.strength,
+        ],
+        'director_reference_secondary_strength_values': [
+          for (final ref in refs) model.isV5 ? 0.0 : 1.0 - ref.fidelity,
+        ],
+        'director_reference_information_extracted': List.filled(
+          refs.length,
+          1.0,
+        ),
+      });
+    }
+    final vibes = images.vibes;
+    if (vibes.isEmpty) return;
+    final vectors = <String>[];
+    for (final vibe in vibes) {
+      final bytes = model.isV4Family
+          ? await vibeCache.resolve(
+              vibe,
+              model,
+              imageBaseUrl,
+              () => _encodeVibe(vibe, model, token),
+            )
+          : vibe.bytes;
+      vectors.add(base64Encode(bytes));
+    }
+    params.addAll({
+      'reference_image_multiple': vectors,
+      'reference_strength_multiple': images.vibeWeights(model),
+      if (!model.isV4Family)
+        'reference_information_extracted_multiple': [
+          for (final v in vibes) v.information,
+        ],
+    });
   }
 
   /// Extracts PNG image buffers from a NovelAI ZIP archive or raw PNG response.
@@ -271,7 +472,7 @@ class NovelAiImageService {
       for (final file in archive) {
         if (!file.isFile) continue;
         final content = file.content;
-        if (content.isNotEmpty) {
+        if (PngMetadataParser.isPng(content)) {
           images.add(Uint8List.fromList(content));
         }
       }
@@ -286,7 +487,38 @@ class NovelAiImageService {
     GenerationConfig config, {
     required bool isOpus,
     OpusUsage? usage,
+    StudioImages images = const StudioImages(),
+    int? pendingEncodings,
   }) {
+    if (images.active.isNotEmpty) {
+      final base = estimateBilling(
+        config.copyWith(batchMode: BatchGenerationMode.native),
+        isOpus: isOpus,
+        usage: usage,
+      );
+      final perImage = images.extraPerImage(config.model);
+      final encodings =
+          pendingEncodings ??
+          (config.model.isV4Family
+              ? images.vibes.where((e) => e.encodedFor == null).length
+              : 0);
+      final extra = perImage * config.nSamples + encodings * 2;
+      if (extra == 0) return base;
+      final total = base.anlasCost + extra;
+      final mayEncode = encodings > 0;
+      return GenerationBillingEstimate(
+        kind: GenerationBillingKind.paidAnlas,
+        anlasCost: total,
+        zhBadge: '~$total Anlas',
+        enBadge: '~$total Anlas',
+        zhNote: mayEncode
+            ? '含风格编码最多 ${encodings * 2} Anlas，已缓存的编码不重复计费'
+            : '含参考图附加费 ${perImage * config.nSamples} Anlas，实际以服务端为准',
+        enNote: mayEncode
+            ? 'Includes up to ${encodings * 2} Anlas for uncached vibes'
+            : 'Includes ${perImage * config.nSamples} Anlas in reference fees',
+      );
+    }
     final pixels = config.width * config.height;
     final baseSteps = config.effectiveSteps;
     final effortFactor = config.isV5Medium ? 0.58 : 1.0;
@@ -438,8 +670,16 @@ class NovelAiImageService {
     GenerationConfig config, {
     required bool isOpus,
     OpusUsage? usage,
+    StudioImages images = const StudioImages(),
+    int? newEncodings,
   }) {
-    final estimate = estimateBilling(config, isOpus: isOpus, usage: usage);
+    final estimate = estimateBilling(
+      config,
+      isOpus: isOpus,
+      usage: usage,
+      images: images,
+      pendingEncodings: newEncodings,
+    );
     if (usage == null && estimate.kind == GenerationBillingKind.opusQuotaFree) {
       return null;
     }

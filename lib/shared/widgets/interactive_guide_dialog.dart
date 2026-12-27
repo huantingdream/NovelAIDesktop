@@ -1,14 +1,20 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/platform/desktop_platform.dart';
+import '../../core/models/shortcut_bindings.dart';
 import '../../core/theme/app_theme.dart';
+import 'feature_guide_dialog.dart';
 
 /// Interactive Desktop Onboarding & Shortcuts Guide accessible anytime from the
 /// top bar `?` button.
 class InteractiveGuideDialog extends StatefulWidget {
-  const InteractiveGuideDialog({super.key, required this.zh});
+  const InteractiveGuideDialog({
+    super.key,
+    required this.zh,
+    this.shortcuts = const {},
+  });
 
   final bool zh;
+  final Map<String, String> shortcuts;
 
   @override
   State<InteractiveGuideDialog> createState() => _InteractiveGuideDialogState();
@@ -22,7 +28,10 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
     final zh = widget.zh;
     final palette = StudioPalette.of(context);
     final primary = Theme.of(context).colorScheme.primary;
-    final mod = DesktopPlatform.primaryModifierLabel;
+    final keys = ShortcutBindings(widget.shortcuts);
+    final submit = keys.label(ShortcutAction.submit);
+    final toggle = keys.label(ShortcutAction.toggleLibrary);
+    final snippets = keys.label(ShortcutAction.openSnippets);
     final isMobileGuide = MediaQuery.sizeOf(context).width < 760;
 
     final steps = isMobileGuide
@@ -94,8 +103,8 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
                   ? '左右栏之间、画布与底部提示词区之间都可以按住细线自由拖拽调宽调高，双击分割线恢复默认比例；连续出图 ≥2 张时，可在画布右上角开启「对比」拖动中线细看差异。'
                   : 'Drag the vertical or horizontal hairline dividers to customize pane sizes (double-click to reset). Toggle Split Compare on the canvas to compare outputs.',
               tip: zh
-                  ? '快捷键：$mod+Enter 立即生图 · $mod+1~5 切页面 · $mod+B 开关词块栏'
-                  : 'Shortcuts: $mod+Enter Generate · $mod+1..5 Switch Views · $mod+B Toggle Library',
+                  ? '$submit 立即生图 · $toggle 开关词块栏 · $snippets 打开词块'
+                  : '$submit Generate · $toggle Toggle library · $snippets Open snippets',
             ),
             (
               icon: Icons.auto_stories_outlined,
@@ -103,11 +112,11 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
                   ? '写文工作台：一键开篇、设定集与联动配图'
                   : 'Storyteller: Templates, Lorebook & Illustrate',
               desc: zh
-                  ? '点击创作页顶栏「写文」即可进入 NovelAI 小说续写工作台（支持 GLM-4.6 / Erato / Kayra / Clio 及自定义 AI 接口）。左侧内置 4 套开篇模板，右侧可视化管理核心记忆、作者注与按关键词自动触发的设定集，还支持选中任意段落一键「为本段配图」！'
-                  : 'Switch to Story in the Studio top bar for NovelAI text generation (GLM-4.6, Erato, Kayra, Clio, or Custom AI) with starter templates, Memory, Author\'s Note, keyword-triggered Lorebook, and 1-click Illustrate.',
+                  ? '点击创作页顶栏「写文」。可选 Xialong、GLM-4.6、Erato、Kayra 或自定义 AI 接口。用开篇模板起笔，在右侧管理记忆、作者注与设定集，也可选中段落进行朗读或配图。'
+                  : 'Switch to Story to write with Xialong, GLM-4.6, Erato, Kayra or a custom AI provider. Use a starter template, manage memory and lore, or select a passage to narrate or illustrate.',
               tip: zh
-                  ? '快捷键：$mod+Enter 立即续写故事 · 支持随时「重写上段」与「撤回」。'
-                  : 'Shortcut: $mod+Enter Continue Story · Retry or Undo any AI chunk.',
+                  ? '$submit 续写当前故事，也可随时重写上段或撤回。'
+                  : '$submit continues the current story. Retry or undo any AI chunk.',
             ),
           ];
 
@@ -165,7 +174,11 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FeatureGuideButton(zh: zh, shortcuts: widget.shortcuts),
+              ),
+              const SizedBox(height: 4),
               // Step indicator pills
               Row(
                 children: [

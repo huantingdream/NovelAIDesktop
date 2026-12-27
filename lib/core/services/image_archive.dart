@@ -130,6 +130,7 @@ class ImageArchiveService {
   }
 
   void forgetMetadata(String path) => _metaCache.remove(path);
+  void clearMetadataCache() => _metaCache.clear();
 
   /// Fast phase-1 scan: lists image files without blocking on full PNG reads,
   /// reusing cached metadata where available for instant gallery rendering.

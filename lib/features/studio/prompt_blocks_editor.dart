@@ -7,6 +7,7 @@ import '../../core/platform/desktop_platform.dart';
 import '../../core/services/prompt_tools.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
+import '../../shared/widgets/prompt_tag_field.dart';
 import '../../shared/widgets/studio_controls.dart';
 
 /// Base Positive Prompt Blocks Editor wired directly to [AppController].
@@ -19,6 +20,7 @@ class PromptBlocksEditor extends StatelessWidget {
   Widget build(BuildContext context) {
     final zh = controller.strings.zh;
     return PromptBlocksList(
+      app: controller,
       blocks: controller.promptBlocks,
       zh: zh,
       emptyHint: MediaQuery.sizeOf(context).width < 920
@@ -41,6 +43,7 @@ class PromptBlocksEditor extends StatelessWidget {
 class PromptBlocksList extends StatelessWidget {
   const PromptBlocksList({
     super.key,
+    required this.app,
     required this.blocks,
     required this.zh,
     required this.emptyHint,
@@ -51,6 +54,7 @@ class PromptBlocksList extends StatelessWidget {
     this.compact = false,
   });
 
+  final AppController app;
   final List<PromptBlock> blocks;
   final bool zh;
   final String emptyHint;
@@ -128,6 +132,7 @@ class PromptBlocksList extends StatelessWidget {
                 key: ValueKey(block.id),
                 padding: EdgeInsets.only(bottom: compact ? 5 : 6),
                 child: _PromptBlockCard(
+                  app: app,
                   index: i,
                   block: block,
                   accent:
@@ -200,6 +205,7 @@ class PromptBlocksList extends StatelessWidget {
 
 class _PromptBlockCard extends StatefulWidget {
   const _PromptBlockCard({
+    required this.app,
     required this.index,
     required this.block,
     required this.accent,
@@ -209,6 +215,7 @@ class _PromptBlockCard extends StatefulWidget {
     required this.onDelete,
   });
 
+  final AppController app;
   final int index;
   final PromptBlock block;
   final Color accent;
@@ -289,38 +296,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
     }
   }
 
-  Future<void> _removeBlock() async {
-    final block = widget.block;
-    final zh = widget.zh;
-    final name = block.title.trim().isEmpty
-        ? '#${widget.index + 1}'
-        : block.title;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: Text(zh ? '删除积木块「$name」？' : 'Delete block “$name”?'),
-        content: block.content.trim().isEmpty
-            ? null
-            : Text(block.content, maxLines: 3, overflow: TextOverflow.ellipsis),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(zh ? '取消' : 'Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(zh ? '删除' : 'Delete'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true || !identical(widget.block, block)) {
-      return;
-    }
-    widget.onDelete();
-    showStudioFeedback(context, zh ? '已移除积木块「$name」' : 'Removed block');
-  }
+  void _removeBlock() => widget.onDelete();
 
   Future<void> _showBlockMenu(Offset point) async {
     final b = widget.block;
@@ -355,7 +331,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
       case 'copy':
         await _copyWeighted();
       case 'delete':
-        await _removeBlock();
+        _removeBlock();
     }
   }
 
@@ -693,7 +669,8 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                         9,
                         widget.compact ? 5.5 : 7,
                       ),
-                      child: TextField(
+                      child: PromptTagField(
+                        app: widget.app,
                         controller: _contentCtrl,
                         minLines: 1,
                         maxLines: widget.compact ? 3 : 4,
