@@ -363,10 +363,10 @@ class _DesktopShellState extends State<DesktopShell>
     final width = MediaQuery.sizeOf(context).width;
     final side = ((width - 368) / 2).clamp(12.0, double.infinity);
     final c = widget.controller;
-    // Once a side margin fits the inspector at its widest (340 px), the
+    // Once a side margin fits the inspector at its widest, the
     // notice can sit beside it. The compact layout has a full-width footer.
     final aboveControls =
-        side < 340 &&
+        side < StudioPage.maxInspectorWidth &&
         c.destination == AppDestination.studio &&
         c.studioMode == StudioWorkspaceMode.image;
     final bottom = aboveControls
@@ -955,13 +955,15 @@ class _FramelessTopBar extends StatelessWidget {
               ),
               const SizedBox(width: 5),
               StudioTopPill(
-                icon: Icons.tune_rounded,
-                tooltip: iconsOnly ? (zh ? '参数栏' : 'Inspector') : null,
+                icon: Icons.edit_note_rounded,
+                tooltip: zh
+                    ? '显示或隐藏提示词与生图参数'
+                    : 'Show or hide prompts and parameters',
                 label: iconsOnly
                     ? null
                     : compactBar
-                    ? (zh ? '参数' : 'Params')
-                    : (zh ? '参数栏' : 'Inspector'),
+                    ? (zh ? '右栏' : 'Panel')
+                    : (zh ? '编辑栏' : 'Inspector'),
                 active: controller.showParamsPane,
                 onTap: controller.toggleParamsPane,
               ),

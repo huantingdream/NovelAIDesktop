@@ -74,7 +74,7 @@ void main() {
           theme: AppTheme.build(AppThemePreset.obsidian),
           home: Scaffold(
             body: SizedBox(
-              width: phone ? 320 : 282,
+              width: phone ? 320 : 236,
               child: ListenableBuilder(
                 listenable: c,
                 builder: (_, _) => StudioLibraryPanel(controller: c),
@@ -112,15 +112,30 @@ void main() {
         ['全部', '角色', '分类8', '分类1'],
       );
       expect(find.text('分类22'), findsNothing);
+      final more = find.widgetWithText(FilledButton, '更多子组');
+      expect(more, findsNothing);
       await tap(find.text('角色'));
-      expect(find.text('子组1'), findsOneWidget);
+      for (final label in ['全部子组', '子组1', '子组2', '子组3', '未分组']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      for (final icon in [
+        Icons.search_rounded,
+        Icons.keyboard_arrow_down_rounded,
+      ]) {
+        expect(
+          find.descendant(of: more, matching: find.byIcon(icon)),
+          findsOneWidget,
+        );
+      }
+      expect(find.byTooltip('搜索「角色」的全部 20 个子组'), findsOneWidget);
       expect(find.text('子组20'), findsNothing);
-      await search(find.text('更多子组'), '20', '子组20');
+      await search(more, '20', '子组20');
       expect(find.text('Bob').hitTestable(), findsOneWidget);
       expect(find.text('Alice'), findsNothing);
 
       final quick = find.byTooltip('按分类快速筛选');
       await search(quick, '22', '分类22');
+      expect(more, findsNothing);
       expect(find.text('Sky').hitTestable(), findsOneWidget);
       expect(find.text('Bob'), findsNothing);
       await search(find.textContaining('更多 +'), '子组20', '角色 / 子组20');
@@ -128,6 +143,18 @@ void main() {
       expect(find.text('Alice'), findsNothing);
       expect(find.text('Sky'), findsNothing);
       expect(find.byTooltip('管理分类与子分组').hitTestable(), findsOneWidget);
+
+      c.toggleLanguage();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Search all 20 subgroups in 角色'), findsOneWidget);
+      expect(find.text('子组20').hitTestable(), findsOneWidget);
+      await search(
+        find.widgetWithText(FilledButton, 'More groups'),
+        '1',
+        '子组1',
+      );
+      expect(find.text('Alice').hitTestable(), findsOneWidget);
+      expect(find.text('Bob'), findsNothing);
     },
     variant: const TargetPlatformVariant({
       TargetPlatform.macOS,

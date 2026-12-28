@@ -32,14 +32,12 @@ import 'studio_library_panel.dart';
 import 'image_tools_dialog.dart';
 import 'studio_images_panel.dart';
 
-/// Pro-Studio 3-Column Single-Screen Creative Workspace:
-/// - Left Dock (resizable, toggleable): Snippets + AI Converter + Presets
-/// - Center Stage (largest): Expansive Dot-Grid Canvas on top + Horizontal
-///   Resizable Split + Wide Prompt & Multi-Character Dock on bottom
-/// - Right Inspector (resizable, toggleable): Compact Parameters + Sticky Bottom Generate CTA
+/// Desktop keeps the canvas between a resizable library and a tabbed editor.
+/// On narrow screens the canvas and prompt editor share the Studio page.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.controller});
 
+  static const maxInspectorWidth = 480.0;
   final AppController controller;
 
   @override
@@ -54,8 +52,9 @@ class StudioPageState extends State<StudioPage> {
   late final TextEditingController _heightCtrl;
 
   double _libraryWidth = 282;
-  double _paramsWidth = 264;
-  double _promptDockHeight = 268;
+  static const _defaultInspectorWidth = 380.0;
+  static const _minInspectorWidth = 320.0;
+  double _inspectorWidth = _defaultInspectorWidth;
   int _promptDockTab = 0; // 0: Positive, 1: Negative, 2: Multi-Character
   int _mobileSubTab = 0; // 0: Studio Canvas & Prompt, 1: Library, 2: Params
   bool _compareMode = false;
@@ -188,6 +187,7 @@ class StudioPageState extends State<StudioPage> {
   }
 
   void _showSnippetTarget(SnippetTarget target) {
+    widget.controller.openStudioInspector(StudioInspectorTab.prompts);
     final tab = switch (target) {
       SnippetTarget.positive => 0,
       SnippetTarget.negative => 1,
@@ -635,7 +635,7 @@ class StudioPageState extends State<StudioPage> {
     final c = widget.controller;
     final keys = ShortcutBindings(c.workflow.shortcuts);
     final showLibrary = c.showLibraryPane;
-    final showParams = c.showParamsPane;
+    final showInspector = c.showParamsPane;
 
     return CallbackShortcuts(
       bindings: {
@@ -647,7 +647,9 @@ class StudioPageState extends State<StudioPage> {
         builder: (context, constraints) {
           final totalW = constraints.maxWidth;
           final totalH = constraints.maxHeight;
-          final isDesktopWide = totalW >= 920;
+          // A 960px desktop window also has a 72px navigation rail.
+          final isDesktopWide =
+              totalW >= (DesktopPlatform.isMobile ? 920 : 880);
 
           if (!isDesktopWide) {
             final zh = c.strings.zh;
@@ -709,7 +711,7 @@ class StudioPageState extends State<StudioPage> {
                       onNavigateToStudio: () =>
                           setState(() => _mobileSubTab = 0),
                     ),
-                    2 => _buildParamsInspector(context),
+                    2 => _buildInspector(context),
                     _ => Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -768,10 +770,16 @@ class StudioPageState extends State<StudioPage> {
 
           final maxLib = (totalW * 0.34).clamp(236.0, 400.0);
           final clampedLib = _libraryWidth.clamp(236.0, maxLib);
-          final maxParams = (totalW * 0.30).clamp(232.0, 340.0);
-          final clampedParams = _paramsWidth.clamp(232.0, maxParams);
-          final maxDockH = (totalH - 210).clamp(170.0, 480.0);
-          final clampedDockH = _promptDockHeight.clamp(170.0, maxDockH);
+          // Keep room for the canvas even with both sidebars fully open.
+          const minCanvas = 280.0;
+          final handles = showLibrary ? 14.0 : 7.0;
+          final maxInspector =
+              (totalW - (showLibrary ? clampedLib : 0) - handles - minCanvas)
+                  .clamp(_minInspectorWidth, StudioPage.maxInspectorWidth);
+          final inspectorWidth = _inspectorWidth.clamp(
+            _minInspectorWidth,
+            maxInspector,
+          );
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -812,56 +820,37 @@ class StudioPageState extends State<StudioPage> {
                         onDoubleTap: () => setState(() => _libraryWidth = 282),
                       ),
 
-                    // 2. Center Primary Stage (Expansive Canvas TOP + Prompt Dock BOTTOM)
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: _buildCanvasStage(context)),
-                          ResizableSplitHandle(
-                            axis: Axis.horizontal,
-                            onDragDelta: (dy) {
-                              setState(() {
-                                _promptDockHeight = (_promptDockHeight - dy)
-                                    .clamp(170.0, maxDockH);
-                              });
-                            },
-                            onDoubleTap: () =>
-                                setState(() => _promptDockHeight = 268),
-                          ),
-                          SizedBox(
-                            height: clampedDockH,
-                            child: _buildPromptDock(context),
-                          ),
-                        ],
-                      ),
-                    ),
+                    Expanded(child: _buildCanvasStage(context)),
 
-                    // 3. Right Compact Parameters Inspector + Sticky Bottom Generate CTA
-                    if (showParams)
+                    if (showInspector)
                       ResizableSplitHandle(
                         axis: Axis.vertical,
                         onDragDelta: (dx) {
                           setState(() {
-                            _paramsWidth = (_paramsWidth - dx).clamp(
-                              232.0,
-                              maxParams,
+                            _inspectorWidth = (inspectorWidth - dx).clamp(
+                              _minInspectorWidth,
+                              maxInspector,
                             );
                           });
                         },
-                        onDoubleTap: () => setState(() => _paramsWidth = 264),
+                        onDoubleTap: () => setState(
+                          () => _inspectorWidth = _defaultInspectorWidth,
+                        ),
                       ),
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
                       curve: Curves.easeOutCubic,
-                      width: showParams ? clampedParams : 0,
+                      width: showInspector ? inspectorWidth : 0,
                       clipBehavior: Clip.hardEdge,
                       decoration: const BoxDecoration(),
                       child: OverflowBox(
                         alignment: Alignment.topRight,
-                        minWidth: clampedParams,
-                        maxWidth: clampedParams,
-                        child: _buildParamsInspector(context),
+                        minWidth: inspectorWidth,
+                        maxWidth: inspectorWidth,
+                        child: ExcludeFocus(
+                          excluding: !showInspector,
+                          child: _buildInspector(context, docked: true),
+                        ),
                       ),
                     ),
                   ],
@@ -875,7 +864,7 @@ class StudioPageState extends State<StudioPage> {
   }
 
   // -------------------------------------------------------------------------
-  // CENTER TOP: EXPANSIVE DOT-GRID PREVIEW CANVAS
+  // PREVIEW CANVAS
   // -------------------------------------------------------------------------
 
   Widget _buildCanvasStage(BuildContext context) {
@@ -960,8 +949,8 @@ class StudioPageState extends State<StudioPage> {
                                           ? '切换到上方「词库 · 预设」轻点词块即可拼装提示词 · 点击下方「读图导参」可导入任意 NovelAI 原图参数'
                                           : 'Switch to Library above to tap snippets into prompts · Tap Import PNG below to parse NovelAI metadata')
                                     : (zh
-                                          ? '点击或拖拽左侧词块即可直接拼装下方提示词 · 拖入任意 NovelAI 原图 PNG 可一键读图导参'
-                                          : 'Click or drag snippets from the left library into the prompt dock below · Drop any NovelAI PNG anywhere to import metadata'),
+                                          ? '点选左侧词块，或拖到右侧「提示词」。拖入原图 PNG 可导入参数。'
+                                          : 'Click a snippet or drag it to Prompts on the right. Drop a NovelAI PNG to import its settings.'),
                                 textAlign: TextAlign.center,
                                 style: Theme.of(context).textTheme.bodySmall,
                               ),
@@ -1391,10 +1380,58 @@ class StudioPageState extends State<StudioPage> {
   }
 
   // -------------------------------------------------------------------------
-  // CENTER BOTTOM: WIDE PROMPT & MULTI-CHARACTER DOCK
+  // PROMPT & MULTI-CHARACTER EDITOR
   // -------------------------------------------------------------------------
 
-  Widget _buildPromptDock(BuildContext context) {
+  Widget _activeRoleBadge(AppController c, {required bool compact}) {
+    final index = c.activeCharacterIndex;
+    final color = CharacterStage2D
+        .tokenColors[index % CharacterStage2D.tokenColors.length];
+    final name = c.config.characters[index].name.trim();
+    final number = '#${index + 1}';
+    final label = name.isEmpty ? number : name;
+    final target = c.strings.t('目标: $label', 'Target: $label');
+    return Tooltip(
+      message: target,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => setState(() => _promptDockTab = 2),
+          child: Container(
+            height: 22,
+            constraints: const BoxConstraints(maxWidth: 100),
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: color.withValues(alpha: 0.55)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.circle, color: color, size: 6),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    compact ? c.strings.t('目标 $number', 'To $number') : target,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: color,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPromptDock(BuildContext context, {bool docked = false}) {
     final c = widget.controller;
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
@@ -1407,9 +1444,8 @@ class StudioPageState extends State<StudioPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Compact 36px Dock Header Bar (horizontally scrollable on narrow phones)
           Container(
-            height: 36,
+            height: docked ? 78 : 36,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               color: palette.sidebarBg,
@@ -1444,71 +1480,21 @@ class StudioPageState extends State<StudioPage> {
                     onTap: () => setState(() => _promptDockTab = 2),
                     onDropSnippet: _acceptSmartDrop,
                   ),
-                  if (roleCount > 0) ...[
-                    const SizedBox(width: 6),
-                    Builder(
-                      builder: (ctx) {
-                        final activeIdx = c.activeCharacterIndex;
-                        final activeRole = c.config.characters[activeIdx];
-                        final color =
-                            CharacterStage2D.tokenColors[activeIdx %
-                                CharacterStage2D.tokenColors.length];
-                        final label = activeRole.name.trim().isEmpty
-                            ? '#${activeIdx + 1}'
-                            : activeRole.name.trim();
-                        return MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: () => setState(() => _promptDockTab = 2),
-                            child: Container(
-                              height: 22,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: color.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(11),
-                                border: Border.all(
-                                  color: color.withValues(alpha: 0.55),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 6,
-                                    height: 6,
-                                    decoration: BoxDecoration(
-                                      color: color,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 148,
-                                    ),
-                                    child: Text(
-                                      zh ? '目标: $label' : 'Target: $label',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: color,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
-                  const SizedBox(width: 8),
                 ];
+                final activeRole = roleCount == 0
+                    ? null
+                    : _activeRoleBadge(
+                        c,
+                        compact:
+                            docked && (dockConstraints.maxWidth < 345 || !zh),
+                      );
+                final space =
+                    dockConstraints.maxWidth /
+                    MediaQuery.textScalerOf(context).scale(1);
+                final importLabel = zh ? '读图导参' : 'Import PNG';
+                final saveLabel = zh ? '存为预设' : 'Save Preset';
+                final shortImport = docked && space < (zh ? 355 : 425);
+                final shortSave = docked && space < (zh ? 300 : 365);
                 final actions = <Widget>[
                   if (_promptDockTab == 0 || _promptDockTab == 2) ...[
                     StudioSegment<bool>(
@@ -1524,16 +1510,69 @@ class StudioPageState extends State<StudioPage> {
                   ],
                   StudioTopPill(
                     icon: Icons.image_search_outlined,
-                    label: zh ? '读图导参' : 'Import PNG',
+                    label: shortImport ? null : importLabel,
+                    tooltip: shortImport ? importLabel : null,
                     onTap: _importFromPng,
                   ),
                   const SizedBox(width: 4),
                   StudioTopPill(
                     icon: Icons.bookmark_add_outlined,
-                    label: zh ? '存为预设' : 'Save Preset',
+                    label: shortSave ? null : saveLabel,
+                    tooltip: shortSave ? saveLabel : null,
                     onTap: _saveAsPresetDialog,
                   ),
                 ];
+
+                final clear = StudioTopPill(
+                  icon: Icons.delete_sweep_outlined,
+                  label: !docked && dockConstraints.maxWidth < 360
+                      ? null
+                      : (zh ? '清空' : 'Clear'),
+                  tooltip: zh ? '清空提示词' : 'Clear prompts',
+                  onTap: () => showClearPromptsDialog(context, c),
+                );
+
+                if (docked) {
+                  return Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FittedBox(
+                              alignment: Alignment.centerLeft,
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: tabs,
+                              ),
+                            ),
+                          ),
+                          if (activeRole != null) ...[
+                            const SizedBox(width: 4),
+                            activeRole,
+                          ],
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FittedBox(
+                              alignment: Alignment.centerLeft,
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: actions,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          clear,
+                        ],
+                      ),
+                    ],
+                  );
+                }
 
                 // Keep Clear reachable even when the other tools scroll.
                 return Row(
@@ -1552,7 +1591,14 @@ class StudioPageState extends State<StudioPage> {
                               children: [
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
-                                  children: tabs,
+                                  children: [
+                                    ...tabs,
+                                    if (activeRole != null) ...[
+                                      const SizedBox(width: 6),
+                                      activeRole,
+                                    ],
+                                    const SizedBox(width: 8),
+                                  ],
                                 ),
                                 Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -1565,14 +1611,7 @@ class StudioPageState extends State<StudioPage> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    StudioTopPill(
-                      icon: Icons.delete_sweep_outlined,
-                      label: dockConstraints.maxWidth < 360
-                          ? null
-                          : (zh ? '清空' : 'Clear'),
-                      tooltip: zh ? '清空提示词' : 'Clear prompts',
-                      onTap: () => showClearPromptsDialog(context, c),
-                    ),
+                    clear,
                   ],
                 );
               },
@@ -1611,8 +1650,8 @@ class StudioPageState extends State<StudioPage> {
                                   PromptTagField(
                                     app: c,
                                     controller: _rawPromptCtrl,
-                                    minLines: 4,
-                                    maxLines: 9,
+                                    minLines: docked ? 8 : 4,
+                                    maxLines: docked ? 20 : 9,
                                     style: StudioFonts.monoStyle(
                                       size: 12,
                                       color: Theme.of(context)
@@ -1678,8 +1717,8 @@ class StudioPageState extends State<StudioPage> {
                           PromptTagField(
                             app: c,
                             controller: _negPromptCtrl,
-                            minLines: 4,
-                            maxLines: 8,
+                            minLines: docked ? 8 : 4,
+                            maxLines: docked ? 20 : 8,
                             style: StudioFonts.monoStyle(
                               size: 12,
                               color: Theme.of(context).colorScheme.onSurface,
@@ -1717,7 +1756,7 @@ class StudioPageState extends State<StudioPage> {
   }
 
   // -------------------------------------------------------------------------
-  // RIGHT INSPECTOR: COMPACT PARAMETERS + STICKY BOTTOM GENERATE CTA
+  // INSPECTOR WITH SHARED GENERATE ACTIONS
   // -------------------------------------------------------------------------
 
   void _applyDimensionField({required bool isWidth, required String raw}) {
@@ -1751,7 +1790,7 @@ class StudioPageState extends State<StudioPage> {
     return billing.badge(zh);
   }
 
-  Widget _buildParamsInspector(BuildContext context) {
+  Widget _buildInspector(BuildContext context, {bool docked = false}) {
     final c = widget.controller;
     final cfg = c.config;
     final zh = c.strings.zh;
@@ -1768,26 +1807,47 @@ class StudioPageState extends State<StudioPage> {
       pendingEncodings: c.pendingVibeEncodings,
     );
 
+    // Preserve the open block editor and both scroll positions while switching.
+    Widget expandedEditor({required Widget parameters}) {
+      return Expanded(
+        child: docked
+            ? IndexedStack(
+                sizing: StackFit.expand,
+                index: c.studioInspectorTab.index,
+                children: [_buildPromptDock(context, docked: true), parameters],
+              )
+            : parameters,
+      );
+    }
+
     return Material(
       color: palette.panelBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Scrollable parameters inspector body
-          Expanded(
-            child: SingleChildScrollView(
+          if (docked)
+            _InspectorTabs(
+              zh: zh,
+              selected: c.studioInspectorTab,
+              onChanged: c.openStudioInspector,
+              onDropSnippet: _acceptSmartDrop,
+            ),
+          expandedEditor(
+            parameters: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text(
-                    zh ? '生图参数' : 'PARAMETERS',
-                    style: textTheme.labelSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
+                  if (!docked) ...[
+                    Text(
+                      zh ? '生图参数' : 'PARAMETERS',
+                      style: textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
+                    const SizedBox(height: 8),
+                  ],
                   DropdownButtonFormField<NaiModel>(
                     initialValue: cfg.model,
                     isExpanded: true,
@@ -2425,6 +2485,88 @@ class StudioPageState extends State<StudioPage> {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InspectorTabs extends StatelessWidget {
+  const _InspectorTabs({
+    required this.zh,
+    required this.selected,
+    required this.onChanged,
+    required this.onDropSnippet,
+  });
+
+  final bool zh;
+  final StudioInspectorTab selected;
+  final ValueChanged<StudioInspectorTab> onChanged;
+  final ValueChanged<DraggedSnippetBundle> onDropSnippet;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+
+    Widget tab(StudioInspectorTab value, {bool hovering = false}) {
+      final prompts = value == StudioInspectorTab.prompts;
+      final active = value == selected;
+      final emphasized = active || hovering;
+      return Semantics(
+        selected: active,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: hovering ? palette.accentSoft : palette.panelBg,
+            border: Border(
+              bottom: BorderSide(
+                color: emphasized ? primary : palette.hairline,
+                width: emphasized ? 2 : 1,
+              ),
+            ),
+          ),
+          child: TextButton.icon(
+            key: ValueKey(
+              prompts ? 'studio-prompts-tab' : 'studio-parameters-tab',
+            ),
+            onPressed: () => onChanged(value),
+            style: TextButton.styleFrom(
+              foregroundColor: emphasized ? primary : palette.mutedText,
+              overlayColor: primary,
+              shape: const RoundedRectangleBorder(),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+                fontSize: 13,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+            icon: Icon(
+              prompts ? Icons.edit_note_rounded : Icons.tune_rounded,
+              size: 17,
+            ),
+            label: Text(
+              prompts ? (zh ? '提示词' : 'Prompts') : (zh ? '生图参数' : 'Parameters'),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return SizedBox(
+      height: 44,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: DragTarget<DraggedSnippetBundle>(
+              onAcceptWithDetails: (drop) => onDropSnippet(drop.data),
+              builder: (_, candidates, _) => tab(
+                StudioInspectorTab.prompts,
+                hovering: candidates.isNotEmpty,
+              ),
+            ),
+          ),
+          Expanded(child: tab(StudioInspectorTab.parameters)),
         ],
       ),
     );

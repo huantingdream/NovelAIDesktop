@@ -391,6 +391,40 @@ void main() {
   );
 
   testWidgets(
+    'Role remove buttons stay at the right edge across names, focus and widths',
+    (tester) async {
+      final c = await _show(tester, roles: true);
+      c.updateCharacter(
+        1,
+        c.config.characters[1].copyWith(name: 'Long role name ' * 12),
+      );
+      for (final width in [900.0, 320.0]) {
+        tester.view.physicalSize = Size(width, 820);
+        for (final active in [0, 1]) {
+          c.selectActiveCharacter(active);
+          await tester.pumpAndSettle();
+          final centers = <double>[];
+          for (var i = 0; i < 2; i++) {
+            final card = find.byKey(ValueKey('role-$i-2'));
+            final remove = find.descendant(
+              of: card,
+              matching: find.widgetWithIcon(IconButton, Icons.close_rounded),
+            );
+            expect(
+              tester.getRect(card).right - tester.getRect(remove).right,
+              closeTo(12, 0.1),
+            );
+            centers.add(tester.getCenter(remove).dx);
+          }
+          expect(centers.first, centers.last);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    },
+    variant: _desktop,
+  );
+
+  testWidgets(
     'role header selects, renames and checks identity before removal',
     (tester) async {
       final c = await _show(tester, roles: true);

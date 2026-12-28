@@ -201,16 +201,20 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
               children: [
                 Icon(Icons.groups_outlined, size: 15, color: primary),
                 const SizedBox(width: 6),
-                Text(
-                  zh
-                      ? '多角色与 2D 站位 (${roles.length}/${config.model.maxCharacters})'
-                      : 'Characters & 2D Stage (${roles.length}/${config.model.maxCharacters})',
-                  style: Theme.of(context).textTheme.labelLarge,
+                Flexible(
+                  child: Text(
+                    zh
+                        ? '多角色与 2D 站位 (${roles.length}/${config.model.maxCharacters})'
+                        : 'Characters & 2D Stage (${roles.length}/${config.model.maxCharacters})',
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                 ),
               ],
             ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 MouseRegion(
                   cursor: SystemMouseCursors.click,
@@ -262,7 +266,6 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: roles.length >= config.model.maxCharacters
                       ? null
@@ -478,13 +481,17 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
         return GestureDetector(
           onTap: widget.onSelect,
           child: Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
             decoration: BoxDecoration(
               color: hoveringDrop
                   ? palette.accentSoft
                   : (widget.selected
                         ? accent.withValues(alpha: 0.08)
                         : palette.elevatedBg),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            // A thicker active outline must not move the card's controls.
+            foregroundDecoration: BoxDecoration(
               borderRadius: BorderRadius.circular(9),
               border: Border.all(
                 color: hoveringDrop || widget.selected
@@ -614,72 +621,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                         ),
                       ),
                     );
-                    if (isNarrowHeader) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                width: 22,
-                                height: 22,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Text(
-                                  '${widget.index + 1}',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 7),
-                              Expanded(child: title),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 13,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(
-                                  minWidth: 26,
-                                  minHeight: 26,
-                                ),
-                                tooltip: zh ? '重命名角色' : 'Rename role',
-                                onPressed: widget.onRename,
-                                icon: Icon(
-                                  Icons.edit_outlined,
-                                  color: palette.mutedText,
-                                ),
-                              ),
-                              IconButton(
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 15,
-                                padding: EdgeInsets.zero,
-                                constraints: const BoxConstraints(
-                                  minWidth: 28,
-                                  minHeight: 28,
-                                ),
-                                tooltip: zh ? '移除角色' : 'Remove',
-                                onPressed: widget.onDelete,
-                                icon: const Icon(Icons.close_rounded),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [targetBadge, ?coordsText],
-                          ),
-                        ],
-                      );
-                    }
-
-                    return Row(
+                    final header = Row(
                       children: [
                         Container(
                           width: 22,
@@ -699,35 +641,66 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                           ),
                         ),
                         const SizedBox(width: 7),
-                        Flexible(child: title),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 13,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
-                          constraints: const BoxConstraints(
-                            minWidth: 22,
-                            minHeight: 22,
-                          ),
-                          tooltip: zh ? '重命名角色' : 'Rename role',
-                          onPressed: widget.onRename,
-                          icon: Icon(
-                            Icons.edit_outlined,
-                            color: palette.mutedText,
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Flexible(
+                                fit: isNarrowHeader
+                                    ? FlexFit.tight
+                                    : FlexFit.loose,
+                                child: title,
+                              ),
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                iconSize: 13,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 26,
+                                ),
+                                tooltip: zh ? '重命名角色' : 'Rename role',
+                                onPressed: widget.onRename,
+                                icon: Icon(
+                                  Icons.edit_outlined,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                              if (!isNarrowHeader) ...[
+                                if (coordsText != null) ...[
+                                  const SizedBox(width: 4),
+                                  coordsText,
+                                ],
+                                const SizedBox(width: 6),
+                                targetBadge,
+                              ],
+                            ],
                           ),
                         ),
-                        if (coordsText != null) ...[
-                          const SizedBox(width: 4),
-                          coordsText,
-                        ],
-                        const SizedBox(width: 6),
-                        targetBadge,
-                        const Spacer(),
                         IconButton(
                           visualDensity: VisualDensity.compact,
                           iconSize: 15,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
                           tooltip: zh ? '移除角色' : 'Remove',
                           onPressed: widget.onDelete,
                           icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    );
+                    if (!isNarrowHeader) return header;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        header,
+                        const SizedBox(height: 5),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [targetBadge, ?coordsText],
                         ),
                       ],
                     );

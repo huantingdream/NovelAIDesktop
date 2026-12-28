@@ -124,13 +124,13 @@ Future<void> addStudioImage(
     }
     controller.updateStudioImages(images);
     final feedbackMessage = s.t(
-      '已添加${purpose.title(true)}，可在参数栏调整',
+      '已添加${purpose.title(true)}，可在生图参数中调整',
       'Added ${purpose.title(false)}. Adjust in Params.',
     );
     if (readBytes != null) {
       controller.setStudioMode(StudioWorkspaceMode.image);
       controller.selectDestination(AppDestination.studio);
-      if (!controller.showParamsPane) controller.toggleParamsPane();
+      controller.openStudioInspector(StudioInspectorTab.parameters);
       final route = ModalRoute.of(context);
       final messenger = ScaffoldMessenger.maybeOf(context);
       if (route is PopupRoute && route.isCurrent) {

@@ -38,11 +38,11 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
         ? [
             (
               icon: Icons.touch_app_outlined,
-              title: zh ? '三标签流畅创作与词库插入' : '3-Tab Studio & 1-Tap Snippets',
+              title: zh ? '切换创作台、词库和参数' : 'Studio, Library and Params',
               desc: zh
-                  ? '创作页顶部提供「创作台 / 词库·预设 / 参数设置」一键切换。在词库中轻点任意词块就会按归属自动写入正向、负面或角色框，点卡片右侧「⋮」可置顶、编辑、复制、加分支或删除（附带撤销）。'
-                  : 'Switch cleanly between Studio, Library/Presets, and Params at the top. Tap any snippet to auto-route it into Positive, Negative, or Character prompts, and use ⋮ on each card to edit or delete.',
-              tip: zh ? '轻点插入后底部会弹出提示条，点「去创作台」可立刻查看效果。' : 'Tap the feedback bar action to jump straight back to the canvas.',
+                  ? '在「创作台」写提示词或查看生成的图片。切到顶部「词库 · 预设」，轻点词块即可按设定写入正向、负面或角色提示词。点卡片上的「⋮」可置顶、编辑、复制、加分支或删除词块。在「参数设置」选择模型和画幅。'
+                  : 'Write prompts and view generated images in Studio. Switch to Library at the top and tap a snippet to insert it into its assigned prompt. Tap ⋮ to pin, edit, duplicate, add a branch or delete. Choose the model and size in Params.',
+              tip: zh ? '插入词块后，点提示条上的「去创作台」查看结果。' : 'After inserting a snippet, tap Open Studio in the confirmation bar to see the result.',
             ),
             (
               icon: Icons.photo_library_outlined,
@@ -82,26 +82,26 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
             ),
             (
               icon: Icons.widgets_outlined,
-              title: zh ? '左侧词块 / AI / 预设与画布同屏协作' : 'All-in-One Creation Dock',
+              title: zh ? '左栏选词块，右栏写提示词' : 'From snippets to prompts',
               desc: zh
-                  ? '「词块 / AI 转换 / 预设」全部直接停靠在创作页左侧，单击词块立刻插入下方提示词，也支持直接拖拽词块到「正向提示词」「负面词」或「多角色」标签及角色框内！主词块还支持一键展开换装分支。'
-                  : 'Snippets, AI Converter, and Presets live right beside your Canvas and Prompt Dock. Click to insert immediately or drag snippets onto Positive, Negative, or Character tabs.',
+                  ? '桌面宽屏下，左栏有词块、AI 转换和预设，中间是画布。右栏默认打开「提示词」。单击词块可按设定插入，拖到角色卡可指定人物。切到「生图参数」调整模型和画幅。「立即生图」始终在右栏底部。'
+                  : 'On wide screens, snippets, AI conversion and presets are on the left. The canvas fills the center. The right pane opens to Prompts. Click a snippet to use its assigned target or drop it on a character card. Switch to Parameters to set the model and size. Generate stays at the bottom of either tab.',
               tip: zh ? '积木块标题仅用于本地整理，发送给 NovelAI 时绝不泄露。' : 'Block titles stay strictly local and are never sent to NovelAI.',
             ),
             (
               icon: Icons.open_with_rounded,
               title: zh ? '2D 比例画布自由拖拽多角色站位' : '2D Draggable Character Stage',
               desc: zh
-                  ? '在「多角色」区域开启「自定义站位」后，会出现与当前生图宽高比完全一致的 2D 舞台，直接拖动彩色数字圆点即可把各角色放到画面任意位置，并支持 5×5 网格吸附。'
-                  : 'Enable Custom Coords in Multi-Character to drag numbered character tokens freely on an aspect-ratio-accurate 2D stage with optional 5×5 snapping.',
+                  ? '在「提示词」里选择「多角色」，点「开启 2D 站位拖拽」。舞台与画幅比例一致，拖动带编号的圆点即可调整角色位置，也可以吸附到 5×5 网格。'
+                  : 'Under Prompts, choose Characters and select Enable 2D Coords. Drag the numbered dots to place characters on a stage that matches the image proportions. You can snap them to a 5×5 grid.',
               tip: zh ? '适用于 V4 / V4.5 / V5 全系列多角色模型。' : 'Works seamlessly with V4 / V4.5 / V5 multi-character models.',
             ),
             (
               icon: Icons.view_column_outlined,
               title: zh ? '自由拖拽分栏与双图滑动对比' : 'Resizable Panes & Split Compare',
               desc: zh
-                  ? '左右栏之间、画布与底部提示词区之间都可以按住细线自由拖拽调宽调高，双击分割线恢复默认比例；连续出图 ≥2 张时，可在画布右上角开启「对比」拖动中线细看差异。'
-                  : 'Drag the vertical or horizontal hairline dividers to customize pane sizes (double-click to reset). Toggle Split Compare on the canvas to compare outputs.',
+                  ? '拖动画布两侧的竖线可调整左右栏宽度，双击竖线恢复该栏默认宽度。生成两张以上图片后，在画布上开启「对比」，拖动中线查看差异。'
+                  : 'Drag either vertical divider beside the canvas to resize that pane. Double-click to reset its width. Once you have two images, turn on Compare and drag the center line to see the differences.',
               tip: zh
                   ? '$submit 立即生图 · $toggle 开关词块栏 · $snippets 打开词块'
                   : '$submit Generate · $toggle Toggle library · $snippets Open snippets',

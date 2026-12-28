@@ -281,29 +281,34 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      Future<void> tap(String label) async {
-        final target = find.text(label);
+      Future<void> tap(Finder target) async {
         await tester.ensureVisible(target);
         await tester.pumpAndSettle();
         await tester.tap(target);
         await tester.pumpAndSettle();
       }
 
-      await tester.tap(find.byKey(const ValueKey('studio-negative-tab')));
-      await tester.pumpAndSettle();
+      final prompts = find.byKey(const ValueKey('studio-prompts-tab'));
+      final parameters = find.byKey(const ValueKey('studio-parameters-tab'));
+      await tap(find.byKey(const ValueKey('studio-negative-tab')));
       expect(find.text('noise'), findsOneWidget);
-      await tap('Medium');
-      expect(find.text(c.mediumNegativeNotice), findsOneWidget);
+      await tap(parameters);
+      await tap(find.text('Medium'));
       expect(find.text('自动负面预设 (UC Preset)'), findsNothing);
       expect(find.text('透明背景'), findsOneWidget);
-      await tap('轻量');
+      await tap(find.text('轻量'));
       expect(c.config.v5Quality, V5Quality.light);
+      await tap(prompts);
+      expect(find.text(c.mediumNegativeNotice), findsOneWidget);
       c.setLanguage(AppLanguage.en);
       await tester.pumpAndSettle();
       expect(find.text(c.mediumNegativeNotice), findsOneWidget);
-      await tap('High');
-      expect(find.text('noise'), findsOneWidget);
+      await tap(parameters);
+      await tap(find.text('High'));
       expect(find.text('Undesired Content Preset'), findsOneWidget);
+      await tap(prompts);
+      expect(find.text('noise'), findsOneWidget);
+      await tap(parameters);
       c.updateConfig(c.config.copyWith(model: NaiModel.v5Curated));
       await tester.pumpAndSettle();
       expect(find.text('V5 Effort'), findsNothing);

@@ -642,6 +642,43 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     });
   }
 
+  Widget _subgroupPickerButton(SnippetCategory category) {
+    final zh = widget.controller.strings.zh;
+    final count = category.subgroups.length;
+    return Tooltip(
+      message: zh
+          ? '搜索「${category.name}」的全部 $count 个子组'
+          : 'Search all $count subgroups in ${category.name}',
+      child: FilledButton(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 26),
+          visualDensity: VisualDensity.standard,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          textStyle: Theme.of(context).textTheme.labelMedium
+              ?.copyWith(fontSize: 11, fontWeight: FontWeight.w700),
+        ),
+        onPressed: () => _pickCategory(parent: category),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.search_rounded, size: 14),
+            const SizedBox(width: 3),
+            Flexible(
+              child: Text(
+                zh ? '更多子组' : 'More groups',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 2),
+            const Icon(Icons.keyboard_arrow_down_rounded, size: 15),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _openCategoryManager() async {
     final c = widget.controller;
     final zh = c.strings.zh;
@@ -1321,7 +1358,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 ],
               ),
               // Subgroups have their own directory inside the current category.
-              if (_selectedCat.isNotEmpty && activeSubgroups.isNotEmpty) ...[
+              if (selectedCategory != null && activeSubgroups.isNotEmpty) ...[
                 const SizedBox(height: 5),
                 Container(
                   padding: const EdgeInsets.all(5),
@@ -1331,6 +1368,9 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     border: Border.all(color: palette.hairline),
                   ),
                   child: _CategoryShortcuts(
+                    action: displayedSubs.length < activeSubgroups.length
+                        ? _subgroupPickerButton(selectedCategory)
+                        : null,
                     children: [
                       _MiniCatChip(
                         label: zh ? '全部子组' : 'All Sub',
@@ -1342,12 +1382,6 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                           label: sub,
                           selected: _selectedSubgroup == sub,
                           onTap: () => setState(() => _selectedSubgroup = sub),
-                        ),
-                      if (displayedSubs.length < activeSubgroups.length)
-                        _MiniCatChip(
-                          label: zh ? '更多子组' : 'More subs',
-                          selected: false,
-                          onTap: () => _pickCategory(parent: selectedCategory),
                         ),
                       _MiniCatChip(
                         label: zh ? '未分组' : 'Other',
@@ -3421,9 +3455,10 @@ class _MiniToggleChip extends StatelessWidget {
 }
 
 class _CategoryShortcuts extends StatelessWidget {
-  const _CategoryShortcuts({required this.children});
+  const _CategoryShortcuts({required this.children, this.action});
 
   final List<_MiniCatChip> children;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
@@ -3432,6 +3467,7 @@ class _CategoryShortcuts extends StatelessWidget {
       return Wrap(
         spacing: 4,
         runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           for (final child in children)
             ConstrainedBox(
@@ -3442,6 +3478,7 @@ class _CategoryShortcuts extends StatelessWidget {
                 child: child,
               ),
             ),
+          ?action,
         ],
       );
     },

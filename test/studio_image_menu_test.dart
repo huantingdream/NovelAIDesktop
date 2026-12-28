@@ -111,6 +111,11 @@ void main() {
     'Image actions let the user choose how to use a result before attaching it',
     (tester) async {
       final c = await _show(tester);
+      if (!DesktopPlatform.isMobile) {
+        c.toggleParamsPane();
+        await tester.pumpAndSettle();
+        expect(c.showParamsPane, isFalse);
+      }
       await _menu(tester, tester.getCenter(find.byType(InteractiveViewer)));
       await _tap(tester, find.text('用于生图…'));
       expect(find.text('图生图底图'), findsOneWidget);
@@ -128,6 +133,9 @@ void main() {
       expect(c.studioImages.base, isNotNull);
       if (DesktopPlatform.isMobile) {
         await _tap(tester, find.text('参数 (1)'));
+      } else {
+        expect(c.showParamsPane, isTrue);
+        expect(find.text('正向提示词').hitTestable(), findsNothing);
       }
       expect(find.text('色彩校正'), findsOneWidget);
       expect(c.config.img2img?.strength, .7);

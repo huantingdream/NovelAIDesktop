@@ -256,7 +256,7 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
     c.updateStudioImages(c.studioImages.add(base));
     c.setStudioMode(StudioWorkspaceMode.image);
     c.selectDestination(AppDestination.studio);
-    if (!c.showParamsPane) c.toggleParamsPane();
+    c.openStudioInspector(StudioInspectorTab.parameters);
     Navigator.pop(context, true);
   });
 

@@ -65,6 +65,8 @@ part 'drive_task_progress.dart';
 
 typedef CloudThumbState = ({Uint8List? bytes, bool loading});
 
+enum StudioInspectorTab { prompts, parameters }
+
 typedef _UploadOwner = ({
   String root,
   String client,
@@ -185,6 +187,7 @@ class AppController extends ChangeNotifier {
   StudioWorkspaceMode _studioMode = StudioWorkspaceMode.image;
   bool _showLibraryPane = true;
   bool _showParamsPane = true;
+  StudioInspectorTab _studioInspectorTab = StudioInspectorTab.prompts;
   bool _showStoryShelfPane = true;
   bool _showStoryInspectorPane = true;
   int _libraryTabIndex = 0; // 0: Snippets, 1: AI, 2: Presets
@@ -417,6 +420,7 @@ class AppController extends ChangeNotifier {
   StudioWorkspaceMode get studioMode => _studioMode;
   bool get showLibraryPane => _showLibraryPane;
   bool get showParamsPane => _showParamsPane;
+  StudioInspectorTab get studioInspectorTab => _studioInspectorTab;
   bool get showStoryShelfPane => _showStoryShelfPane;
   bool get showStoryInspectorPane => _showStoryInspectorPane;
   int get libraryTabIndex => _libraryTabIndex;
@@ -1201,6 +1205,13 @@ class AppController extends ChangeNotifier {
 
   void toggleParamsPane() {
     _showParamsPane = !_showParamsPane;
+    notifyListeners();
+  }
+
+  void openStudioInspector(StudioInspectorTab tab) {
+    if (_showParamsPane && _studioInspectorTab == tab) return;
+    _showParamsPane = true;
+    _studioInspectorTab = tab;
     notifyListeners();
   }
 
