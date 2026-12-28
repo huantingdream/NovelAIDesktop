@@ -24,6 +24,7 @@ import '../../shared/widgets/split_image_compare.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'character_prompts_panel.dart';
 import 'canvas_editor_dialog.dart';
+import 'clear_prompts_dialog.dart';
 import 'generated_image_actions.dart';
 import 'generation_confirmation.dart';
 import 'prompt_blocks_editor.dart';
@@ -186,6 +187,15 @@ class StudioPageState extends State<StudioPage> {
     );
   }
 
+  void _showSnippetTarget(SnippetTarget target) {
+    final tab = switch (target) {
+      SnippetTarget.positive => 0,
+      SnippetTarget.negative => 1,
+      SnippetTarget.character || SnippetTarget.characterNegative => 2,
+    };
+    if (_promptDockTab != tab) setState(() => _promptDockTab = tab);
+  }
+
   /// Respects each snippet's own declared target (`positive`, `negative`,
   /// `character`, `characterNegative`) instead of blindly overwriting it with
   /// whichever panel happened to be open when dropped.
@@ -208,14 +218,7 @@ class StudioPageState extends State<StudioPage> {
           s.target == SnippetTarget.characterNegative,
     );
 
-    // Focus the primary destination tab so the user immediately sees the change.
-    if (hasChar && !hasPos) {
-      setState(() => _promptDockTab = 2);
-    } else if (hasNeg && !hasPos && !hasChar) {
-      setState(() => _promptDockTab = 1);
-    } else if (hasPos) {
-      setState(() => _promptDockTab = 0);
-    }
+    _showSnippetTarget(bundle.items.first.target);
 
     final dests = <String>[
       if (hasPos) (zh ? '基础正向' : 'Positive'),
@@ -702,6 +705,7 @@ class StudioPageState extends State<StudioPage> {
                   child: switch (_mobileSubTab) {
                     1 => StudioLibraryPanel(
                       controller: c,
+                      onSnippetApplied: _showSnippetTarget,
                       onNavigateToStudio: () =>
                           setState(() => _mobileSubTab = 0),
                     ),
@@ -788,7 +792,10 @@ class StudioPageState extends State<StudioPage> {
                         alignment: Alignment.topLeft,
                         minWidth: clampedLib,
                         maxWidth: clampedLib,
-                        child: StudioLibraryPanel(controller: c),
+                        child: StudioLibraryPanel(
+                          controller: c,
+                          onSnippetApplied: _showSnippetTarget,
+                        ),
                       ),
                     ),
                     if (showLibrary)
@@ -1528,21 +1535,45 @@ class StudioPageState extends State<StudioPage> {
                   ),
                 ];
 
-                return SingleChildScrollView(
-                  primary: false,
-                  scrollDirection: Axis.horizontal,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                      minWidth: dockConstraints.maxWidth,
+                // Keep Clear reachable even when the other tools scroll.
+                return Row(
+                  children: [
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (_, space) => SingleChildScrollView(
+                          primary: false,
+                          scrollDirection: Axis.horizontal,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minWidth: space.maxWidth,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: tabs,
+                                ),
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: actions,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(mainAxisSize: MainAxisSize.min, children: tabs),
-                        Row(mainAxisSize: MainAxisSize.min, children: actions),
-                      ],
+                    const SizedBox(width: 4),
+                    StudioTopPill(
+                      icon: Icons.delete_sweep_outlined,
+                      label: dockConstraints.maxWidth < 360
+                          ? null
+                          : (zh ? '清空' : 'Clear'),
+                      tooltip: zh ? '清空提示词' : 'Clear prompts',
+                      onTap: () => showClearPromptsDialog(context, c),
                     ),
-                  ),
+                  ],
                 );
               },
             ),

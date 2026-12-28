@@ -137,7 +137,7 @@ void main() {
       expect(find.text('Legacy'), findsOneWidget);
       await chooseDelete('Legacy');
       await _clickWithMouse(tester, mouse, _inDialog('删除分类'));
-      expect(c.categories.single.name, 'Used');
+      expect(c.categories.map((cat) => cat.name), ['角色词', 'Used']);
       expect(c.snippets, hasLength(2));
       final branch = c.snippetTree.childrenByParent['main']!.single;
       expect(branch.category, isEmpty);
@@ -221,6 +221,7 @@ void main() {
       final c = await _showLibrary(tester, storage);
       final before = storage.writes;
       await _tap(tester, '清理空分类');
+      expect(_inDialog('角色词'), findsNothing);
       expect(_inDialog('Used'), findsNothing);
       expect(_inDialog('Unused'), findsOneWidget);
       expect(_inDialog('Legacy'), findsOneWidget);
@@ -239,7 +240,7 @@ void main() {
       await _tap(tester, '全选');
       await _tap(tester, '取消');
       expect(storage.writes, before);
-      expect(c.categories, hasLength(3));
+      expect(c.categories, hasLength(4));
 
       await _tap(tester, '清理空分类');
       expect(_inDialog('0 / 2'), findsOneWidget);
@@ -250,7 +251,8 @@ void main() {
         storage.last!.deletedCategoryTimestamps.keys,
         containsAll(['Legacy', 'Unused']),
       );
-      expect(c.categories.single.name, 'Used');
+      expect(c.categories.map((cat) => cat.name), ['角色词', 'Used']);
+      expect(storage.last!.deletedCategoryTimestamps, isNot(contains('角色词')));
       expect(c.snippets, hasLength(2));
       final branch = c.snippetTree.childrenByParent['main']!.single;
       expect(branch.category, isEmpty);
@@ -286,7 +288,7 @@ void main() {
     await _tap(tester, 'Delete selected');
     expect(
       c.categories.map((cat) => cat.name),
-      unorderedEquals(['Legacy', 'Used']),
+      unorderedEquals(['角色词', 'Legacy', 'Used']),
     );
     expect(c.snippetTree.childrenByParent['main']!.single.category, 'Legacy');
     expect(tester.takeException(), isNull);
@@ -303,7 +305,7 @@ void main() {
     await _tap(tester, '删除所选');
     expect(
       c.categories.map((cat) => cat.name),
-      unorderedEquals(['Unused', 'Used']),
+      unorderedEquals(['角色词', 'Unused', 'Used']),
     );
     expect(c.snippets.singleWhere((s) => s.id == 'new').category, 'Unused');
     expect(find.text('清理空分类'), findsNothing);

@@ -55,6 +55,9 @@ class StudioDraft {
     'muted': block.muted,
     'colorIndex': block.colorIndex,
     if (block.sourceSnippetId != null) 'sourceSnippetId': block.sourceSnippetId,
+    'characterMasterId': ?block.characterMasterId,
+    if (block.characterNegative case final span?)
+      'characterNegative': {'start': span.start, 'text': span.text},
   };
 
   String encode() => jsonEncode({
@@ -95,6 +98,13 @@ class StudioDraft {
         weight: weight,
         colorIndex: (b['colorIndex'] as int? ?? 0).clamp(0, 5),
         sourceSnippetId: b['sourceSnippetId'] as String?,
+        characterMasterId: b['characterMasterId'] as String?,
+        characterNegative: switch (b['characterNegative']) {
+          {'start': final int start, 'text': final String text}
+              when start >= 0 && text.isNotEmpty =>
+            (start: start, text: text),
+          _ => null,
+        },
       );
     }).toList();
   }

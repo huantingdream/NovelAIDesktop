@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math' show max;
 
+import '../models/prompt_models.dart';
 import '../models/story_models.dart';
 import 'drive_story_fields.dart';
 import 'snippet_dedup.dart';
@@ -425,9 +426,27 @@ AppPersistedState restoreDriveConfiguration(
     (g) => g.copyWith(updatedAtMs: stamp),
   );
   final categoryTimes = Map.of(current.categoryUpdatedAt);
+  final beforeCategories = SnippetTreeHelper.allCategories(
+    current.snippets,
+    current.categories,
+  );
+  final fixedName = SnippetCategory.fixedNameFor(
+    beforeCategories.followedBy(target.categories),
+  );
+  // Keep the existing category's settings when history predates it, while
+  // restoring the individual snippets exactly as recorded.
+  final wantedCategories = SnippetTreeHelper.allCategories(target.snippets, [
+    ...target.categories,
+    if (fixedName != null && !target.categories.any((c) => c.name == fixedName))
+      ...beforeCategories.where((c) => c.name == fixedName),
+  ]);
+  if (SnippetCategory.fixedNameFor(wantedCategories) ==
+      SnippetCategory.roleName) {
+    wantedCategories.removeWhere((c) => c.isUnusedStarter(target.snippets));
+  }
   final categories = restore(
-    SnippetTreeHelper.allCategories(current.snippets, current.categories),
-    SnippetTreeHelper.allCategories(target.snippets, target.categories),
+    beforeCategories,
+    wantedCategories,
     current.deletedCategoryTimestamps,
     target.deletedCategoryTimestamps,
     (c) => c.name,

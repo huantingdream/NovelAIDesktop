@@ -5,7 +5,7 @@ import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, compute, listEquals;
+    show ValueListenable, compute, listEquals, setEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -56,6 +56,7 @@ import '../shared/widgets/character_stage_2d.dart';
 import 'app_destinations.dart';
 
 part 'studio_draft_recovery.dart';
+part 'studio_character_snippets.dart';
 part 'credential_transfer.dart';
 part 'story_workspace.dart';
 part 'story_request.dart';
@@ -96,6 +97,7 @@ class StudioSnapshot {
     required this.config,
     required this.blocks,
     this.characterBlocks = const [],
+    this.activeCharacterIndex = 0,
     this.preset,
     required this.label,
   });
@@ -103,6 +105,7 @@ class StudioSnapshot {
   final GenerationConfig config;
   final List<PromptBlock> blocks;
   final List<List<PromptBlock>> characterBlocks;
+  final int activeCharacterIndex;
   final Preset? preset;
   final String label;
 }
@@ -587,6 +590,47 @@ class AppController extends ChangeNotifier {
   List<Snippet>? _cachedCatsSnippets;
   List<SnippetCategory>? _cachedCatsRaw;
   List<SnippetCategory> _cachedAllCategories = const [];
+  String? _fixedCharacterCategoryName = SnippetCategory.fixedCharacterName;
+
+  bool isFixedCharacterCategory(String name) =>
+      name.trim() == _fixedCharacterCategoryName;
+
+  /// Pinning the role picker must not change the target of a new snippet.
+  String get defaultSnippetCategoryName =>
+      categories
+          .where((c) => !isFixedCharacterCategory(c.name))
+          .firstOrNull
+          ?.name ??
+      '';
+
+  // Keep the existing name, subgroups and selection setting when loading a
+  // library. A legacy backup may only declare a category on its snippets.
+  void _pinCharacterCategory() {
+    final available = categories;
+    final fixed = SnippetCategory.fixedNameFor(available);
+    if (fixed == null &&
+        available.any((c) => c.name == SnippetCategory.fixedCharacterName)) {
+      // An unrelated category already uses this name. Don't repurpose it.
+      _fixedCharacterCategoryName = null;
+      return;
+    }
+    final name = fixed ?? SnippetCategory.fixedCharacterName;
+    _fixedCharacterCategoryName = name;
+    _deletedCategoryNames.remove(name);
+    _deletedCategoryTimestamps.remove(name);
+    final index = _categories.indexWhere((c) => c.name == name);
+    if (index == 0) return;
+    final category = index >= 0
+        ? _categories[index]
+        : available.where((c) => c.name == name).firstOrNull ??
+              SnippetTreeHelper.defaultCharacterCategory;
+    _categories = [
+      category,
+      for (final c in _categories)
+        if (c.name != name) c,
+    ];
+  }
+
   List<SnippetCategory> get categories {
     if (identical(_cachedCatsSnippets, _snippets) &&
         identical(_cachedCatsRaw, _categories)) {
@@ -783,6 +827,7 @@ class AppController extends ChangeNotifier {
       state.deletedCategoryTimestamps,
     );
     _categoryUpdatedAt = Map<String, int>.from(state.categoryUpdatedAt);
+    _pinCharacterCategory();
     _deletedSnippetIds = Map<String, int>.from(state.deletedSnippetIds);
     _deletedPresetIds = Map<String, int>.from(state.deletedPresetIds);
     _deletedStoryIds = Map<String, int>.from(state.deletedStoryIds);
@@ -2781,7 +2826,9 @@ class AppController extends ChangeNotifier {
     LorebookEntry entry, {
     SnippetTarget target = SnippetTarget.character,
   }) {
-    final catName = strings.zh ? '角色词' : 'Characters';
+    final catName =
+        _fixedCharacterCategoryName ??
+        (strings.zh ? SnippetCategory.fixedCharacterName : 'Characters');
     if (!categories.any((c) => c.name == catName)) {
       addCategory(SnippetCategory(name: catName, target: target));
     }
@@ -2827,6 +2874,7 @@ class AppController extends ChangeNotifier {
       preset: _activePreset,
       config: _config,
       blocks: List<PromptBlock>.from(_promptBlocks),
+      activeCharacterIndex: activeCharacterIndex,
       characterBlocks: _characterPromptBlocks
           .map((list) => List<PromptBlock>.from(list))
           .toList(),
@@ -2839,6 +2887,7 @@ class AppController extends ChangeNotifier {
     if (snap == null) return;
     _activePreset = snap.preset;
     _config = snap.config;
+    _activeCharacterIndex = snap.activeCharacterIndex;
     _promptBlocks = List<PromptBlock>.from(snap.blocks);
     _characterPromptBlocks = snap.characterBlocks
         .map((list) => List<PromptBlock>.from(list))
@@ -2846,6 +2895,39 @@ class AppController extends ChangeNotifier {
     _ensureCharacterBlocksAligned();
     _undoSnapshot = null;
     notifyListeners();
+  }
+
+  bool hasClearablePrompt(PromptClearTarget target) => switch (target) {
+    PromptClearTarget.positive =>
+      _config.prompt.isNotEmpty || _promptBlocks.isNotEmpty,
+    PromptClearTarget.negative =>
+      !_config.isV5Medium && _config.negativePrompt.isNotEmpty,
+    PromptClearTarget.characters => _config.characters.isNotEmpty,
+  };
+
+  void clearStudioPrompts(Set<PromptClearTarget> targets) {
+    if (!targets.any(hasClearablePrompt)) return;
+    _captureUndo(strings.t('清空提示词', 'Clear prompts'));
+    final positive = targets.contains(PromptClearTarget.positive);
+    final characters = targets.contains(PromptClearTarget.characters);
+    // Muted and empty blocks have no compiled text, but still belong to the draft.
+    if (positive) _promptBlocks = [];
+    if (characters) _activeCharacterIndex = 0;
+    if (!setEquals(_localPreferences.promptClearTargets, targets)) {
+      _localPreferences = _localPreferences.copyWith(
+        promptClearTargets: targets,
+      );
+      unawaited(_persist());
+    }
+    updateConfig(
+      _config.copyWith(
+        prompt: positive ? '' : null,
+        negativePrompt: targets.contains(PromptClearTarget.negative)
+            ? ''
+            : null,
+        characters: characters ? const [] : null,
+      ),
+    );
   }
 
   void setGenerationDefaults(GenerationConfig config, {bool debounce = false}) {
@@ -2960,22 +3042,15 @@ class AppController extends ChangeNotifier {
   void _syncRawToSingleCharacterBlockIfNeeded(int index, String rawPrompt) {
     _ensureCharacterBlocksAligned();
     if (index < 0 || index >= _characterPromptBlocks.length) return;
-    final compiled = PromptTools.compileBlocks(_characterPromptBlocks[index]);
-    if (PromptTools.normalizePromptLines(compiled) ==
-        PromptTools.normalizePromptLines(rawPrompt)) {
-      return;
-    }
+    final blocks = _characterPromptBlocks[index];
+    final compiled = PromptTools.compileBlocks(blocks);
     final clean = PromptTools.normalizePromptLines(rawPrompt);
-    _characterPromptBlocks[index] = clean.isEmpty
-        ? []
-        : [
-            PromptBlock(
-              id: _uuid.v4(),
-              title: '自定义',
-              content: clean,
-              colorIndex: index % 6,
-            ),
-          ];
+    if (PromptTools.normalizePromptLines(compiled) == clean) return;
+    _characterPromptBlocks[index] = _editedCharacterBlocks(
+      index,
+      blocks,
+      clean,
+    );
   }
 
   void _syncCharacterBlocksToConfig(int index) {
@@ -3750,6 +3825,11 @@ class AppController extends ChangeNotifier {
     } else {
       _snippets = [clean, ..._snippets];
     }
+    if (clean.category == SnippetCategory.roleName &&
+        clean.target == SnippetTarget.character &&
+        !isFixedCharacterCategory(clean.category)) {
+      _pinCharacterCategory();
+    }
     notifyListeners();
     unawaited(_persist());
     return clean;
@@ -3912,6 +3992,25 @@ class AppController extends ChangeNotifier {
     _deletedCategoryTimestamps.remove(name);
     _categoryUpdatedAt[name] = stamp;
     _categories = [..._categories, category.copyWith(name: name)];
+    _pinCharacterCategory();
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setCategorySingleCharacter(String name, bool enabled) {
+    final category = categories.where((c) => c.name == name).firstOrNull;
+    if (category == null || category.singleCharacter == enabled) return;
+    final updated = category.copyWith(singleCharacter: enabled);
+    // An imported category can be inferred from its snippets until first edited.
+    final index = _categories.indexWhere((c) => c.name == name);
+    final next = List.of(_categories);
+    if (index < 0) {
+      next.add(updated);
+    } else {
+      next[index] = updated;
+    }
+    _categories = next;
+    _categoryUpdatedAt[name] = _nextEdit(_categoryUpdatedAt[name]);
     notifyListeners();
     unawaited(_persist());
   }
@@ -3924,9 +4023,11 @@ class AppController extends ChangeNotifier {
         oldIndex >= all.length ||
         newIndex < 0 ||
         newIndex >= all.length ||
-        oldIndex == newIndex) {
+        isFixedCharacterCategory(all[oldIndex].name)) {
       return;
     }
+    if (_fixedCharacterCategoryName != null && newIndex == 0) newIndex = 1;
+    if (oldIndex == newIndex) return;
     final moved = all.removeAt(oldIndex);
     all.insert(newIndex, moved);
     _categories = all;
@@ -3965,7 +4066,11 @@ class AppController extends ChangeNotifier {
 
   void deleteCategory(String categoryName) {
     final name = categoryName.trim();
-    if (name.isEmpty || !categories.any((c) => c.name.trim() == name)) return;
+    if (name.isEmpty ||
+        isFixedCharacterCategory(name) ||
+        !categories.any((c) => c.name.trim() == name)) {
+      return;
+    }
     _deleteCategories({name});
   }
 
@@ -3974,6 +4079,7 @@ class AppController extends ChangeNotifier {
   int deleteEmptyCategories(Set<String> names) {
     final empty =
         categories.map((c) => c.name.trim()).toSet().intersection(names)
+          ..remove(_fixedCharacterCategoryName)
           ..removeAll(snippetTree.roots.map((s) => s.category.trim()));
     if (empty.isNotEmpty) _deleteCategories(empty);
     return empty.length;
@@ -4012,7 +4118,12 @@ class AppController extends ChangeNotifier {
   void renameCategory(String oldName, String newName) {
     final oldClean = oldName.trim();
     final clean = newName.trim();
-    if (oldClean.isEmpty || clean.isEmpty || clean == oldClean) return;
+    if (oldClean.isEmpty ||
+        clean.isEmpty ||
+        clean == oldClean ||
+        isFixedCharacterCategory(oldClean)) {
+      return;
+    }
     if (_categories.any((c) => c.name.trim() == clean)) return;
     var stamp = _nextEdit(_deletedCategoryTimestamps[clean]);
     final previous = _categoryUpdatedAt[oldClean] ?? 0;
@@ -4055,6 +4166,7 @@ class AppController extends ChangeNotifier {
               : s,
         )
         .toList();
+    _pinCharacterCategory();
     notifyListeners();
     unawaited(_persist());
   }
@@ -4193,11 +4305,29 @@ class AppController extends ChangeNotifier {
     required bool replace,
     int? targetCharacterIndex,
     bool createNewCharacter = false,
+    bool toggleCharacter = false,
     ValueChanged<String>? onRejected,
   }) {
     final desiredIdx = targetCharacterIndex ?? activeCharacterIndex;
     if (items.isEmpty) return desiredIdx;
 
+    final resolvedCharIdx = createNewCharacter
+        ? _config.characters.length
+        : desiredIdx;
+    final masters = items.where(isCharacterMaster).toList();
+    if (masters.length > 1) {
+      onRejected?.call(
+        strings.t('每张角色卡只能选择一个人物。', 'Choose one character per slot.'),
+      );
+      return -1;
+    }
+    final master = masters.firstOrNull;
+    final deselect =
+        toggleCharacter &&
+        master != null &&
+        characterMasterId(resolvedCharIdx) == master.id;
+    // Deselect the applied bundle, even if the library's branch picks changed.
+    if (deselect) items = [master];
     final posItems = items
         .where((s) => s.target == SnippetTarget.positive)
         .toList();
@@ -4217,16 +4347,20 @@ class AppController extends ChangeNotifier {
       return -1;
     }
     final hasCharacters = charItems.isNotEmpty || charNegItems.isNotEmpty;
-    final resolvedCharIdx = createNewCharacter
-        ? _config.characters.length
-        : desiredIdx;
     if (hasCharacters &&
         (resolvedCharIdx < 0 ||
             resolvedCharIdx >= _config.model.maxCharacters)) {
       onRejected?.call(characterLimitNotice);
       return -1;
     }
-    _captureUndo('应用词块 (${items.length} 项)');
+    _captureUndo(
+      deselect
+          ? strings.t('取消角色选择', 'Deselect character')
+          : strings.t(
+              '应用词块 (${items.length} 项)',
+              'Apply snippets (${items.length})',
+            ),
+    );
 
     if (posItems.isNotEmpty) {
       final newBlocks = posItems.asMap().entries.map((e) {
@@ -4273,41 +4407,17 @@ class AppController extends ChangeNotifier {
         blockLists.add([]);
       }
 
-      var role = roles[resolvedCharIdx];
-      if (charItems.isNotEmpty) {
-        final existingBlocks = blockLists[resolvedCharIdx];
-        final newCharBlocks = charItems.asMap().entries.map((e) {
-          final s = e.value;
-          return PromptBlock(
-            id: _uuid.v4(),
-            title: s.name,
-            content: s.content,
-            weight: weights[s.id] ?? 1.0,
-            colorIndex: (resolvedCharIdx + existingBlocks.length + e.key) % 6,
-            sourceSnippetId: s.id,
-          );
-        }).toList();
-        blockLists[resolvedCharIdx] = replace
-            ? newCharBlocks
-            : [...existingBlocks, ...newCharBlocks];
-        role = role.copyWith(
-          prompt: PromptTools.compileBlocks(blockLists[resolvedCharIdx]),
-        );
-      }
-      if (charNegItems.isNotEmpty) {
-        final composedNeg = SnippetTreeHelper.compose(
-          selected: charNegItems,
-          weights: weights,
-        ).characterNegative;
-        if (composedNeg.isNotEmpty) {
-          role = role.copyWith(
-            negative: replace
-                ? composedNeg
-                : PromptTools.appendPrompt(role.negative, composedNeg),
-          );
-        }
-      }
-      roles[resolvedCharIdx] = role;
+      roles[resolvedCharIdx] = _applyCharacterSnippets(
+        index: resolvedCharIdx,
+        role: roles[resolvedCharIdx],
+        blocks: blockLists[resolvedCharIdx],
+        positive: charItems,
+        negative: charNegItems,
+        master: master,
+        deselect: deselect,
+        replace: replace,
+        weights: weights,
+      );
       _characterPromptBlocks = blockLists;
       _activeCharacterIndex = resolvedCharIdx;
       _config = _config.copyWith(characters: roles);
@@ -6179,6 +6289,7 @@ class AppController extends ChangeNotifier {
       ..addAll(next.deletedCategoryNames);
     _deletedCategoryTimestamps = Map.of(next.deletedCategoryTimestamps);
     _categoryUpdatedAt = Map.of(next.categoryUpdatedAt);
+    _pinCharacterCategory();
     _deletedSnippetIds = Map.of(next.deletedSnippetIds);
     _deletedPresetIds = Map.of(next.deletedPresetIds);
     _deletedStoryIds = Map.of(next.deletedStoryIds);
@@ -7359,6 +7470,15 @@ class AppController extends ChangeNotifier {
       dedupedSnippets.snippets,
       [..._categories, ...parsed.categories],
     );
+    if (SnippetCategory.fixedNameFor(mergedCats) == SnippetCategory.roleName &&
+        !_categoryUpdatedAt.containsKey(SnippetCategory.fixedCharacterName) &&
+        !parsed.categoryUpdatedAt.containsKey(
+          SnippetCategory.fixedCharacterName,
+        )) {
+      mergedCats.removeWhere(
+        (c) => c.isUnusedStarter(dedupedSnippets.snippets),
+      );
+    }
 
     final mergedCols = importMissing(
       _galleryCollections,
@@ -7442,6 +7562,7 @@ class AppController extends ChangeNotifier {
         (name) => !activeNames.contains(name),
       ),
     );
+    _pinCharacterCategory();
     if (parsed.stories.isNotEmpty ||
         parsed.storyEvents.isNotEmpty ||
         parsed.deletedStoryIds.isNotEmpty) {

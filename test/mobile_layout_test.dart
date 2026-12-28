@@ -287,22 +287,62 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('分类排序'));
     await tester.pumpAndSettle();
-    final first = c.categories.first.name;
-    final second = c.categories[1].name;
+    final pinned = find.byKey(const ValueKey('cat-sort-角色词'));
+    void checkPinnedRow() {
+      expect(pinned, findsOneWidget);
+      for (final control in [
+        find.byType(ReorderableDragStartListener),
+        find.byTooltip('上移'),
+        find.byTooltip('下移'),
+        find.byTooltip('删除分类'),
+      ]) {
+        expect(find.descendant(of: pinned, matching: control), findsNothing);
+      }
+    }
+
+    checkPinnedRow();
+    final first = c.categories[1].name;
+    final second = c.categories[2].name;
     final row = find.byKey(ValueKey('cat-sort-$first'));
+    expect(
+      find.descendant(
+        of: row,
+        matching: find.byType(ReorderableDragStartListener),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.descendant(of: row, matching: find.byTooltip('下移')));
     await tester.pumpAndSettle();
-    expect(c.categories.first.name, second);
-    expect(storage.saved!.categories[1].name, first);
+    expect(c.categories.first.name, '角色词');
+    expect(c.defaultSnippetCategoryName, second);
+    expect(storage.saved!.categories.take(3).map((cat) => cat.name), [
+      '角色词',
+      second,
+      first,
+    ]);
     await tester.tap(find.text('完成排序'));
     await tester.pumpAndSettle();
     expect(
-      tester.getTopLeft(find.text(second)).dx,
-      lessThan(tester.getTopLeft(find.text(first)).dx),
+      tester
+          .widgetList<Text>(find.byType(Text))
+          .map((label) => label.data)
+          .where({'角色词', first, second}.contains),
+      ['角色词', second, first],
     );
     await tester.tap(find.byTooltip('管理分类与子分组'));
     await tester.pumpAndSettle();
     expect(row, findsOneWidget);
+    checkPinnedRow();
+    final toggle = find.descendant(
+      of: pinned,
+      matching: find.byTooltip('关闭角色单选'),
+    );
+    await tester.ensureVisible(toggle);
+    await tester.pumpAndSettle();
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(c.categories.first.singleCharacter, isFalse);
+    checkPinnedRow();
     await tester.tap(find.text('完成'));
     await tester.pumpAndSettle();
     c.upsertSnippet(

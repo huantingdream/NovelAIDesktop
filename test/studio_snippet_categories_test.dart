@@ -1,0 +1,139 @@
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:novel_ai_desktop/app/app_controller.dart';
+import 'package:novel_ai_desktop/core/models/prompt_models.dart';
+import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
+import 'package:novel_ai_desktop/core/services/storage_service.dart';
+import 'package:novel_ai_desktop/core/theme/app_theme.dart';
+import 'package:novel_ai_desktop/features/studio/studio_library_panel.dart';
+
+class _Storage extends StorageService {
+  @override
+  Future<void> save(AppPersistedState state) async {}
+}
+
+AppController _library() {
+  final c = AppController(storage: _Storage());
+  addTearDown(c.dispose);
+  c.deleteEmptyCategories(c.categories.map((cat) => cat.name).toSet());
+  for (var i = 1; i <= 22; i++) {
+    c.addCategory(
+      SnippetCategory(
+        name: i == 10 ? '角色' : '分类$i',
+        target: i == 10 ? SnippetTarget.character : SnippetTarget.positive,
+        subgroups: i == 10 ? List.generate(20, (n) => '子组${n + 1}') : const [],
+      ),
+    );
+  }
+  c.deleteCategory('角色词');
+  c.reorderCategories(8, 1);
+  for (final (name, group) in [
+    ('Alice', '子组1'),
+    ('Bob', '子组20'),
+    ('Sky', null),
+  ]) {
+    c.upsertSnippet(
+      Snippet(
+        id: name,
+        name: name,
+        category: group == null ? '分类22' : '角色',
+        subgroup: group,
+        target: group == null
+            ? SnippetTarget.positive
+            : SnippetTarget.character,
+        content: name.toLowerCase(),
+      ),
+    );
+  }
+  return c;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async {
+    await (FontLoader(
+      'Inter',
+    )..addFont(rootBundle.load('assets/fonts/Inter-Regular.ttf'))).load();
+  });
+
+  testWidgets(
+    'Studio keeps ordered shortcuts and searches hidden categories and subgroups',
+    (tester) async {
+      final phone = DesktopPlatform.isMobile;
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = phone
+          ? const Size(320, 740)
+          : const Size(1280, 800);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final c = _library();
+      expect(c.categories, hasLength(22));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.build(AppThemePreset.obsidian),
+          home: Scaffold(
+            body: SizedBox(
+              width: phone ? 320 : 282,
+              child: ListenableBuilder(
+                listenable: c,
+                builder: (_, _) => StudioLibraryPanel(controller: c),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Future<void> tap(Finder target) async {
+        await tester.tap(target.hitTestable());
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+
+      Future<void> search(Finder open, String query, String label) async {
+        await tap(open);
+        final dialog = find.byType(Dialog);
+        final field = find.descendant(
+          of: dialog,
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(field, query);
+        await tester.pumpAndSettle();
+        await tap(find.descendant(of: dialog, matching: find.text(label)));
+        expect(dialog, findsNothing);
+      }
+
+      expect(
+        tester
+            .widgetList<Text>(find.byType(Text))
+            .map((w) => w.data)
+            .where({'全部', '角色', '分类8', '分类1'}.contains),
+        ['全部', '角色', '分类8', '分类1'],
+      );
+      expect(find.text('分类22'), findsNothing);
+      await tap(find.text('角色'));
+      expect(find.text('子组1'), findsOneWidget);
+      expect(find.text('子组20'), findsNothing);
+      await search(find.text('更多子组'), '20', '子组20');
+      expect(find.text('Bob').hitTestable(), findsOneWidget);
+      expect(find.text('Alice'), findsNothing);
+
+      final quick = find.byTooltip('按分类快速筛选');
+      await search(quick, '22', '分类22');
+      expect(find.text('Sky').hitTestable(), findsOneWidget);
+      expect(find.text('Bob'), findsNothing);
+      await search(find.textContaining('更多 +'), '子组20', '角色 / 子组20');
+      expect(find.text('Bob').hitTestable(), findsOneWidget);
+      expect(find.text('Alice'), findsNothing);
+      expect(find.text('Sky'), findsNothing);
+      expect(find.byTooltip('管理分类与子分组').hitTestable(), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+}

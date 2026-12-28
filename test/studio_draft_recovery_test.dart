@@ -9,6 +9,7 @@ import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
 import 'package:novel_ai_desktop/core/models/generation_defaults.dart';
 import 'package:novel_ai_desktop/core/models/generation_models.dart';
+import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/models/studio_images.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:path/path.dart' as p;
@@ -45,6 +46,44 @@ Future<_Controller> _start(StorageService storage) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Recovered character bundles can be deselected without the original library', () async {
+    final storage = await _storage();
+    final c = await _start(storage);
+    const master = Snippet(
+      id: 'a',
+      name: 'Alice',
+      category: '角色词',
+      target: SnippetTarget.character,
+      content: 'red hair',
+    );
+    c.addCharacter();
+    c.addCharacterPromptBlock(0, content: 'smile');
+    c.applySnippetsToStudio(
+      items: [
+        master,
+        master.copyWith(id: 'hat', parentId: master.id, content: 'hat'),
+        master.copyWith(
+          id: 'neg',
+          parentId: master.id,
+          content: 'freckles',
+          target: SnippetTarget.characterNegative,
+        ),
+      ],
+      replace: false,
+    );
+    await c.flushStudioDraft();
+    final next = await _start(storage);
+    await next.resolveStudioDraft(restore: true);
+    expect(next.characterMasterId(0), master.id);
+    next.applySnippetsToStudio(
+      items: [master],
+      replace: false,
+      toggleCharacter: true,
+    );
+    expect(next.config.characters.single.prompt, 'smile');
+    expect(next.config.characters.single.negative, isEmpty);
+    expect(next.characterMasterId(0), isNull);
+  });
   test(
     'recovery keeps muted blocks, role placement and V5 parameters local',
     () async {

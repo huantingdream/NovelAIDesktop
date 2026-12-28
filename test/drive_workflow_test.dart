@@ -78,7 +78,8 @@ void main() {
     expect((await a.syncGoogleDriveNow(silent: true)).uploadedSnapshot, isTrue);
     for (final c in [a, b]) {
       expect(c.snippets.single.content, 'clouds');
-      expect(c.categories.map((x) => x.name), ['New']);
+      expect(c.categories.map((x) => x.name), ['角色词', 'New']);
+      expect(c.defaultSnippetCategoryName, 'New');
       expect(c.snippets.single.category, 'New');
       expect(c.exportBackupJson(), isNot(contains('syncBaseline')));
     }
@@ -95,14 +96,14 @@ void main() {
     );
     await reopened.restoreDriveHistory(initial);
     expect(reopened.snippets.single.content, 'blue');
-    expect(reopened.categories.single.name, 'Old');
+    expect(reopened.categories.map((x) => x.name), ['角色词', 'Old']);
     expect(reopened.drive.autoSync, isFalse);
     expect(reopened.drive.conflictPolicy, DriveConflictPolicy.ask);
     expect(drive.snapshotsByFileName, before);
     expect((await reopened.syncGoogleDriveNow()).uploadedSnapshot, isTrue);
     expect((await b.syncGoogleDriveNow()).uploadedSnapshot, isTrue);
     expect(b.snippets.single.content, 'blue');
-    expect(b.categories.single.name, 'Old');
+    expect(b.categories.map((x) => x.name), ['角色词', 'Old']);
     expect((await reopened.listDriveHistory()).length, greaterThan(1));
   });
 

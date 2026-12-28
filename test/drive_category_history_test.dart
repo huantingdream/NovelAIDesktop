@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
+import 'package:novel_ai_desktop/core/services/drive_restore.dart';
 import 'package:novel_ai_desktop/core/services/drive_sync.dart';
 import 'package:novel_ai_desktop/core/services/snippet_tree.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
@@ -23,6 +24,229 @@ final storage = StorageService();
 String snapshot(AppPersistedState s) => storage.buildPortableBackupJson(s);
 
 void main() {
+  test(
+    'Legacy character categories keep their selection mode across renames',
+    () {
+      for (final name in ['角色', '角色词', 'Characters']) {
+        final legacy = {'name': name, 'target': 'character'};
+        final category = SnippetCategory.fromJson(legacy);
+        expect(category.singleCharacter, isTrue);
+        expect(category.toJson(), legacy);
+        final renamed = category.copyWith(name: 'Cast');
+        expect(
+          SnippetCategory.fromJson(renamed.toJson()).singleCharacter,
+          isTrue,
+        );
+        final disabled = category.copyWith(singleCharacter: false);
+        expect(
+          SnippetCategory.fromJson(disabled.toJson()).singleCharacter,
+          isFalse,
+        );
+      }
+      const poses = SnippetCategory(
+        name: '姿势',
+        target: SnippetTarget.character,
+      );
+      expect(poses.singleCharacter, isFalse);
+      expect(poses.copyWith(name: '角色词').singleCharacter, isFalse);
+      expect(
+        const SnippetCategory(
+          name: '角色词',
+          target: SnippetTarget.positive,
+        ).singleCharacter,
+        isFalse,
+      );
+      expect(
+        const SnippetCategory(
+          name: '人物',
+          target: SnippetTarget.character,
+        ).singleCharacter,
+        isFalse,
+      );
+    },
+  );
+
+  for (final name in ['角色', '角色词']) {
+    final category = SnippetCategory(
+      name: name,
+      target: SnippetTarget.character,
+      subgroups: const ['A'],
+      singleCharacter: false,
+    );
+    final hero = moved.copyWith(
+      category: name,
+      target: SnippetTarget.character,
+      subgroup: 'A',
+    );
+    final library = AppPersistedState(
+      drive: config,
+      categories: [category],
+      snippets: [hero],
+    );
+    final deleted = AppPersistedState(
+      drive: config,
+      deletedCategoryNames: {name},
+      deletedCategoryTimestamps: {name: 400},
+    );
+
+    test(
+      'Legacy category deletion leaves $name and its assignments intact',
+      () {
+        for (final (local, peers) in [
+          (library, [snapshot(deleted)]),
+          (deleted, [snapshot(library)]),
+          (deleted, [snapshot(library), snapshot(deleted)]),
+        ]) {
+          final result = DriveSyncPlan(
+            storage,
+            peers,
+          ).resolve(local, DriveConflictPolicy.merge).state;
+          expect(result.categories.single.toJson(), category.toJson());
+          expect(result.snippets.single.category, name);
+          expect(result.snippets.single.subgroup, 'A');
+          expect(result.deletedCategoryNames, isEmpty);
+          expect(result.deletedCategoryTimestamps, isEmpty);
+        }
+      },
+    );
+
+    test('Sync and restore can delete the final snippet but keep $name', () {
+      final history = snapshot(
+        AppPersistedState(
+          deletedSnippetIds: {hero.id: 500},
+          deletedCategoryTimestamps: {name: 500},
+        ),
+      );
+      for (final result in [
+        DriveSyncPlan(storage, [
+          history,
+        ]).resolve(library, DriveConflictPolicy.remote).state,
+        restoreDriveConfiguration(library, history, storage),
+      ]) {
+        expect(result.categories.single.toJson(), category.toJson());
+        expect(result.deletedCategoryTimestamps, isEmpty);
+        expect(result.snippets, isEmpty);
+        expect(result.deletedSnippetIds, contains(hero.id));
+      }
+    });
+
+    test('A snippet edit survives a legacy deletion of $name', () {
+      final history = snapshot(
+        AppPersistedState(
+          snippets: [hero.copyWith(content: 'revised', updatedAt: 300)],
+          deletedCategoryTimestamps: {name: 400},
+        ),
+      );
+      for (final result in [
+        DriveSyncPlan(storage, [
+          history,
+        ]).resolve(library, DriveConflictPolicy.remote).state,
+        restoreDriveConfiguration(library, history, storage),
+      ]) {
+        expect(result.snippets.single.content, 'revised');
+        expect(result.snippets.single.category, name);
+        expect(result.snippets.single.subgroup, 'A');
+        expect(result.categories.single.toJson(), category.toJson());
+      }
+    });
+  }
+
+  test('An existing 角色 suppresses only the unused starter 角色词', () {
+    const role = SnippetCategory(name: '角色', target: SnippetTarget.character);
+    const starter = SnippetTreeHelper.defaultCharacterCategory;
+    const fresh = AppPersistedState(drive: config, categories: [starter]);
+    final library = AppPersistedState(
+      drive: config,
+      categories: const [role],
+      snippets: [moved.copyWith(category: role.name, target: role.target)],
+    );
+    for (final (local, peer) in [(fresh, library), (library, fresh)]) {
+      final result = DriveSyncPlan(storage, [
+        snapshot(peer),
+      ]).resolve(local, DriveConflictPolicy.merge).state;
+      expect(result.categories.single.name, role.name);
+      expect(result.snippets.single.category, role.name);
+      final restored = restoreDriveConfiguration(
+        local,
+        snapshot(peer),
+        storage,
+      );
+      expect(restored.categories.single.name, role.name);
+    }
+    final second = AppPersistedState(
+      categories: const [starter],
+      snippets: [
+        moved.copyWith(
+          id: 'other',
+          name: 'other',
+          category: starter.name,
+          target: starter.target,
+          content: 'other',
+        ),
+      ],
+    );
+    final both = DriveSyncPlan(storage, [
+      snapshot(second),
+    ]).resolve(library, DriveConflictPolicy.merge).state;
+    expect(both.categories.map((c) => c.name), unorderedEquals(['角色', '角色词']));
+  });
+
+  test('Custom character categories still honor deletion with no starter', () {
+    const local = AppPersistedState(
+      drive: config,
+      categories: [
+        SnippetCategory(name: 'Characters', target: SnippetTarget.character),
+        SnippetCategory(name: '角色', target: SnippetTarget.positive),
+      ],
+    );
+    final peer = snapshot(
+      const AppPersistedState(
+        deletedCategoryTimestamps: {'Characters': 400, '角色': 400},
+      ),
+    );
+    final merged = DriveSyncPlan(storage, [
+      peer,
+    ]).resolve(local, DriveConflictPolicy.merge).state;
+    expect(merged.categories, isEmpty);
+    expect(restoreDriveConfiguration(local, peer, storage).categories, isEmpty);
+  });
+
+  test(
+    'Drive sync preserves a character category toggle alongside subgroup edits',
+    () {
+      const cast = SnippetCategory(
+        name: 'Cast',
+        target: SnippetTarget.character,
+      );
+      const original = AppPersistedState(drive: config, categories: [cast]);
+      final baseline = DriveSyncPlan(
+        storage,
+        [],
+      ).syncedRevisionDigests(original);
+      final remote = AppPersistedState(
+        drive: config,
+        categories: [cast.copyWith(singleCharacter: true)],
+        categoryUpdatedAt: {'Cast': 20},
+      );
+      final plan = DriveSyncPlan(storage, [
+        snapshot(remote),
+      ], baseline: baseline);
+      final incoming = plan.resolve(original, DriveConflictPolicy.ask);
+      expect(incoming.details, isEmpty);
+      expect(incoming.state.categories.single.singleCharacter, isTrue);
+      final local = AppPersistedState(
+        drive: config,
+        categories: [
+          cast.copyWith(subgroups: ['Winter']),
+        ],
+        categoryUpdatedAt: {'Cast': 10},
+      );
+      final conflict = plan.resolve(local, DriveConflictPolicy.ask);
+      expect(conflict.details.single.key, 'category/Cast');
+      expect(conflict.details.single.remote!['singleCharacter'], isTrue);
+    },
+  );
+
   test(
     'An independent move and content edit merge both ways without a conflict',
     () {

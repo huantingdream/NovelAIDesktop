@@ -7,6 +7,8 @@ import 'package:novel_ai_desktop/core/l10n/app_strings.dart';
 import 'package:novel_ai_desktop/core/models/account_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
 import 'package:novel_ai_desktop/core/theme/app_theme.dart';
+import 'package:novel_ai_desktop/features/studio/character_prompts_panel.dart';
+import 'package:novel_ai_desktop/features/studio/studio_library_panel.dart';
 import 'package:novel_ai_desktop/shared/widgets/tier_badge.dart';
 
 void main() {
@@ -54,8 +56,13 @@ void main() {
 
       // Single-click character snippet respects SnippetTarget.character -> Characters
       // and creates a dedicated titled Character PromptBlock!
-      await tester.tap(find.text('银发女仆'));
+      final characterSnippet = find.descendant(
+        of: find.byType(StudioLibraryPanel),
+        matching: find.text('银发女仆'),
+      );
+      await tester.tap(characterSnippet);
       await tester.pumpAndSettle();
+      expect(find.byType(CharacterPromptsPanel), findsOneWidget);
       expect(controller.config.characters, isNotEmpty);
       expect(
         controller.config.characters.first.prompt,
@@ -73,7 +80,7 @@ void main() {
       expect(controller.config.characters[0].x, 30.0);
       expect(controller.config.characters[1].x, 70.0);
 
-      await tester.tap(find.text('银发女仆'));
+      await tester.tap(characterSnippet);
       await tester.pumpAndSettle();
       expect(controller.config.characters[1].prompt, contains('maid outfit'));
 
@@ -303,12 +310,20 @@ void main() {
     final decoded = Snippet.fromJson(after.first.toJson());
     expect(decoded.sortOrder, 0);
 
-    // Custom category reordering persists exact order
+    // User-defined order starts immediately after the pinned category.
     final initialCats = controller.categories.map((e) => e.name).toList();
     expect(initialCats.length, greaterThanOrEqualTo(3));
-    final thirdCat = initialCats[2];
+    expect(initialCats.first, '角色词');
+    controller.reorderCategories(0, 2);
+    expect(controller.categories.map((e) => e.name), initialCats);
     controller.reorderCategories(2, 0);
     final reorderedCats = controller.categories.map((e) => e.name).toList();
-    expect(reorderedCats.first, thirdCat);
+    expect(reorderedCats, [
+      '角色词',
+      initialCats[2],
+      initialCats[1],
+      ...initialCats.skip(3),
+    ]);
+    expect(controller.defaultSnippetCategoryName, initialCats[2]);
   });
 }

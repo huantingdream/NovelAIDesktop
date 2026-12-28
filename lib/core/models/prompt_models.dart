@@ -39,21 +39,61 @@ class SnippetCategory {
     required this.name,
     required this.target,
     this.subgroups = const [],
+    this._singleCharacter,
   });
 
   final String name;
   final SnippetTarget target;
   final List<String> subgroups;
+  final bool? _singleCharacter;
+
+  static const roleName = '角色';
+  static const fixedCharacterName = '角色词';
+
+  /// Existing libraries can use 角色 in place of the starter category 角色词.
+  /// Only one category is fixed, independently of the single-selection flag.
+  static String? fixedNameFor(Iterable<SnippetCategory> categories) {
+    String? fallback;
+    for (final category in categories) {
+      if (category.target != SnippetTarget.character) continue;
+      final name = category.name.trim();
+      if (name == roleName) return name;
+      if (name == fixedCharacterName) fallback = name;
+    }
+    return fallback;
+  }
+
+  /// A fresh device can contribute an untouched 角色词 beside an existing 角色.
+  bool isUnusedStarter(Iterable<Snippet> snippets) =>
+      name.trim() == fixedCharacterName &&
+      target == SnippetTarget.character &&
+      singleCharacter &&
+      subgroups.isEmpty &&
+      !snippets.any((s) => s.category.trim() == fixedCharacterName);
+
+  // Legacy libraries have no flag. Limit automatic selection to known
+  // character categories so standalone outfits and poses still stack.
+  bool get _defaultSingleCharacter =>
+      target == SnippetTarget.character &&
+      const {
+        roleName,
+        fixedCharacterName,
+        'characters',
+      }.contains(name.trim().toLowerCase());
+
+  bool get singleCharacter => _singleCharacter ?? _defaultSingleCharacter;
 
   SnippetCategory copyWith({
     String? name,
     SnippetTarget? target,
     List<String>? subgroups,
+    bool? singleCharacter,
   }) {
     return SnippetCategory(
       name: name ?? this.name,
       target: target ?? this.target,
       subgroups: subgroups ?? this.subgroups,
+      singleCharacter: singleCharacter ?? this.singleCharacter,
     );
   }
 
@@ -61,6 +101,8 @@ class SnippetCategory {
     'name': name,
     'target': target.name,
     if (subgroups.isNotEmpty) 'subgroups': subgroups,
+    if (singleCharacter != _defaultSingleCharacter)
+      'singleCharacter': singleCharacter,
   };
 
   factory SnippetCategory.fromJson(Map<String, dynamic> json) {
@@ -69,6 +111,9 @@ class SnippetCategory {
       target: SnippetTarget.fromString(
         (json['target'] ?? 'positive').toString(),
       ),
+      singleCharacter: json['singleCharacter'] is bool
+          ? json['singleCharacter'] as bool
+          : null,
       subgroups: (json['subgroups'] as List<dynamic>? ?? const [])
           .map((e) => e.toString().trim())
           .where((e) => e.isNotEmpty)
@@ -232,6 +277,8 @@ class PromptBlock {
     this.muted = false,
     this.colorIndex = 0,
     this.sourceSnippetId,
+    this.characterMasterId,
+    this.characterNegative,
   });
 
   final String id;
@@ -242,6 +289,11 @@ class PromptBlock {
   final bool muted;
   final int colorIndex;
   final String? sourceSnippetId;
+
+  /// Character bundle membership stays local to the draft. A negative branch
+  /// lives in a plain text field, so only the master tracks its inserted span.
+  final String? characterMasterId;
+  final ({int start, String text})? characterNegative;
 
   PromptBlock copyWith({
     String? id,
@@ -265,6 +317,8 @@ class PromptBlock {
       sourceSnippetId: clearSource
           ? null
           : (sourceSnippetId ?? this.sourceSnippetId),
+      characterMasterId: clearSource ? null : characterMasterId,
+      characterNegative: clearSource ? null : characterNegative,
     );
   }
 }

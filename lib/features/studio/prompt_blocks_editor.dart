@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -40,7 +41,7 @@ class PromptBlocksEditor extends StatelessWidget {
 
 /// Reusable colored, drag-reorderable, weighted & muteable Prompt Blocks list
 /// shared by BOTH Base Positive Prompt and every Character Prompt slot.
-class PromptBlocksList extends StatelessWidget {
+class PromptBlocksList extends StatefulWidget {
   const PromptBlocksList({
     super.key,
     required this.app,
@@ -64,6 +65,126 @@ class PromptBlocksList extends StatelessWidget {
   final void Function(int oldIndex, int newIndex) onReorder;
   final bool compact;
 
+  @override
+  State<PromptBlocksList> createState() => _PromptBlocksListState();
+}
+
+class _PromptBlocksListState extends State<PromptBlocksList> {
+  final _editorKey = GlobalKey();
+  String? _expandedId;
+  bool _adding = false;
+
+  @override
+  void didUpdateWidget(PromptBlocksList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Only the explicit Add button starts editing. Inserting from the
+    // library or restoring a draft may append several blocks at once.
+    if (_adding && widget.blocks.length > oldWidget.blocks.length) {
+      _expandedId = widget.blocks.last.id;
+      _revealEditor();
+    } else if (!widget.blocks.any((b) => b.id == _expandedId)) {
+      _expandedId = null;
+    }
+    _adding = false;
+  }
+
+  void _addBlock() {
+    _adding = true;
+    widget.onAdd();
+  }
+
+  void _toggleEditor(String id) {
+    setState(() => _expandedId = _expandedId == id ? null : id);
+    if (_expandedId != null) _revealEditor();
+  }
+
+  void _revealEditor() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final editor = _editorKey.currentContext;
+      if (editor == null) return;
+      Scrollable.ensureVisible(
+        editor,
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOut,
+        alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+      );
+    });
+  }
+
+  void _reorder(String from, String to) {
+    final oldIndex = widget.blocks.indexWhere((b) => b.id == from);
+    final newIndex = widget.blocks.indexWhere((b) => b.id == to);
+    if (oldIndex < 0 || newIndex < 0 || oldIndex == newIndex) return;
+    widget.onReorder(oldIndex, newIndex);
+  }
+
+  void _toggleMute(PromptBlock b) {
+    final zh = widget.zh;
+    widget.onUpdate(b.id, b.copyWith(muted: !b.muted));
+    showStudioFeedback(
+      context,
+      b.muted
+          ? (zh ? '已启用积木块「${b.title}」' : 'Unmuted')
+          : (zh ? '已静音积木块「${b.title}」' : 'Muted'),
+    );
+  }
+
+  Future<void> _copyWeighted(PromptBlock b) async {
+    final zh = widget.zh;
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: PromptTools.applyWeight(b.content, b.weight)),
+      );
+    } on PlatformException {
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          zh ? '无法写入剪贴板' : 'Could not copy to clipboard',
+        );
+      }
+      return;
+    }
+    if (mounted) {
+      showStudioFeedback(context, zh ? '已复制积木块「${b.title}」' : 'Copied block');
+    }
+  }
+
+  Future<void> _showBlockMenu(PromptBlock b, Offset point) async {
+    final zh = widget.zh;
+    final choice = await showMenu<String>(
+      context: context,
+      position: actionMenuPosition(context, point),
+      items: [
+        PopupMenuItem(
+          value: 'mute',
+          child: Text(b.muted ? (zh ? '启用' : 'Unmute') : (zh ? '静音' : 'Mute')),
+        ),
+        PopupMenuItem(
+          value: 'copy',
+          enabled: b.content.trim().isNotEmpty,
+          child: Text(zh ? '带权重复制' : 'Copy with weight'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text(
+            zh ? '删除积木块' : 'Delete block',
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    );
+    if (!mounted || choice == null || !widget.blocks.contains(b)) return;
+    switch (choice) {
+      case 'mute':
+        _toggleMute(b);
+      case 'copy':
+        await _copyWeighted(b);
+      case 'delete':
+        widget.onDelete(b.id);
+    }
+  }
+
   static const List<Color> _accentPalette = [
     Color(0xFF7C8CFF),
     Color(0xFF56C9A8),
@@ -73,10 +194,17 @@ class PromptBlocksList extends StatelessWidget {
     Color(0xFFB794F4),
   ];
 
+  Color _accent(PromptBlock b) =>
+      _accentPalette[b.colorIndex % _accentPalette.length];
+
   @override
   Widget build(BuildContext context) {
     final palette = StudioPalette.of(context);
     final colorScheme = Theme.of(context).colorScheme;
+    final blocks = widget.blocks;
+    final zh = widget.zh;
+    final compact = widget.compact;
+    final editing = blocks.where((b) => b.id == _expandedId).firstOrNull;
     final compiled = PromptTools.compileBlocks(blocks);
     final lint = PromptTools.lintPrompt(compiled);
 
@@ -98,13 +226,13 @@ class PromptBlocksList extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    emptyHint,
+                    widget.emptyHint,
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ),
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
-                  onPressed: onAdd,
+                  onPressed: _addBlock,
                   icon: const Icon(Icons.add_rounded, size: 13.5),
                   label: Text(zh ? '新建积木块' : 'Add Block'),
                 ),
@@ -112,39 +240,43 @@ class PromptBlocksList extends StatelessWidget {
             ),
           )
         else ...[
-          ReorderableListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            buildDefaultDragHandles: false,
-            proxyDecorator: (child, index, animation) {
-              return Material(
-                color: Colors.transparent,
-                elevation: 8,
-                borderRadius: BorderRadius.circular(9),
-                child: child,
-              );
-            },
-            itemCount: blocks.length,
-            onReorderItem: onReorder,
-            itemBuilder: (context, i) {
-              final block = blocks[i];
-              return Padding(
-                key: ValueKey(block.id),
-                padding: EdgeInsets.only(bottom: compact ? 5 : 6),
-                child: _PromptBlockCard(
-                  app: app,
-                  index: i,
+          Wrap(
+            spacing: 6,
+            runSpacing: 5,
+            children: [
+              for (final block in blocks)
+                _BlockChip(
+                  key: ValueKey(block.id),
+                  owner: this,
                   block: block,
-                  accent:
-                      _accentPalette[block.colorIndex % _accentPalette.length],
+                  accent: _accent(block),
+                  expanded: block.id == _expandedId,
                   zh: zh,
-                  compact: compact,
-                  onChanged: (updated) => onUpdate(block.id, updated),
-                  onDelete: () => onDelete(block.id),
+                  onTap: () => _toggleEditor(block.id),
+                  onMenu: (point) => _showBlockMenu(block, point),
+                  onDrop: (id) => _reorder(id, block.id),
                 ),
-              );
-            },
+            ],
           ),
+          if (editing != null)
+            Padding(
+              key: _editorKey,
+              padding: const EdgeInsets.only(top: 6),
+              child: _PromptBlockCard(
+                key: ValueKey(editing.id),
+                app: widget.app,
+                block: editing,
+                accent: _accent(editing),
+                zh: zh,
+                compact: compact,
+                onChanged: (updated) => widget.onUpdate(editing.id, updated),
+                onDelete: () => widget.onDelete(editing.id),
+                onMute: () => _toggleMute(editing),
+                onCopy: () => _copyWeighted(editing),
+                onMenu: (point) => _showBlockMenu(editing, point),
+                onCollapse: () => _toggleEditor(editing.id),
+              ),
+            ),
           const SizedBox(height: 4),
           Wrap(
             spacing: 7,
@@ -152,7 +284,7 @@ class PromptBlocksList extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               OutlinedButton.icon(
-                onPressed: onAdd,
+                onPressed: _addBlock,
                 icon: const Icon(Icons.add_rounded, size: 14),
                 label: Text(zh ? '添加积木块' : 'Add Block'),
               ),
@@ -174,8 +306,8 @@ class PromptBlocksList extends StatelessWidget {
               ),
               Text(
                 zh
-                    ? '${lint.tags} 词 · 拖手柄排序 · 标题不发给 AI'
-                    : '${lint.tags} tags · Drag grip to reorder',
+                    ? '${lint.tags} 词 · 点标题编辑 · 拖手柄排序'
+                    : '${lint.tags} tags · Tap a title to edit · Drag grip to reorder',
                 style: Theme.of(context).textTheme.labelSmall
                     ?.copyWith(color: palette.mutedText),
               ),
@@ -203,26 +335,316 @@ class PromptBlocksList extends StatelessWidget {
   }
 }
 
+// Keep block reordering local to this list. Snippet drops from the library
+// continue through to the enclosing prompt dock or character card.
+typedef _BlockDrag = ({Object owner, String id});
+
+class _BlockChip extends StatefulWidget {
+  const _BlockChip({
+    super.key,
+    required this.owner,
+    required this.block,
+    required this.accent,
+    required this.expanded,
+    required this.zh,
+    required this.onTap,
+    required this.onMenu,
+    required this.onDrop,
+  });
+
+  final Object owner;
+  final PromptBlock block;
+  final Color accent;
+  final bool expanded;
+  final bool zh;
+  final VoidCallback onTap;
+  final ValueChanged<Offset> onMenu;
+  final ValueChanged<String> onDrop;
+
+  @override
+  State<_BlockChip> createState() => _BlockChipState();
+}
+
+class _BlockChipState extends State<_BlockChip> {
+  EdgeDraggingAutoScroller? _scroller;
+  bool _previewScrollable = false;
+
+  void _startDrag() {
+    final scrollable = Scrollable.maybeOf(context);
+    if (scrollable == null || scrollable.position.viewportDimension < 40) {
+      return;
+    }
+    _scroller = EdgeDraggingAutoScroller(scrollable, velocityScalar: 12);
+  }
+
+  void _stopDrag() {
+    _scroller?.stopAutoScroll();
+    _scroller = null;
+  }
+
+  @override
+  void dispose() {
+    _stopDrag();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final theme = Theme.of(context);
+    final block = widget.block;
+    final zh = widget.zh;
+    final expanded = widget.expanded;
+    final mobile = DesktopPlatform.isMobile;
+    final title = block.title.trim().isEmpty
+        ? (zh ? '未命名' : 'Untitled')
+        : block.title;
+    final hasCustomWeight = (block.weight - 1).abs() > 0.01;
+    final titleStyle = theme.textTheme.labelMedium?.copyWith(
+      color: block.muted ? palette.mutedText : theme.colorScheme.onSurface,
+      decoration: block.muted ? TextDecoration.lineThrough : null,
+    );
+    final label = Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: titleStyle,
+    );
+    final grip = MouseRegion(
+      cursor: SystemMouseCursors.grab,
+      child: Draggable<_BlockDrag>(
+        data: (owner: widget.owner, id: block.id),
+        maxSimultaneousDrags: 1,
+        onDragStarted: _startDrag,
+        onDragUpdate: (details) => _scroller?.startAutoScrollIfNecessary(
+          Rect.fromCenter(center: details.globalPosition, width: 2, height: 40),
+        ),
+        onDragEnd: (_) => _stopDrag(),
+        allowedButtonsFilter: (buttons) => buttons == kPrimaryButton,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: FractionalTranslation(
+          translation: const Offset(-0.1, -1.2),
+          child: Material(
+            color: palette.elevatedBg,
+            borderRadius: BorderRadius.circular(6),
+            elevation: 6,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              child: label,
+            ),
+          ),
+        ),
+        child: SizedBox(
+          width: mobile ? 30 : 22,
+          height: mobile ? 36 : 27,
+          child: Icon(
+            Icons.drag_indicator_rounded,
+            size: 16,
+            color: block.muted ? palette.mutedText : widget.accent,
+          ),
+        ),
+      ),
+    );
+    return DragTarget<_BlockDrag>(
+      onWillAcceptWithDetails: (details) =>
+          identical(details.data.owner, widget.owner) &&
+          details.data.id != block.id,
+      onAcceptWithDetails: (details) => widget.onDrop(details.data.id),
+      builder: (context, candidates, rejected) {
+        final hovering = candidates.isNotEmpty;
+        final color = hovering ? theme.colorScheme.primary : widget.accent;
+        final active = hovering || expanded;
+        final radius = BorderRadius.circular(7);
+        final chip = Semantics(
+          button: true,
+          expanded: expanded,
+          child: GestureDetector(
+            onSecondaryTapUp: (details) =>
+                widget.onMenu(details.globalPosition),
+            onLongPressStart: (details) =>
+                widget.onMenu(details.globalPosition),
+            child: Material(
+              color: active ? color.withValues(alpha: 0.13) : palette.inputBg,
+              shape: RoundedRectangleBorder(
+                borderRadius: radius,
+                side: BorderSide(
+                  color: active ? color : palette.hairline,
+                  width: hovering ? 2 : 1,
+                ),
+              ),
+              child: InkWell(
+                onTap: widget.onTap,
+                borderRadius: radius,
+                splashFactory: NoSplash.splashFactory,
+                hoverColor: palette.hoverBg,
+                highlightColor: palette.accentSoft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    grip,
+                    Flexible(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 140),
+                        child: label,
+                      ),
+                    ),
+                    if (block.muted) ...[
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.visibility_off_outlined,
+                        semanticLabel: zh ? '已静音' : 'Muted',
+                        color: palette.mutedText,
+                        size: 13,
+                      ),
+                    ],
+                    if (hasCustomWeight) ...[
+                      const SizedBox(width: 5),
+                      Text(
+                        '×${PromptTools.formatWeight(block.weight)}',
+                        style: StudioFonts.monoStyle(
+                          size: 10.5,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(width: 3),
+                    Icon(
+                      expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 15,
+                      color: palette.mutedText,
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        if (expanded) return chip;
+        final content = block.content.trim().isEmpty
+            ? (zh ? '暂无提示词' : 'No prompt yet')
+            : block.content;
+        return RawTooltip(
+          // Mouse hover still works in manual mode. Touch long press belongs
+          // to the block menu, and a pointer down dismisses the preview.
+          triggerMode: TooltipTriggerMode.manual,
+          semanticsTooltip: content,
+          hoverDelay: const Duration(milliseconds: 250),
+          // Pass through to adjacent rows unless the preview needs a wheel.
+          ignorePointer: !_previewScrollable,
+          positionDelegate: (info) => positionDependentBox(
+            size: info.overlaySize,
+            childSize: info.tooltipSize,
+            target: info.target,
+            verticalOffset: info.targetSize.height / 2 + 5,
+            preferBelow: false,
+          ),
+          tooltipBuilder: (context, animation) {
+            if (hovering || rejected.isNotEmpty) return const SizedBox.shrink();
+            return FadeTransition(
+              opacity: animation,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (event) {
+                  final scrollable = event.metrics.maxScrollExtent > 0;
+                  if (_previewScrollable != scrollable) {
+                    setState(() => _previewScrollable = scrollable);
+                  }
+                  return false;
+                },
+                child: _BlockPreview(title: title, content: content),
+              ),
+            );
+          },
+          child: chip,
+        );
+      },
+    );
+  }
+}
+
+class _BlockPreview extends StatelessWidget {
+  const _BlockPreview({required this.title, required this.content});
+
+  final String title;
+  final String content;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = StudioPalette.of(context);
+    final theme = Theme.of(context);
+    final size = MediaQuery.sizeOf(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: (size.width - 20).clamp(0.0, 420.0),
+        maxHeight: (size.height * 0.4).clamp(0.0, 300.0),
+      ),
+      child: Material(
+        color: palette.elevatedBg,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: palette.hairline),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
+          primary: false,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: palette.mutedText,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                content,
+                style: StudioFonts.monoStyle(
+                  color: theme.colorScheme.onSurface,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PromptBlockCard extends StatefulWidget {
   const _PromptBlockCard({
     required this.app,
-    required this.index,
+    super.key,
     required this.block,
     required this.accent,
     required this.zh,
     required this.compact,
     required this.onChanged,
     required this.onDelete,
+    required this.onMute,
+    required this.onCopy,
+    required this.onMenu,
+    required this.onCollapse,
   });
 
   final AppController app;
-  final int index;
   final PromptBlock block;
   final Color accent;
   final bool zh;
   final bool compact;
   final ValueChanged<PromptBlock> onChanged;
   final VoidCallback onDelete;
+  final VoidCallback onMute;
+  final VoidCallback onCopy;
+  final ValueChanged<Offset> onMenu;
+  final VoidCallback onCollapse;
 
   @override
   State<_PromptBlockCard> createState() => _PromptBlockCardState();
@@ -232,7 +654,6 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
   final _titleFocus = FocusNode();
   late final TextEditingController _titleCtrl;
   late final TextEditingController _contentCtrl;
-  bool _manualTitle = false;
   bool _hovered = false;
 
   @override
@@ -263,86 +684,14 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
     super.dispose();
   }
 
-  void _toggleMute() {
-    final b = widget.block;
-    final zh = widget.zh;
-    widget.onChanged(b.copyWith(muted: !b.muted));
-    showStudioFeedback(
-      context,
-      b.muted
-          ? (zh ? '已启用积木块「${b.title}」' : 'Unmuted')
-          : (zh ? '已静音积木块「${b.title}」' : 'Muted'),
-    );
-  }
-
-  Future<void> _copyWeighted() async {
-    final b = widget.block;
-    final zh = widget.zh;
-    try {
-      await Clipboard.setData(
-        ClipboardData(text: PromptTools.applyWeight(b.content, b.weight)),
-      );
-    } on PlatformException {
-      if (mounted) {
-        showStudioFeedback(
-          context,
-          zh ? '无法写入剪贴板' : 'Could not copy to clipboard',
-        );
-      }
-      return;
-    }
-    if (mounted) {
-      showStudioFeedback(context, zh ? '已复制积木块「${b.title}」' : 'Copied block');
-    }
-  }
-
-  void _removeBlock() => widget.onDelete();
-
-  Future<void> _showBlockMenu(Offset point) async {
-    final b = widget.block;
-    final zh = widget.zh;
-    final choice = await showMenu<String>(
-      context: context,
-      position: actionMenuPosition(context, point),
-      items: [
-        PopupMenuItem(
-          value: 'mute',
-          child: Text(b.muted ? (zh ? '启用' : 'Unmute') : (zh ? '静音' : 'Mute')),
-        ),
-        PopupMenuItem(
-          value: 'copy',
-          enabled: b.content.trim().isNotEmpty,
-          child: Text(zh ? '带权重复制' : 'Copy with weight'),
-        ),
-        const PopupMenuDivider(),
-        PopupMenuItem(
-          value: 'delete',
-          child: Text(
-            zh ? '删除积木块' : 'Delete block',
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-        ),
-      ],
-    );
-    if (!mounted || choice == null || !identical(widget.block, b)) return;
-    switch (choice) {
-      case 'mute':
-        _toggleMute();
-      case 'copy':
-        await _copyWeighted();
-      case 'delete':
-        _removeBlock();
-    }
-  }
-
   Widget _menuSurface(HitTestBehavior behavior) => GestureDetector(
     behavior: behavior,
-    onSecondaryTapUp: (details) => _showBlockMenu(details.globalPosition),
-    onLongPressStart: (details) => _showBlockMenu(details.globalPosition),
+    onSecondaryTapUp: (details) => widget.onMenu(details.globalPosition),
+    onLongPressStart: (details) => widget.onMenu(details.globalPosition),
   );
 
   // The surface sits behind the controls so it only handles empty toolbar
-  // space. The reorder grip and the weight buttons keep their own gestures.
+  // space. The collapse and weight buttons keep their own gestures.
   Widget _blockToolbar({required LayoutWidgetBuilder builder}) => Stack(
     fit: StackFit.passthrough,
     children: [
@@ -438,7 +787,6 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   color: widget.accent,
                                 ),
                             onChanged: (v) {
-                              _manualTitle = true;
                               widget.onChanged(b.copyWith(title: v));
                             },
                           );
@@ -568,7 +916,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   tooltip: b.muted
                                       ? (zh ? '启用' : 'Unmute')
                                       : (zh ? '静音' : 'Mute'),
-                                  onPressed: _toggleMute,
+                                  onPressed: widget.onMute,
                                   icon: Icon(
                                     b.muted
                                         ? Icons.visibility_off_outlined
@@ -584,7 +932,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   iconSize: 14,
                                   tooltip: zh ? '复制' : 'Copy',
-                                  onPressed: _copyWeighted,
+                                  onPressed: widget.onCopy,
                                   icon: const Icon(Icons.content_copy_rounded),
                                 ),
                                 IconButton(
@@ -596,30 +944,32 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                   ),
                                   iconSize: 15,
                                   tooltip: zh ? '删除' : 'Delete',
-                                  onPressed: _removeBlock,
+                                  onPressed: widget.onDelete,
                                   icon: const Icon(Icons.close_rounded),
                                 ),
                               ],
                             ),
                           );
 
+                          final collapse = IconButton(
+                            tooltip: zh ? '收起编辑器' : 'Collapse editor',
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 28,
+                              minHeight: 28,
+                            ),
+                            iconSize: 17,
+                            onPressed: widget.onCollapse,
+                            icon: const Icon(Icons.expand_less_rounded),
+                          );
                           if (narrowCard) {
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 Row(
                                   children: [
-                                    ReorderableDragStartListener(
-                                      index: widget.index,
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(3),
-                                        child: Icon(
-                                          Icons.drag_indicator_rounded,
-                                          size: 14,
-                                          color: palette.mutedText,
-                                        ),
-                                      ),
-                                    ),
+                                    collapse,
                                     const SizedBox(width: 2),
                                     Expanded(child: _editableTitle(titleField)),
                                     actionButtons,
@@ -638,20 +988,7 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
 
                           return Row(
                             children: [
-                              ReorderableDragStartListener(
-                                index: widget.index,
-                                child: MouseRegion(
-                                  cursor: SystemMouseCursors.grab,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(3),
-                                    child: Icon(
-                                      Icons.drag_indicator_rounded,
-                                      size: 14,
-                                      color: palette.mutedText,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              collapse,
                               const SizedBox(width: 2),
                               Expanded(child: _editableTitle(titleField)),
                               weightStepper,
@@ -690,17 +1027,14 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                           color: Theme.of(context).colorScheme.onSurface,
                           height: 1.42,
                         ),
-                        onChanged: (v) {
-                          var updated = b.copyWith(content: v);
-                          if (b.sourceSnippetId != null && !_manualTitle) {
-                            updated = updated.copyWith(
-                              title: zh ? '自定义' : 'Custom',
-                              clearSource: true,
-                            );
-                            _titleCtrl.text = updated.title;
-                          }
-                          widget.onChanged(updated);
-                        },
+                        // A local edit keeps its title. Linked character blocks
+                        // still move together when switching characters.
+                        onChanged: (v) => widget.onChanged(
+                          b.copyWith(
+                            content: v,
+                            clearSource: b.characterMasterId == null,
+                          ),
+                        ),
                       ),
                     ),
                   ],

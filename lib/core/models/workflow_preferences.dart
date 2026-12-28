@@ -65,15 +65,19 @@ class WorkflowPreferences {
   ) => a.updatedAt >= b.updatedAt ? a : b;
 }
 
+enum PromptClearTarget { positive, negative, characters }
+
 class LocalPreferences {
   const LocalPreferences({
     this.notifications = false,
     this.sound = false,
     this.imageCacheMiB = 100,
     this.diskCacheMiB = 256,
+    this.promptClearTargets = const {...PromptClearTarget.values},
   });
   final bool notifications, sound;
   final int imageCacheMiB, diskCacheMiB;
+  final Set<PromptClearTarget> promptClearTargets;
   static const imageBudgets = [32, 64, 100, 128, 256, 512];
   static const diskBudgets = [0, 32, 64, 128, 256, 512, 1024];
 
@@ -82,6 +86,7 @@ class LocalPreferences {
     bool? sound,
     int? imageCacheMiB,
     int? diskCacheMiB,
+    Set<PromptClearTarget>? promptClearTargets,
   }) => LocalPreferences(
     notifications: notifications ?? this.notifications,
     sound: sound ?? this.sound,
@@ -91,10 +96,14 @@ class LocalPreferences {
     diskCacheMiB: diskBudgets.contains(diskCacheMiB)
         ? diskCacheMiB!
         : this.diskCacheMiB,
+    promptClearTargets: promptClearTargets == null || promptClearTargets.isEmpty
+        ? this.promptClearTargets
+        : Set.unmodifiable(promptClearTargets),
   );
 
   factory LocalPreferences.read(Object? data) {
     if (data is! Map) return const LocalPreferences();
+    final targets = data['promptClearTargets'];
     return const LocalPreferences().copyWith(
       notifications: data['notifications'] == true,
       sound: data['sound'] == true,
@@ -102,6 +111,11 @@ class LocalPreferences {
           ? data['imageCacheMiB']
           : null,
       diskCacheMiB: data['diskCacheMiB'] is int ? data['diskCacheMiB'] : null,
+      promptClearTargets: targets is List
+          ? PromptClearTarget.values
+                .where((t) => targets.contains(t.name))
+                .toSet()
+          : null,
     );
   }
   Map<String, dynamic> toJson() => {
@@ -109,5 +123,6 @@ class LocalPreferences {
     'sound': sound,
     'imageCacheMiB': imageCacheMiB,
     'diskCacheMiB': diskCacheMiB,
+    'promptClearTargets': promptClearTargets.map((t) => t.name).toList(),
   };
 }

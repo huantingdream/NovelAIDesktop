@@ -97,8 +97,8 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.studio,
       '提示词、积木与词块',
       'Prompts, blocks and snippets',
-      '底部正向词描述想看到的内容，负面词写想减少的内容。切换纯文本或积木模式。积木能改权重、静音、拖动排序，标题仅供本地整理。左栏点词块可按它的目标插入，拖到角色卡可指定人物。',
-      'Describe what to draw in the positive prompt and what to avoid in the negative prompt. Switch between plain text and blocks. Adjust weights, mute or reorder blocks. Titles stay local. Click a snippet to use its assigned target or drop it on a specific character.',
+      '底部正向词描述想看到的内容，负面词写想减少的内容。积木模式下，鼠标悬停可预览提示词，长内容可滚动查看。点标题展开编辑、调权重或静音，再点收起。拖动左侧手柄排序，标题仅供本地整理。左栏点词块可按它的目标插入，拖到角色卡可指定人物。点「清空」可分别勾选正向提示词、负面词和角色。下次沿用上次确认的选择，误清可在顶栏撤回。',
+      'Describe what to draw in the positive prompt and what to avoid in the negative prompt. In Blocks mode, hover over a block to preview its prompt. Scroll inside the preview to read longer prompts. Tap a title to edit, adjust its weight or mute it. Tap again to collapse. Drag the grip to reorder. Titles stay local. Click a snippet to use its assigned target or drop it on a character. Choose Clear to select prompts or characters to remove. The app remembers your last confirmed selection. Use Undo in the top bar to restore it.',
     ),
     const _Topic(
       _Section.studio,
@@ -370,8 +370,15 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.library,
       '分类、分组与批量整理',
       'Categories, subgroups and bulk actions',
-      '在独立「词库」页按分类和子分组筛选，选中词块后编辑内容及插入目标。批量移动或删除前先检查勾选范围。清理空分类会保留已有词块。创作页左栏适合快速插入。',
-      'Open Library to filter by category and subgroup. Edit a snippet and its insertion target. Check selections before moving or deleting a batch. Removing empty categories keeps existing snippets. Use the Studio sidebar for quick insertion.',
+      '创作页点「全部分类」或「更多」可搜索分类和子分组，点结果直接筛选。快捷分类按自定义顺序显示。词库页可单独搜索分类，点箭头展开或收起子分组。批量移动或删除前先检查勾选范围。清理空分类会保留已有词块。',
+      'In Studio, choose All or More to search categories and subgroups, then select a result to filter snippets. Shortcuts follow your custom order. In Library, use the category search or the arrows to expand and collapse groups. Check selections before batch actions. Removing empty categories keeps your snippets.',
+    ),
+    const _Topic(
+      _Section.library,
+      '每张角色卡单选一个人物',
+      'One character per slot',
+      '内置分类「角色」（部分词库叫「角色词」）固定在首位，不能删除或改名，默认开启角色单选。自建分类开启单选后仍可排序和删除。在创作页选中目标卡，点人物主词块即可换人，再点同一个可取消。要同时画两个人，先点「+ 新角色」再选第二人。可在词库分类菜单里切换「角色单选」，仅影响写入人物正向的主词块。普通服装和姿势词块仍可追加。',
+      'The built-in character category (角色 or 角色词) is pinned first and cannot be renamed or deleted. It uses single selection by default. Other single-selection categories remain movable and deletable. Select a target slot, then click a character to switch or click again to deselect. Choose + Role before picking a second person. Toggle One character per slot in the Library category menu. It only affects parent snippets targeting character prompts. Regular outfit and pose snippets still stack.',
     ),
     const _Topic(
       _Section.library,

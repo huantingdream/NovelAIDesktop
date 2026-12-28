@@ -101,6 +101,141 @@ void main() {
     expect(c.categories.map((cat) => cat.name), isNot(contains('Unused')));
     expect(c.snippets.single.id, 's');
   }, variant: _platforms);
+
+  testWidgets('category search temporarily expands matching groups', (
+    tester,
+  ) async {
+    final c = await _open(tester);
+    c.addSubgroupToCategory('Unused', 'Winter');
+    c.addSubgroupToCategory('Unused', 'Summer');
+    if (DesktopPlatform.isMobile) await tester.tap(find.text('分类'));
+    await tester.pumpAndSettle();
+    final search = find.byKey(const ValueKey('library-category-search'));
+    final category = find.byKey(const ValueKey('Unused'));
+    expect(find.text('Winter'), findsNothing);
+    await tester.enterText(search, 'wIn');
+    await tester.pumpAndSettle();
+    expect(category, findsOneWidget);
+    expect(find.byKey(const ValueKey('Used')), findsNothing);
+    expect(find.text('Winter'), findsOneWidget);
+    expect(find.text('Summer'), findsNothing);
+    if (!DesktopPlatform.isMobile) expect(find.text('portrait'), findsWidgets);
+
+    await tester.tap(find.byTooltip('清空分类搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('Winter'), findsNothing);
+    await tester.tap(find.byTooltip('展开「Unused」'));
+    await tester.pumpAndSettle();
+    expect(find.text('Summer'), findsOneWidget);
+    await tester.tap(find.byTooltip('收起「Unused」'));
+    await tester.pumpAndSettle();
+    expect(find.text('Summer'), findsNothing);
+    expect(search, findsOneWidget);
+    await tester.enterText(search, 'unus');
+    await tester.pumpAndSettle();
+    expect(category, findsOneWidget);
+    expect(find.byKey(const ValueKey('Used')), findsNothing);
+    await tester.tap(find.text('Unused').hitTestable().first);
+    await tester.pumpAndSettle();
+    if (DesktopPlatform.isMobile) expect(search, findsNothing);
+    expect(find.text('portrait'), findsNothing);
+    expect(tester.takeException(), isNull);
+  }, variant: _platforms);
+
+  testWidgets(
+    'the pinned character category keeps its menu and sort protections',
+    (tester) async {
+      final c = await _open(tester);
+      c.addCategory(
+        const SnippetCategory(name: '角色', target: SnippetTarget.character),
+      );
+      if (DesktopPlatform.isMobile) await tester.tap(find.text('分类'));
+      await tester.pumpAndSettle();
+      expect(c.categories.first.name, '角色');
+      await _menu(tester, find.byKey(const ValueKey('角色')));
+      expect(find.text('删除分类'), findsNothing);
+      expect(find.text('重命名分类'), findsNothing);
+      expect(find.text('新增子分组'), findsOneWidget);
+      await tester.tap(
+        find.widgetWithText(CheckedPopupMenuItem<String>, '角色单选'),
+      );
+      await tester.pumpAndSettle();
+      expect(c.categories.first.singleCharacter, isFalse);
+      await tester.enterText(
+        find.byKey(const ValueKey('library-category-search')),
+        'unused',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('角色')), findsNothing);
+      await tester.tap(find.byTooltip('自定义分类排序'));
+      await tester.pumpAndSettle();
+      final fixed = find.byKey(const ValueKey('tree-cat-sort-角色'));
+      final firstMovable = c.categories[1].name;
+      final movable = find.byKey(ValueKey('tree-cat-sort-$firstMovable'));
+      expect(
+        tester.getTopLeft(fixed).dy,
+        lessThan(tester.getTopLeft(movable).dy),
+      );
+      expect(
+        find.descendant(
+          of: fixed,
+          matching: find.byType(ReorderableDragStartListener),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: fixed, matching: find.byType(IconButton)),
+        findsNothing,
+      );
+      final up = find.descendant(
+        of: movable,
+        matching: find.widgetWithIcon(IconButton, Icons.arrow_upward_rounded),
+      );
+      expect(tester.widget<IconButton>(up).onPressed, isNull);
+      await tester.tap(
+        find.descendant(
+          of: movable,
+          matching: find.byIcon(Icons.arrow_downward_rounded),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(c.categories.first.name, '角色');
+      expect(c.categories[2].name, firstMovable);
+      await tester.tap(find.byTooltip('完成分类排序'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('角色')), findsNothing);
+      expect(find.byKey(const ValueKey('Unused')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: _platforms,
+  );
+  testWidgets('single character mode can be toggled on an inferred category', (
+    tester,
+  ) async {
+    final c = await _open(tester);
+    c.upsertSnippet(_snippet.copyWith(target: SnippetTarget.character));
+    if (DesktopPlatform.isMobile) await tester.tap(find.text('分类'));
+    await tester.pumpAndSettle();
+    final toggle = find.widgetWithText(CheckedPopupMenuItem<String>, '角色单选');
+    await _menu(tester, find.byKey(const ValueKey('Used')));
+    expect(
+      tester.widget<CheckedPopupMenuItem<String>>(toggle).checked,
+      isFalse,
+    );
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    c.renameCategory('Used', 'Cast');
+    await tester.pumpAndSettle();
+    await _menu(tester, find.byKey(const ValueKey('Cast')));
+    expect(tester.widget<CheckedPopupMenuItem<String>>(toggle).checked, isTrue);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(
+      c.categories.singleWhere((cat) => cat.name == 'Cast').singleCharacter,
+      isFalse,
+    );
+    expect(c.snippets.single.target, SnippetTarget.character);
+  }, variant: _platforms);
   testWidgets(
     'both snippet sort modes expose the same card menu as their button',
     (tester) async {

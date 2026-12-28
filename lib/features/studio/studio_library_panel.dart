@@ -20,6 +20,7 @@ import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/prompt_tag_field.dart';
+import 'snippet_category_picker.dart';
 
 /// Docked Left Creation Library right inside Studio:
 /// `词块` (Snippets + Parent-Branch Outfit Switcher + Drag/Click Insert)
@@ -30,10 +31,12 @@ class StudioLibraryPanel extends StatelessWidget {
     super.key,
     required this.controller,
     this.onNavigateToStudio,
+    this.onSnippetApplied,
   });
 
   final AppController controller;
   final VoidCallback? onNavigateToStudio;
+  final ValueChanged<SnippetTarget>? onSnippetApplied;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: _buildPanel);
@@ -91,6 +94,7 @@ class StudioLibraryPanel extends StatelessWidget {
                   key: const ValueKey('lib-snippets'),
                   controller: controller,
                   onNavigateToStudio: onNavigateToStudio,
+                  onSnippetApplied: onSnippetApplied,
                 ),
                 1 => _InlineAiView(
                   key: const ValueKey('lib-ai'),
@@ -123,9 +127,11 @@ class _InlineSnippetsView extends StatefulWidget {
     super.key,
     required this.controller,
     this.onNavigateToStudio,
+    this.onSnippetApplied,
   });
   final AppController controller;
   final VoidCallback? onNavigateToStudio;
+  final ValueChanged<SnippetTarget>? onSnippetApplied;
 
   @override
   State<_InlineSnippetsView> createState() => _InlineSnippetsViewState();
@@ -159,13 +165,12 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
   final TextEditingController _searchCtrl = TextEditingController();
   String _selectedCat = '';
   String _selectedSubgroup = ''; // '' = all, '__ungrouped__' = ungrouped
-  bool _showAllCats = false;
   bool _compactView = false;
   bool _composerMode = false;
   bool _replaceMode = false;
   _ReorderMode? _reorderMode;
 
-  static const String _ungroupedSentinel = '__ungrouped__';
+  static const _ungroupedSentinel = SnippetCategoryPicker.ungrouped;
 
   final List<String> _composerIds = [];
   final Map<String, double> _tempWeights = {};
@@ -207,9 +212,18 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     );
   }
 
-  void _applyItems(List<Snippet> items, {Map<String, double>? weights}) {
+  void _applyItems(
+    List<Snippet> items, {
+    Map<String, double>? weights,
+    bool toggleCharacter = false,
+  }) {
+    if (items.isEmpty) return;
     final c = widget.controller;
     final zh = c.strings.zh;
+    final master = items.where(c.isCharacterMaster).firstOrNull;
+    final previous = master == null
+        ? null
+        : c.characterMasterId(c.activeCharacterIndex);
     final hasChar = items.any(
       (s) =>
           s.target == SnippetTarget.character ||
@@ -220,23 +234,47 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
       weights: weights ?? const {},
       replace: _replaceMode,
       targetCharacterIndex: c.activeCharacterIndex,
+      toggleCharacter: toggleCharacter,
       onRejected: (reason) => showStudioFeedback(context, reason),
     );
     if (resolved < 0) return;
+    widget.onSnippetApplied?.call(master?.target ?? items.first.target);
     final roleName = hasChar && resolved < c.config.characters.length
         ? (c.config.characters[resolved].name.trim().isNotEmpty
               ? c.config.characters[resolved].name.trim()
               : (zh ? '角色 #${resolved + 1}' : 'Role #${resolved + 1}'))
         : '';
-    showStudioFeedback(
-      context,
-      hasChar
+    final String message;
+    if (master != null) {
+      final current = c.characterMasterId(resolved);
+      if (current == null) {
+        message = zh
+            ? '$roleName 已取消「${master.name}」'
+            : 'Deselected ${master.name} for $roleName';
+      } else if (previous == current) {
+        message = zh
+            ? '$roleName 已更新「${master.name}」'
+            : 'Updated ${master.name} for $roleName';
+      } else {
+        final hint = toggleCharacter
+            ? (zh ? '，再点取消' : '. Tap again to deselect.')
+            : '';
+        message = zh
+            ? '$roleName 已${previous == null ? '选中' : '替换为'}「${master.name}」$hint'
+            : '${previous == null ? 'Selected' : 'Switched to'} ${master.name} for $roleName$hint';
+      }
+    } else {
+      message = hasChar
           ? (zh
                 ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块 → $roleName'
                 : 'Applied ${items.length} snippet(s) → $roleName')
           : (zh
                 ? '已${_replaceMode ? '覆盖' : '加入'} ${items.length} 个词块到创作台'
-                : 'Applied ${items.length} snippet(s) to Studio'),
+                : 'Applied ${items.length} snippet(s) to Studio');
+    }
+    showStudioFeedback(
+      context,
+      message,
       actionLabel: widget.onNavigateToStudio != null
           ? (zh ? '去创作台' : 'Open Studio')
           : null,
@@ -273,9 +311,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     var category =
         existing?.category ??
         presetParent?.category ??
-        (_selectedCat.isNotEmpty
-            ? _selectedCat
-            : (cats.isNotEmpty ? cats.first.name : ''));
+        (_selectedCat.isNotEmpty ? _selectedCat : c.defaultSnippetCategoryName);
     var target =
         existing?.target ??
         presetTarget ??
@@ -573,13 +609,48 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
     branchGroupCtrl.dispose();
   }
 
+  Future<void> _pickCategory({SnippetCategory? parent}) async {
+    final c = widget.controller;
+    final categories = c.categories;
+    final roots = c.snippetTree.roots;
+    final choice = await showDialog<SnippetFilter>(
+      context: context,
+      builder: (_) => SnippetCategoryPicker(
+        categories: categories,
+        roots: roots,
+        current: (category: _selectedCat, subgroup: _selectedSubgroup),
+        zh: c.strings.zh,
+        parent: parent,
+      ),
+    );
+    if (!mounted || choice == null || widget.controller != c) return;
+    // Sync may have removed a category or subgroup while the picker was open.
+    if (choice.category.isNotEmpty) {
+      final cat = c.categories
+          .where((item) => item.name == choice.category)
+          .firstOrNull;
+      if (cat == null ||
+          (choice.subgroup.isNotEmpty &&
+              choice.subgroup != _ungroupedSentinel &&
+              !cat.subgroups.contains(choice.subgroup))) {
+        return;
+      }
+    }
+    setState(() {
+      _selectedCat = choice.category;
+      _selectedSubgroup = choice.subgroup;
+    });
+  }
+
   Future<void> _openCategoryManager() async {
     final c = widget.controller;
     final zh = c.strings.zh;
     final catNameCtrl = TextEditingController();
     final subNameCtrl = TextEditingController();
     var newTarget = SnippetTarget.positive;
-    var subParent = c.categories.isNotEmpty ? c.categories.first.name : '';
+    var subParent = _selectedCat.isEmpty
+        ? c.defaultSnippetCategoryName
+        : _selectedCat;
 
     await showEditorDialog<void>(
       context: context,
@@ -744,9 +815,17 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                         constraints: const BoxConstraints(maxHeight: 240),
                         child: _CategoryOrderList(
                           categories: cats,
+                          isFixed: c.isFixedCharacterCategory,
                           zh: zh,
                           onReorder: (from, to) {
                             c.reorderCategories(from, to);
+                            setS(() {});
+                          },
+                          onToggleCharacter: (cat) {
+                            c.setCategorySingleCharacter(
+                              cat.name,
+                              !cat.singleCharacter,
+                            );
                             setS(() {});
                           },
                           onDelete: (cat) async {
@@ -804,13 +883,10 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
       catCounts[root.category] = (catCounts[root.category] ?? 0) + 1;
     }
 
-    final activeSubgroups = _selectedCat.isEmpty
-        ? const <String>[]
-        : SnippetTreeHelper.subgroupsForCategory(
-            _selectedCat,
-            c.snippets,
-            cats,
-          );
+    final selectedCategory = cats
+        .where((cat) => cat.name == _selectedCat)
+        .firstOrNull;
+    final activeSubgroups = selectedCategory?.subgroups ?? const <String>[];
 
     final visibleRoots = tree.roots.where((root) {
       if (_selectedCat.isNotEmpty && root.category != _selectedCat) {
@@ -839,22 +915,31 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
       );
     }).toList()..sort(Snippet.compareCustomOrder);
 
-    final byId = {for (final s in c.snippets) s.id: s};
+    final byId = tree.byId;
+    final activeMasterId = c.characterMasterId(c.activeCharacterIndex);
     final pickedComposer = _composerIds
         .map((id) => byId[id])
         .whereType<Snippet>()
         .toList();
 
-    // Build displayed category chips: multi-row Wrap (never cramped 1-line scroll!)
-    final displayedCats = _showAllCats || cats.length <= 8
+    // Reserve room for the snippet list even with dozens of subgroups.
+    // Keep the active choice visible without changing the saved order.
+    final displayedCats = cats.length <= 7
         ? cats
         : [
-            ...cats.take(7),
-            if (_selectedCat.isNotEmpty &&
-                !cats.take(7).any((x) => x.name == _selectedCat))
-              ...cats.where((x) => x.name == _selectedCat),
+            ...cats.take(6),
+            if (selectedCategory != null &&
+                !cats.take(6).contains(selectedCategory))
+              selectedCategory,
           ];
     final hiddenCatCount = cats.length - displayedCats.length;
+    final displayedSubs = activeSubgroups.length <= 4
+        ? activeSubgroups
+        : activeSubgroups.take(3).toList();
+    if (activeSubgroups.contains(_selectedSubgroup) &&
+        !displayedSubs.contains(_selectedSubgroup)) {
+      displayedSubs.last = _selectedSubgroup;
+    }
 
     void pickRandomVisible() {
       if (visibleRoots.isEmpty) return;
@@ -1137,7 +1222,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
           ),
         ),
         const SizedBox(height: 6),
-        // Scalable Multi-Row Category + Subgroup Selector (built for 20+ categories!)
+        // Category directory and quick filters.
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
           child: Column(
@@ -1146,108 +1231,49 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
               Row(
                 children: [
                   Expanded(
-                    child: PopupMenuButton<String>(
-                      tooltip: zh ? '按分类快速筛选' : 'Filter by category',
-                      onSelected: (v) {
-                        if (v.isNotEmpty &&
-                            !c.categories.any((x) => x.name == v)) {
-                          return;
-                        }
-                        setState(() {
-                          _selectedCat = v;
-                          _selectedSubgroup = '';
-                        });
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(
-                          value: '',
+                    child: Tooltip(
+                      message: zh ? '按分类快速筛选' : 'Filter by category',
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(7),
+                        onTap: _pickCategory,
+                        child: Container(
+                          height: 26,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          decoration: BoxDecoration(
+                            color: palette.inputBg,
+                            borderRadius: BorderRadius.circular(7),
+                            border: Border.all(color: palette.hairline),
+                          ),
                           child: Row(
                             children: [
-                              Expanded(
-                                child: Text(zh ? '全部分类' : 'All Categories'),
+                              Icon(
+                                Icons.grid_view_rounded,
+                                size: 13,
+                                color: palette.mutedText,
                               ),
-                              Text(
-                                '${tree.roots.length}',
-                                style: StudioFonts.monoStyle(
-                                  size: 11,
-                                  color: palette.mutedText,
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  _selectedCat.isEmpty
+                                      ? (zh
+                                            ? '全部分类 (${cats.length})'
+                                            : 'All (${cats.length})')
+                                      : '$_selectedCat (${catCounts[_selectedCat] ?? 0})',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
+                              ),
+                              Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 15,
+                                color: palette.mutedText,
                               ),
                             ],
                           ),
-                        ),
-                        const PopupMenuDivider(),
-                        for (final cat in cats)
-                          PopupMenuItem(
-                            value: cat.name,
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: _snippetTargetStyle(
-                                      cat.target,
-                                      zh,
-                                    ).color,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    cat.name,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                                Text(
-                                  '${catCounts[cat.name] ?? 0}',
-                                  style: StudioFonts.monoStyle(
-                                    size: 11,
-                                    color: palette.mutedText,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                      ],
-                      child: Container(
-                        height: 26,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: palette.inputBg,
-                          borderRadius: BorderRadius.circular(7),
-                          border: Border.all(color: palette.hairline),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.sell_outlined,
-                              size: 12,
-                              color: palette.mutedText,
-                            ),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Text(
-                                _selectedCat.isEmpty
-                                    ? (zh
-                                          ? '全部分类 (${cats.length})'
-                                          : 'All (${cats.length})')
-                                    : '$_selectedCat (${catCounts[_selectedCat] ?? 0})',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 15,
-                              color: palette.mutedText,
-                            ),
-                          ],
                         ),
                       ),
                     ),
@@ -1261,10 +1287,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                 ],
               ),
               const SizedBox(height: 6),
-              // Multi-row Wrap tag cloud — see & pick many categories effortlessly!
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
+              _CategoryShortcuts(
                 children: [
                   _MiniCatChip(
                     label: zh ? '全部' : 'All',
@@ -1280,6 +1303,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       label: cat.name,
                       count: catCounts[cat.name] ?? 0,
                       dotColor: _snippetTargetStyle(cat.target, zh).color,
+                      pinned: c.isFixedCharacterCategory(cat.name),
                       selected: _selectedCat == cat.name,
                       onTap: () => setState(() {
                         _selectedCat = cat.name;
@@ -1289,20 +1313,14 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                   if (hiddenCatCount > 0)
                     _MiniCatChip(
                       label: zh
-                          ? '+$hiddenCatCount 展开'
-                          : '+$hiddenCatCount more',
+                          ? '更多 +$hiddenCatCount'
+                          : 'More +$hiddenCatCount',
                       selected: false,
-                      onTap: () => setState(() => _showAllCats = true),
-                    )
-                  else if (_showAllCats && cats.length > 8)
-                    _MiniCatChip(
-                      label: zh ? '收起' : 'Less',
-                      selected: false,
-                      onTap: () => setState(() => _showAllCats = false),
+                      onTap: _pickCategory,
                     ),
                 ],
               ),
-              // Secondary Subgroup Wrap row whenever selected category has subgroups
+              // Subgroups have their own directory inside the current category.
               if (_selectedCat.isNotEmpty && activeSubgroups.isNotEmpty) ...[
                 const SizedBox(height: 5),
                 Container(
@@ -1312,20 +1330,24 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                     borderRadius: BorderRadius.circular(7),
                     border: Border.all(color: palette.hairline),
                   ),
-                  child: Wrap(
-                    spacing: 4,
-                    runSpacing: 4,
+                  child: _CategoryShortcuts(
                     children: [
                       _MiniCatChip(
                         label: zh ? '全部子组' : 'All Sub',
                         selected: _selectedSubgroup.isEmpty,
                         onTap: () => setState(() => _selectedSubgroup = ''),
                       ),
-                      for (final sub in activeSubgroups)
+                      for (final sub in displayedSubs)
                         _MiniCatChip(
                           label: sub,
                           selected: _selectedSubgroup == sub,
                           onTap: () => setState(() => _selectedSubgroup = sub),
+                        ),
+                      if (displayedSubs.length < activeSubgroups.length)
+                        _MiniCatChip(
+                          label: zh ? '更多子组' : 'More subs',
+                          selected: false,
+                          onTap: () => _pickCategory(parent: selectedCategory),
                         ),
                       _MiniCatChip(
                         label: zh ? '未分组' : 'Other',
@@ -1381,6 +1403,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
           child: _reorderMode == _ReorderMode.categories
               ? _CategoryOrderList(
                   categories: cats,
+                  isFixed: c.isFixedCharacterCategory,
                   zh: zh,
                   onReorder: c.reorderCategories,
                 )
@@ -1547,6 +1570,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                           .whereType<Snippet>(),
                     ];
                     final isPickedInComposer = _composerIds.contains(root.id);
+                    final isCharacterMaster = c.isCharacterMaster(root);
                     final isTouchOrCompact =
                         DesktopPlatform.isMobile ||
                         MediaQuery.sizeOf(context).width < 920;
@@ -1559,8 +1583,10 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       pickedBranchIds: pickedBranches,
                       expanded: expanded,
                       compact: _compactView,
-                      composerMode: _composerMode,
-                      pickedInComposer: isPickedInComposer,
+                      isCharacterMaster: isCharacterMaster,
+                      selected: _composerMode
+                          ? isPickedInComposer
+                          : isCharacterMaster && activeMasterId == root.id,
                       enableDrag: !isTouchOrCompact,
                       showInlineMenu: isTouchOrCompact,
                       bundle: DraggedSnippetBundle(
@@ -1574,11 +1600,21 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                             if (isPickedInComposer) {
                               _composerIds.remove(root.id);
                             } else {
+                              if (isCharacterMaster) {
+                                _composerIds.removeWhere((id) {
+                                  final item = byId[id];
+                                  return item != null &&
+                                      c.isCharacterMaster(item);
+                                });
+                              }
                               _composerIds.add(root.id);
                             }
                           });
                         } else {
-                          _applyItems(activeBundleItems);
+                          _applyItems(
+                            activeBundleItems,
+                            toggleCharacter: isCharacterMaster,
+                          );
                         }
                       },
                       onToggleExpand: () {
@@ -1677,7 +1713,14 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(s.name, style: const TextStyle(fontSize: 10.5)),
+                          Flexible(
+                            child: Text(
+                              s.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 10.5),
+                            ),
+                          ),
                           const SizedBox(width: 4),
                           GestureDetector(
                             onTap: () => setState(() {
@@ -1756,8 +1799,8 @@ class _CompactSnippetItem extends StatefulWidget {
     required this.pickedBranchIds,
     required this.expanded,
     required this.compact,
-    required this.composerMode,
-    required this.pickedInComposer,
+    required this.isCharacterMaster,
+    required this.selected,
     required this.enableDrag,
     required this.showInlineMenu,
     required this.bundle,
@@ -1780,8 +1823,8 @@ class _CompactSnippetItem extends StatefulWidget {
   final List<String> pickedBranchIds;
   final bool expanded;
   final bool compact;
-  final bool composerMode;
-  final bool pickedInComposer;
+  final bool isCharacterMaster;
+  final bool selected;
   final bool enableDrag;
   final bool showInlineMenu;
   final DraggedSnippetBundle bundle;
@@ -1899,6 +1942,19 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
     final root = widget.root;
     final zh = widget.zh;
     final targetMeta = _snippetTargetStyle(root.target, zh);
+    final isSelectedMaster = widget.isCharacterMaster && widget.selected;
+    final targetLabel = !widget.isCharacterMaster
+        ? targetMeta.shortLabel
+        : isSelectedMaster
+        ? (zh ? '已选角色' : 'Selected')
+        : (zh ? '角色单选' : 'One role');
+    final characterHint = widget.childrenCount > 0
+        ? (zh
+              ? '每张角色卡只选一人，再点取消。换装请点「整组填入」。'
+              : 'One character per slot. Tap again to deselect. Use Insert Bundle to update outfits.')
+        : (zh
+              ? '每张角色卡只选一人，再点已选角色可取消。'
+              : 'One character per slot. Tap the selected character again to deselect.');
 
     final actions = PopupMenuButton<String>(
       tooltip: zh ? '词块操作' : 'Snippet actions',
@@ -1943,12 +1999,12 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
           widget.compact ? 5.5 : 7.5,
         ),
         decoration: BoxDecoration(
-          color: widget.pickedInComposer
+          color: widget.selected
               ? palette.accentSoft
               : (_hovered ? palette.hoverBg : palette.elevatedBg),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: widget.pickedInComposer
+            color: widget.selected
                 ? primary
                 : (_hovered
                       ? targetMeta.color.withValues(alpha: 0.45)
@@ -2034,21 +2090,27 @@ class _CompactSnippetItemState extends State<_CompactSnippetItem> {
                       ],
                       // Always show crisp color-coded target pill so Positive vs
                       // Negative vs Character routing is never ambiguous.
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: targetMeta.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          targetMeta.shortLabel,
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            color: targetMeta.color,
+                      Tooltip(
+                        message: widget.isCharacterMaster ? characterHint : '',
+                        child: Container(
+                          key: isSelectedMaster
+                              ? ValueKey('selected-character-${root.id}')
+                              : null,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: targetMeta.color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            targetLabel,
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w600,
+                              color: targetMeta.color,
+                            ),
                           ),
                         ),
                       ),
@@ -3142,13 +3204,17 @@ class _CompactPresetCardState extends State<_CompactPresetCard> {
 class _CategoryOrderList extends StatelessWidget {
   const _CategoryOrderList({
     required this.categories,
+    required this.isFixed,
     required this.zh,
     required this.onReorder,
+    this.onToggleCharacter,
     this.onDelete,
   });
   final List<SnippetCategory> categories;
+  final bool Function(String name) isFixed;
   final bool zh;
   final ReorderCallback onReorder;
+  final ValueChanged<SnippetCategory>? onToggleCharacter;
   final ValueChanged<SnippetCategory>? onDelete;
   @override
   Widget build(BuildContext context) {
@@ -3162,6 +3228,7 @@ class _CategoryOrderList extends StatelessWidget {
       itemBuilder: (_, idx) {
         final cat = categories[idx];
         final meta = _snippetTargetStyle(cat.target, zh);
+        final fixed = isFixed(cat.name);
         return Container(
           key: ValueKey('cat-sort-${cat.name}'),
           margin: const EdgeInsets.only(bottom: 5),
@@ -3173,20 +3240,33 @@ class _CategoryOrderList extends StatelessWidget {
           ),
           child: Row(
             children: [
-              ReorderableDragStartListener(
-                index: idx,
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.grab,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 6),
+              if (fixed)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Tooltip(
+                    message: zh ? '角色分类已固定' : 'Pinned character category',
                     child: Icon(
-                      Icons.drag_indicator_rounded,
+                      Icons.push_pin_rounded,
                       size: 16,
-                      color: pal.mutedText,
+                      color: meta.color,
+                    ),
+                  ),
+                )
+              else
+                ReorderableDragStartListener(
+                  index: idx,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.grab,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Icon(
+                        Icons.drag_indicator_rounded,
+                        size: 16,
+                        color: pal.mutedText,
+                      ),
                     ),
                   ),
                 ),
-              ),
               Container(
                 width: 8,
                 height: 8,
@@ -3209,37 +3289,70 @@ class _CategoryOrderList extends StatelessWidget {
                   ),
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.arrow_upward_rounded, size: 14),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                tooltip: zh ? '上移' : 'Move Up',
-                onPressed: idx == 0 ? null : () => onReorder(idx, idx - 1),
-              ),
-              IconButton(
-                icon: const Icon(Icons.arrow_downward_rounded, size: 14),
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
-                tooltip: zh ? '下移' : 'Move Down',
-                onPressed: idx == categories.length - 1
-                    ? null
-                    : () => onReorder(idx, idx + 1),
-              ),
-              if (onDelete != null)
+              if (onToggleCharacter != null &&
+                  (cat.target == SnippetTarget.character ||
+                      cat.singleCharacter))
                 IconButton(
+                  tooltip: cat.singleCharacter
+                      ? (zh ? '关闭角色单选' : 'Disable one character per slot')
+                      : (zh ? '开启角色单选' : 'Enable one character per slot'),
                   icon: Icon(
-                    Icons.close_rounded,
-                    size: 14,
-                    color: pal.mutedText,
+                    cat.singleCharacter
+                        ? Icons.person_rounded
+                        : Icons.person_outline_rounded,
+                    color: cat.singleCharacter
+                        ? Theme.of(context).colorScheme.primary
+                        : pal.mutedText,
+                    size: 16,
                   ),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(
                     minWidth: 24,
                     minHeight: 24,
                   ),
-                  tooltip: zh ? '删除分类' : 'Delete',
-                  onPressed: () => onDelete!(cat),
+                  onPressed: () => onToggleCharacter!(cat),
                 ),
+              if (!fixed) ...[
+                IconButton(
+                  icon: const Icon(Icons.arrow_upward_rounded, size: 14),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 24,
+                    minHeight: 24,
+                  ),
+                  tooltip: zh ? '上移' : 'Move Up',
+                  onPressed: idx == 0 || isFixed(categories[idx - 1].name)
+                      ? null
+                      : () => onReorder(idx, idx - 1),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.arrow_downward_rounded, size: 14),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(
+                    minWidth: 24,
+                    minHeight: 24,
+                  ),
+                  tooltip: zh ? '下移' : 'Move Down',
+                  onPressed: idx == categories.length - 1
+                      ? null
+                      : () => onReorder(idx, idx + 1),
+                ),
+                if (onDelete != null)
+                  IconButton(
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: pal.mutedText,
+                    ),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 24,
+                      minHeight: 24,
+                    ),
+                    tooltip: zh ? '删除分类' : 'Delete',
+                    onPressed: () => onDelete!(cat),
+                  ),
+              ],
             ],
           ),
         );
@@ -3307,11 +3420,40 @@ class _MiniToggleChip extends StatelessWidget {
   }
 }
 
+class _CategoryShortcuts extends StatelessWidget {
+  const _CategoryShortcuts({required this.children});
+
+  final List<_MiniCatChip> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (_, box) {
+      final maxWidth = (box.maxWidth - 8) / 3;
+      return Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final child in children)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: Tooltip(
+                message: child.label,
+                triggerMode: TooltipTriggerMode.manual,
+                child: child,
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
 class _MiniCatChip extends StatelessWidget {
   const _MiniCatChip({
     required this.label,
     this.count,
     this.dotColor,
+    this.pinned = false,
     required this.selected,
     required this.onTap,
   });
@@ -3319,6 +3461,7 @@ class _MiniCatChip extends StatelessWidget {
   final String label;
   final int? count;
   final Color? dotColor;
+  final bool pinned;
   final bool selected;
   final VoidCallback onTap;
 
@@ -3341,7 +3484,10 @@ class _MiniCatChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (dotColor != null) ...[
+              if (pinned) ...[
+                Icon(Icons.push_pin_rounded, size: 11, color: dotColor),
+                const SizedBox(width: 3),
+              ] else if (dotColor != null) ...[
                 Container(
                   width: 5.5,
                   height: 5.5,

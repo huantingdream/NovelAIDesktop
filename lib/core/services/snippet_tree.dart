@@ -15,6 +15,7 @@ class BranchGroupBucket {
 
 class SnippetBranchTree {
   const SnippetBranchTree({
+    required this.byId,
     required this.roots,
     required this.childrenByParent,
     required this.groupsByParent,
@@ -22,6 +23,7 @@ class SnippetBranchTree {
     required this.childIds,
   });
 
+  final Map<String, Snippet> byId;
   final List<Snippet> roots;
   final Map<String, List<Snippet>> childrenByParent;
   final Map<String, List<BranchGroupBucket>> groupsByParent;
@@ -62,12 +64,17 @@ abstract final class SnippetTreeHelper {
     (name: '专属反向', mode: BranchMode.multi, negative: true),
   ];
 
+  static const defaultCharacterCategory = SnippetCategory(
+    name: SnippetCategory.fixedCharacterName,
+    target: SnippetTarget.character,
+  );
+
   static const List<SnippetCategory> defaultCategories = [
+    defaultCharacterCategory,
     SnippetCategory(name: '画风', target: SnippetTarget.positive),
     SnippetCategory(name: '主体', target: SnippetTarget.positive),
     SnippetCategory(name: '质量词', target: SnippetTarget.positive),
     SnippetCategory(name: '负面词', target: SnippetTarget.negative),
-    SnippetCategory(name: '角色词', target: SnippetTarget.character),
     SnippetCategory(name: '角色负面', target: SnippetTarget.characterNegative),
   ];
 
@@ -226,6 +233,7 @@ abstract final class SnippetTreeHelper {
     }
 
     return SnippetBranchTree(
+      byId: byId,
       roots: roots,
       childrenByParent: childrenByParent,
       groupsByParent: groupsByParent,

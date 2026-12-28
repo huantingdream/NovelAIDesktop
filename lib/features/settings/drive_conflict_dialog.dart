@@ -81,8 +81,19 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
 
   Widget _record(DriveConflict item) {
     final theme = Theme.of(context);
-    final local = _fields(item.local, zh);
-    final remote = _fields(item.remote, zh);
+    Map<String, String> displayFields(Map<String, dynamic>? data) {
+      if (item.kind == 'category' && data != null) {
+        // Show the effective value even when a legacy category omits the flag.
+        data = {
+          ...data,
+          'singleCharacter': SnippetCategory.fromJson(data).singleCharacter,
+        };
+      }
+      return _fields(data, zh);
+    }
+
+    final local = displayFields(item.local);
+    final remote = displayFields(item.remote);
     final fields = {...local.keys, ...remote.keys}
       ..removeWhere((name) => local[name] == remote[name]);
     final kind = switch (item.kind) {
@@ -455,6 +466,7 @@ const _labels = {
   'subgroups': ('子分组', 'Subgroups'),
   'subgroup': ('子分组', 'Subgroup'),
   'target': ('插入位置', 'Target'),
+  'singleCharacter': ('角色单选', 'One character per slot'),
   'content': ('内容', 'Content'),
   'book': ('书籍', 'Book'),
   'chapters': ('章节', 'Chapters'),

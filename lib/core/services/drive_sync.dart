@@ -202,7 +202,10 @@ class DriveSyncPlan {
       final delAt = _deletedGalleryCollections[id] ?? 0;
       return delAt > 0 && delAt >= gc.updatedAtMs;
     });
+    // Retain the peer's character metadata until we know the local library.
+    final peerFixedName = SnippetCategory.fixedNameFor(_categories.values);
     _categories.removeWhere((name, _) {
+      if (name == peerFixedName) return false;
       final delAt = _deletedCategories[name] ?? 0;
       return delAt > 0 && delAt >= (_categoryUpdatedAt[name] ?? 0);
     });
@@ -621,7 +624,8 @@ class DriveSyncPlan {
             automatic = _mergeSnippetFields(a, b) as T?;
           } else if (a is SnippetCategory &&
               b is SnippetCategory &&
-              a.target == b.target) {
+              a.target == b.target &&
+              a.singleCharacter == b.singleCharacter) {
             // Different new subgroups can be combined when the intersection
             // exactly matches the last shared version. Never infer a removal.
             final shared = a.copyWith(
@@ -801,12 +805,23 @@ class DriveSyncPlan {
       _mergeTombstones(deletedCategories, _deletedCategories);
       _mergeTombstones(categoryUpdatedAt, _categoryUpdatedAt);
 
+      // Legacy snapshots may have only snippets, or a category deletion
+      // that would otherwise detach those snippets from their subgroups.
+      final fixedName = SnippetCategory.fixedNameFor(
+        SnippetTreeHelper.allCategories(snippets, [
+          ...local.categories,
+          ..._categories.values,
+        ]),
+      );
+      deletedCategories.remove(fixedName);
       final localByName = <String, SnippetCategory>{};
       for (final c in local.categories) {
         final name = c.name.trim();
         final removed = local.deletedCategoryTimestamps[name] ?? 0;
         if (name.isEmpty ||
-            (removed > 0 && removed >= (local.categoryUpdatedAt[name] ?? 0))) {
+            (name != fixedName &&
+                removed > 0 &&
+                removed >= (local.categoryUpdatedAt[name] ?? 0))) {
           continue;
         }
         localByName[name] = c.name == name ? c : c.copyWith(name: name);
@@ -981,7 +996,14 @@ class DriveSyncPlan {
           .toSet();
       categories.removeWhere((c) {
         final name = c.name.trim();
-        if (inUse.contains(name) || restored.contains(name)) {
+        if (fixedName == SnippetCategory.roleName &&
+            c.isUnusedStarter(snippets)) {
+          categoryUpdatedAt.remove(name);
+          return true;
+        }
+        if (name == fixedName ||
+            inUse.contains(name) ||
+            restored.contains(name)) {
           return false;
         }
         if (useRemote && !conflictsOnly) {
