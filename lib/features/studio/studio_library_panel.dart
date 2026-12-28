@@ -31,12 +31,12 @@ class StudioLibraryPanel extends StatelessWidget {
     super.key,
     required this.controller,
     this.onNavigateToStudio,
-    this.onSnippetApplied,
+    this.onSnippetsApplied,
   });
 
   final AppController controller;
   final VoidCallback? onNavigateToStudio;
-  final ValueChanged<SnippetTarget>? onSnippetApplied;
+  final ValueChanged<Set<SnippetTarget>>? onSnippetsApplied;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: _buildPanel);
@@ -94,7 +94,7 @@ class StudioLibraryPanel extends StatelessWidget {
                   key: const ValueKey('lib-snippets'),
                   controller: controller,
                   onNavigateToStudio: onNavigateToStudio,
-                  onSnippetApplied: onSnippetApplied,
+                  onSnippetsApplied: onSnippetsApplied,
                 ),
                 1 => _InlineAiView(
                   key: const ValueKey('lib-ai'),
@@ -127,11 +127,11 @@ class _InlineSnippetsView extends StatefulWidget {
     super.key,
     required this.controller,
     this.onNavigateToStudio,
-    this.onSnippetApplied,
+    this.onSnippetsApplied,
   });
   final AppController controller;
   final VoidCallback? onNavigateToStudio;
-  final ValueChanged<SnippetTarget>? onSnippetApplied;
+  final ValueChanged<Set<SnippetTarget>>? onSnippetsApplied;
 
   @override
   State<_InlineSnippetsView> createState() => _InlineSnippetsViewState();
@@ -238,7 +238,10 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
       onRejected: (reason) => showStudioFeedback(context, reason),
     );
     if (resolved < 0) return;
-    widget.onSnippetApplied?.call(master?.target ?? items.first.target);
+    widget.onSnippetsApplied?.call({
+      if (master != null) master.target,
+      for (final item in items) item.target,
+    });
     final roleName = hasChar && resolved < c.config.characters.length
         ? (c.config.characters[resolved].name.trim().isNotEmpty
               ? c.config.characters[resolved].name.trim()

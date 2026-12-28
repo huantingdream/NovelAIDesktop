@@ -290,7 +290,12 @@ void main() {
 
       final prompts = find.byKey(const ValueKey('studio-prompts-tab'));
       final parameters = find.byKey(const ValueKey('studio-parameters-tab'));
-      await tap(find.byKey(const ValueKey('studio-negative-tab')));
+      final negative = find.byKey(const ValueKey('studio-negative-section'));
+      final characters = find.byKey(
+        const ValueKey('studio-characters-section'),
+      );
+      await tap(characters);
+      expect(find.byType(CharacterPromptsPanel), findsNothing);
       expect(find.text('noise'), findsOneWidget);
       await tap(parameters);
       await tap(find.text('Medium'));
@@ -299,14 +304,22 @@ void main() {
       await tap(find.text('轻量'));
       expect(c.config.v5Quality, V5Quality.light);
       await tap(prompts);
+      expect(find.text('noise'), findsNothing);
       expect(find.text(c.mediumNegativeNotice), findsOneWidget);
+      await tap(negative);
+      expect(find.text(c.mediumNegativeNotice), findsNothing);
+      expect(c.config.negativePrompt, 'noise');
       c.setLanguage(AppLanguage.en);
       await tester.pumpAndSettle();
+      expect(find.text(c.mediumNegativeNotice), findsNothing);
+      await tap(negative);
       expect(find.text(c.mediumNegativeNotice), findsOneWidget);
       await tap(parameters);
       await tap(find.text('High'));
       expect(find.text('Undesired Content Preset'), findsOneWidget);
       await tap(prompts);
+      expect(find.text(c.mediumNegativeNotice), findsNothing);
+      expect(find.byType(CharacterPromptsPanel), findsNothing);
       expect(find.text('noise'), findsOneWidget);
       await tap(parameters);
       c.updateConfig(c.config.copyWith(model: NaiModel.v5Curated));

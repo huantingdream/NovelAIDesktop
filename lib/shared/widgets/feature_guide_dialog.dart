@@ -97,8 +97,10 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.studio,
       '提示词、积木与词块',
       'Prompts, blocks and snippets',
-      '在「正向提示词」描述想看到的内容，在「负面词」写想减少的内容。积木模式下，鼠标悬停可预览提示词，长内容可滚动查看。点标题展开编辑、调权重或静音，再点收起。拖动左侧手柄排序，标题仅供本地整理。左栏点词块可按它的目标插入，拖到角色卡可指定人物。点「清空」可分别勾选正向提示词、负面词和角色。下次沿用上次确认的选择，误清可在顶栏撤回。',
-      'Describe what to draw in the positive prompt and what to avoid in the negative prompt. In Blocks mode, hover over a block to preview its prompt. Scroll inside the preview to read longer prompts. Tap a title to edit, adjust its weight or mute it. Tap again to collapse. Drag the grip to reorder. Titles stay local. Click a snippet to use its assigned target or drop it on a character. Choose Clear to select prompts or characters to remove. The app remembers your last confirmed selection. Use Undo in the top bar to restore it.',
+      '宽屏右栏的「提示词」从上到下依次是「正向提示词」「负面词」「多角色」，默认全部展开。点区域标题可单独折叠或展开。点击或拖放词块会自动展开对应区域并插入内容，拖到角色卡可指定人物。手机和窄屏用标签切换这三个区域。\n\n'
+          '正向词描述想看到的内容，负面词写想减少的内容。积木模式下，悬停可预览，长内容可滚动查看。点积木标题可编辑、调权重或静音，再点收起。拖动左侧手柄排序，标题仅供本地整理。点「清空」可分别勾选正向提示词、负面词和角色。下次沿用上次确认的选择，误清可在顶栏撤回。',
+      'On wide screens, the Prompts tab shows Positive, Negative and Characters stacked in the right pane. All three start expanded. Click a heading to collapse or reopen just that section. Clicking or dropping a snippet opens its assigned section and inserts the text. Drop it on a character card to target that character. On phones and narrow screens, use tabs to switch sections.\n\n'
+          'Describe what to draw in Positive and what to avoid in Negative. In Blocks mode, hover to preview a prompt and scroll to read more. Tap a block title to edit, adjust its weight or mute it. Tap again to collapse. Drag the grip to reorder. Titles stay local. Choose Clear to select prompts or characters to remove. The app remembers your last confirmed selection. Use Undo in the top bar to restore it.',
     ),
     const _Topic(
       _Section.studio,

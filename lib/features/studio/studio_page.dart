@@ -32,6 +32,18 @@ import 'studio_library_panel.dart';
 import 'image_tools_dialog.dart';
 import 'studio_images_panel.dart';
 
+enum _PromptSection {
+  positive,
+  negative,
+  characters;
+
+  static _PromptSection forTarget(SnippetTarget target) => switch (target) {
+    SnippetTarget.positive => positive,
+    SnippetTarget.negative => negative,
+    SnippetTarget.character || SnippetTarget.characterNegative => characters,
+  };
+}
+
 /// Desktop keeps the canvas between a resizable library and a tabbed editor.
 /// On narrow screens the canvas and prompt editor share the Studio page.
 class StudioPage extends StatefulWidget {
@@ -55,7 +67,11 @@ class StudioPageState extends State<StudioPage> {
   static const _defaultInspectorWidth = 380.0;
   static const _minInspectorWidth = 320.0;
   double _inspectorWidth = _defaultInspectorWidth;
-  int _promptDockTab = 0; // 0: Positive, 1: Negative, 2: Multi-Character
+  _PromptSection _compactTab = _PromptSection.positive;
+  final _collapsed = <_PromptSection>{};
+  final _promptViewport = GlobalKey();
+  final _sectionKeys = {for (final s in _PromptSection.values) s: GlobalKey()};
+  final _roleKeys = <int, GlobalKey>{};
   int _mobileSubTab = 0; // 0: Studio Canvas & Prompt, 1: Library, 2: Params
   bool _compareMode = false;
   bool _attachingResult = false;
@@ -186,14 +202,51 @@ class StudioPageState extends State<StudioPage> {
     );
   }
 
-  void _showSnippetTarget(SnippetTarget target) {
+  void _showSnippetTargets(Set<SnippetTarget> targets) {
     widget.controller.openStudioInspector(StudioInspectorTab.prompts);
-    final tab = switch (target) {
-      SnippetTarget.positive => 0,
-      SnippetTarget.negative => 1,
-      SnippetTarget.character || SnippetTarget.characterNegative => 2,
-    };
-    if (_promptDockTab != tab) setState(() => _promptDockTab = tab);
+    final sections = targets.map(_PromptSection.forTarget).toSet();
+    setState(() {
+      _compactTab = sections.first;
+      _collapsed.removeAll(sections);
+    });
+    _revealSection(sections.first, activeRole: true);
+  }
+
+  void _toggleSection(_PromptSection section) {
+    final opening = _collapsed.contains(section);
+    setState(() {
+      if (opening) {
+        _collapsed.remove(section);
+      } else {
+        _collapsed.add(section);
+      }
+    });
+    if (opening) _revealSection(section);
+  }
+
+  // Do not jump while adding more snippets to a section already in view.
+  void _revealSection(_PromptSection section, {bool activeRole = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _collapsed.contains(section)) return;
+      final viewport = _promptViewport.currentContext?.findRenderObject();
+      if (viewport is! RenderBox) return;
+      final role = activeRole && section == _PromptSection.characters
+          ? _roleKeys[widget.controller.activeCharacterIndex]?.currentContext
+          : null;
+      final anchor = role ?? _sectionKeys[section]?.currentContext;
+      final box = anchor?.findRenderObject();
+      if (anchor == null || box is! RenderBox) return;
+      final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      if (top >= 0 && top + box.size.height <= viewport.size.height) return;
+      Scrollable.ensureVisible(
+        anchor,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        alignmentPolicy: top >= 0 && box.size.height <= viewport.size.height
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+            : ScrollPositionAlignmentPolicy.explicit,
+      );
+    });
   }
 
   /// Respects each snippet's own declared target (`positive`, `negative`,
@@ -208,7 +261,7 @@ class StudioPageState extends State<StudioPage> {
       targetCharacterIndex: c.activeCharacterIndex,
       onRejected: (reason) => showStudioFeedback(context, reason),
     );
-    if (resolvedRoleIdx < 0) return;
+    if (resolvedRoleIdx < 0 || bundle.items.isEmpty) return;
 
     final hasPos = bundle.items.any((s) => s.target == SnippetTarget.positive);
     final hasNeg = bundle.items.any((s) => s.target == SnippetTarget.negative);
@@ -218,7 +271,7 @@ class StudioPageState extends State<StudioPage> {
           s.target == SnippetTarget.characterNegative,
     );
 
-    _showSnippetTarget(bundle.items.first.target);
+    _showSnippetTargets({for (final item in bundle.items) item.target});
 
     final dests = <String>[
       if (hasPos) (zh ? '基础正向' : 'Positive'),
@@ -707,7 +760,7 @@ class StudioPageState extends State<StudioPage> {
                   child: switch (_mobileSubTab) {
                     1 => StudioLibraryPanel(
                       controller: c,
-                      onSnippetApplied: _showSnippetTarget,
+                      onSnippetsApplied: _showSnippetTargets,
                       onNavigateToStudio: () =>
                           setState(() => _mobileSubTab = 0),
                     ),
@@ -802,7 +855,7 @@ class StudioPageState extends State<StudioPage> {
                         maxWidth: clampedLib,
                         child: StudioLibraryPanel(
                           controller: c,
-                          onSnippetApplied: _showSnippetTarget,
+                          onSnippetsApplied: _showSnippetTargets,
                         ),
                       ),
                     ),
@@ -1383,7 +1436,7 @@ class StudioPageState extends State<StudioPage> {
   // PROMPT & MULTI-CHARACTER EDITOR
   // -------------------------------------------------------------------------
 
-  Widget _activeRoleBadge(AppController c, {required bool compact}) {
+  Widget _activeRoleBadge(AppController c, {required bool docked}) {
     final index = c.activeCharacterIndex;
     final color = CharacterStage2D
         .tokenColors[index % CharacterStage2D.tokenColors.length];
@@ -1396,7 +1449,9 @@ class StudioPageState extends State<StudioPage> {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
-          onTap: () => setState(() => _promptDockTab = 2),
+          onTap: docked
+              ? null
+              : () => setState(() => _compactTab = _PromptSection.characters),
           child: Container(
             height: 22,
             constraints: const BoxConstraints(maxWidth: 100),
@@ -1413,7 +1468,7 @@ class StudioPageState extends State<StudioPage> {
                 const SizedBox(width: 4),
                 Flexible(
                   child: Text(
-                    compact ? c.strings.t('目标 $number', 'To $number') : target,
+                    target,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1431,327 +1486,387 @@ class StudioPageState extends State<StudioPage> {
     );
   }
 
-  Widget _buildPromptDock(BuildContext context, {bool docked = false}) {
-    final c = widget.controller;
-    final zh = c.strings.zh;
-    final palette = StudioPalette.of(context);
-    final primary = Theme.of(context).colorScheme.primary;
-    final posLint = PromptTools.lintPrompt(c.config.prompt);
-    final roleCount = c.config.characters.length;
+  String _sectionLabel(_PromptSection section) {
+    final t = widget.controller.strings.t;
+    return switch (section) {
+      _PromptSection.positive => t('正向提示词', 'Positive'),
+      _PromptSection.negative => t('负面词', 'Negative'),
+      _PromptSection.characters => t('多角色', 'Characters'),
+    };
+  }
 
+  Widget _buildPromptDock(BuildContext context, {bool docked = false}) {
+    final palette = StudioPalette.of(context);
     return Material(
       color: palette.panelBg,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            height: docked ? 78 : 36,
+            height: docked ? 42 : 36,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
               color: palette.sidebarBg,
               border: Border(bottom: BorderSide(color: palette.hairline)),
             ),
             child: LayoutBuilder(
-              builder: (context, dockConstraints) {
-                final tabs = <Widget>[
-                  _DockTabButton(
-                    label: zh ? '正向提示词' : 'Positive',
-                    badge: '${posLint.tags}',
-                    selected: _promptDockTab == 0,
-                    onTap: () => setState(() => _promptDockTab = 0),
-                    onDropSnippet: _acceptSmartDrop,
-                  ),
-                  const SizedBox(width: 4),
-                  _DockTabButton(
-                    key: const ValueKey('studio-negative-tab'),
-                    label: zh ? '负面词' : 'Negative',
-                    dot:
-                        !c.config.isV5Medium &&
-                        c.config.negativePrompt.trim().isNotEmpty,
-                    selected: _promptDockTab == 1,
-                    onTap: () => setState(() => _promptDockTab = 1),
-                    onDropSnippet: _acceptSmartDrop,
-                  ),
-                  const SizedBox(width: 4),
-                  _DockTabButton(
-                    label: zh ? '多角色' : 'Characters',
-                    badge: roleCount > 0 ? '$roleCount' : null,
-                    selected: _promptDockTab == 2,
-                    onTap: () => setState(() => _promptDockTab = 2),
-                    onDropSnippet: _acceptSmartDrop,
-                  ),
-                ];
-                final activeRole = roleCount == 0
-                    ? null
-                    : _activeRoleBadge(
-                        c,
-                        compact:
-                            docked && (dockConstraints.maxWidth < 345 || !zh),
-                      );
-                final space =
-                    dockConstraints.maxWidth /
-                    MediaQuery.textScalerOf(context).scale(1);
-                final importLabel = zh ? '读图导参' : 'Import PNG';
-                final saveLabel = zh ? '存为预设' : 'Save Preset';
-                final shortImport = docked && space < (zh ? 355 : 425);
-                final shortSave = docked && space < (zh ? 300 : 365);
-                final actions = <Widget>[
-                  if (_promptDockTab == 0 || _promptDockTab == 2) ...[
-                    StudioSegment<bool>(
-                      compact: true,
-                      items: [
-                        (value: true, label: zh ? '积木' : 'Blocks', icon: null),
-                        (value: false, label: zh ? '文本' : 'Raw', icon: null),
-                      ],
-                      selected: c.useBlocksMode,
-                      onChanged: c.setUseBlocksMode,
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  StudioTopPill(
-                    icon: Icons.image_search_outlined,
-                    label: shortImport ? null : importLabel,
-                    tooltip: shortImport ? importLabel : null,
-                    onTap: _importFromPng,
-                  ),
-                  const SizedBox(width: 4),
-                  StudioTopPill(
-                    icon: Icons.bookmark_add_outlined,
-                    label: shortSave ? null : saveLabel,
-                    tooltip: shortSave ? saveLabel : null,
-                    onTap: _saveAsPresetDialog,
-                  ),
-                ];
-
-                final clear = StudioTopPill(
-                  icon: Icons.delete_sweep_outlined,
-                  label: !docked && dockConstraints.maxWidth < 360
-                      ? null
-                      : (zh ? '清空' : 'Clear'),
-                  tooltip: zh ? '清空提示词' : 'Clear prompts',
-                  onTap: () => showClearPromptsDialog(context, c),
-                );
-
-                if (docked) {
-                  return Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FittedBox(
-                              alignment: Alignment.centerLeft,
-                              fit: BoxFit.scaleDown,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: tabs,
-                              ),
-                            ),
-                          ),
-                          if (activeRole != null) ...[
-                            const SizedBox(width: 4),
-                            activeRole,
-                          ],
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FittedBox(
-                              alignment: Alignment.centerLeft,
-                              fit: BoxFit.scaleDown,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: actions,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          clear,
-                        ],
-                      ),
-                    ],
-                  );
-                }
-
-                // Keep Clear reachable even when the other tools scroll.
-                return Row(
-                  children: [
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (_, space) => SingleChildScrollView(
-                          primary: false,
-                          scrollDirection: Axis.horizontal,
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              minWidth: space.maxWidth,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    ...tabs,
-                                    if (activeRole != null) ...[
-                                      const SizedBox(width: 6),
-                                      activeRole,
-                                    ],
-                                    const SizedBox(width: 8),
-                                  ],
-                                ),
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: actions,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    clear,
-                  ],
-                );
-              },
+              builder: (context, box) =>
+                  _promptToolbar(context, box.maxWidth, docked),
             ),
           ),
-
-          // Dock Content Area
           Expanded(
-            child: switch (_promptDockTab) {
-              0 => DragTarget<DraggedSnippetBundle>(
-                onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
-                builder: (ctx, candidates, _) {
-                  final hovering = candidates.isNotEmpty;
-                  return Container(
-                    decoration: BoxDecoration(
-                      color: hovering
-                          ? palette.accentSoft
-                          : palette.accentSoft.withValues(alpha: 0.0),
-                      border: hovering
-                          ? Border.all(color: primary, width: 1.5)
-                          : null,
+            child: docked
+                ? SingleChildScrollView(
+                    key: _promptViewport,
+                    primary: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final section in _PromptSection.values)
+                          _stackedSection(context, section),
+                      ],
                     ),
-                    child: SingleChildScrollView(
+                  )
+                : _promptDropZone(
+                    SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 160),
-                        child: c.useBlocksMode
-                            ? PromptBlocksEditor(
-                                key: const ValueKey('dock-blocks'),
-                                controller: c,
-                              )
-                            : Column(
-                                key: const ValueKey('dock-raw'),
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  PromptTagField(
-                                    app: c,
-                                    controller: _rawPromptCtrl,
-                                    minLines: docked ? 8 : 4,
-                                    maxLines: docked ? 20 : 9,
-                                    style: StudioFonts.monoStyle(
-                                      size: 12,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurface,
-                                    ),
-                                    decoration: InputDecoration(
-                                      hintText: zh
-                                          ? '输入英文标签或 V5 自然语言描述，或直接点击/拖入左侧词块...'
-                                          : 'Enter tags or natural language prompt, or click/drag snippets from the left...',
-                                    ),
-                                    onChanged: (v) => c.updateConfig(
-                                      c.config.copyWith(prompt: v),
-                                      syncBlocksFromRaw: true,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  PromptSyntaxBar(
-                                    controller: _rawPromptCtrl,
-                                    zh: zh,
-                                    onChanged: (v) => c.updateConfig(
-                                      c.config.copyWith(prompt: v),
-                                      syncBlocksFromRaw: true,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                      ),
+                      child: _promptEditor(context, _compactTab, docked: false),
                     ),
-                  );
-                },
-              ),
-              1 => DragTarget<DraggedSnippetBundle>(
-                onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
-                builder: (ctx, candidates, _) {
-                  if (c.config.isV5Medium) {
-                    return Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Text(
-                          c.mediumNegativeNotice,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
-                    );
-                  }
-                  final hovering = candidates.isNotEmpty;
-                  return Container(
-                    decoration: BoxDecoration(
-                      color: hovering
-                          ? palette.accentSoft
-                          : palette.accentSoft.withValues(alpha: 0.0),
-                      border: hovering
-                          ? Border.all(color: primary, width: 1.5)
-                          : null,
-                    ),
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          PromptTagField(
-                            app: c,
-                            controller: _negPromptCtrl,
-                            minLines: docked ? 8 : 4,
-                            maxLines: docked ? 20 : 8,
-                            style: StudioFonts.monoStyle(
-                              size: 12,
-                              color: Theme.of(context).colorScheme.onSurface,
-                            ),
-                            decoration: InputDecoration(
-                              hintText: zh ? '输入想排除的元素（负面提示词），或从左侧词块库直接拖入...' : 'Undesired content tags, or drop negative snippets here...',
-                            ),
-                            onChanged: (v) => c.updateConfig(
-                              c.config.copyWith(negativePrompt: v),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          PromptSyntaxBar(
-                            controller: _negPromptCtrl,
-                            zh: zh,
-                            onChanged: (v) => c.updateConfig(
-                              c.config.copyWith(negativePrompt: v),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-              _ => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                child: CharacterPromptsPanel(controller: c),
-              ),
-            },
+                  ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _promptToolbar(BuildContext context, double width, bool docked) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final space = width / MediaQuery.textScalerOf(context).scale(1);
+    final importLabel = zh ? '读图导参' : 'Import PNG';
+    final saveLabel = zh ? '存为预设' : 'Save Preset';
+    final shortImport = docked && space < (zh ? 355 : 425);
+    final shortSave = docked && space < (zh ? 300 : 365);
+    final actions = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (docked || _compactTab != _PromptSection.negative) ...[
+          StudioSegment<bool>(
+            compact: true,
+            items: [
+              (value: true, label: zh ? '积木' : 'Blocks', icon: null),
+              (value: false, label: zh ? '文本' : 'Raw', icon: null),
+            ],
+            selected: c.useBlocksMode,
+            onChanged: c.setUseBlocksMode,
+          ),
+          const SizedBox(width: 6),
+        ],
+        StudioTopPill(
+          icon: Icons.image_search_outlined,
+          label: shortImport ? null : importLabel,
+          tooltip: shortImport ? importLabel : null,
+          onTap: _importFromPng,
+        ),
+        const SizedBox(width: 4),
+        StudioTopPill(
+          icon: Icons.bookmark_add_outlined,
+          label: shortSave ? null : saveLabel,
+          tooltip: shortSave ? saveLabel : null,
+          onTap: _saveAsPresetDialog,
+        ),
+      ],
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: docked
+              ? FittedBox(
+                  alignment: Alignment.centerLeft,
+                  fit: BoxFit.scaleDown,
+                  child: actions,
+                )
+              : _compactPromptTabs(actions),
+        ),
+        const SizedBox(width: 4),
+        StudioTopPill(
+          icon: Icons.delete_sweep_outlined,
+          label: !docked && width < 360 ? null : (zh ? '清空' : 'Clear'),
+          tooltip: zh ? '清空提示词' : 'Clear prompts',
+          onTap: () => showClearPromptsDialog(context, c),
+        ),
+      ],
+    );
+  }
+
+  Widget _compactPromptTabs(Widget actions) {
+    final c = widget.controller;
+    final roles = c.config.characters.length;
+    return LayoutBuilder(
+      builder: (_, space) => SingleChildScrollView(
+        primary: false,
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minWidth: space.maxWidth),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final section in _PromptSection.values) ...[
+                    if (section != _PromptSection.positive)
+                      const SizedBox(width: 4),
+                    _DockTabButton(
+                      key: ValueKey('studio-${section.name}-tab'),
+                      label: _sectionLabel(section),
+                      badge: switch (section) {
+                        _PromptSection.positive =>
+                          '${PromptTools.lintPrompt(c.config.prompt).tags}',
+                        _PromptSection.characters when roles > 0 => '$roles',
+                        _ => null,
+                      },
+                      dot:
+                          section == _PromptSection.negative &&
+                          !c.config.isV5Medium &&
+                          c.config.negativePrompt.trim().isNotEmpty,
+                      selected: _compactTab == section,
+                      onTap: () => setState(() => _compactTab = section),
+                      onDropSnippet: _acceptSmartDrop,
+                    ),
+                  ],
+                  if (roles > 0) ...[
+                    const SizedBox(width: 6),
+                    _activeRoleBadge(c, docked: false),
+                  ],
+                  const SizedBox(width: 8),
+                ],
+              ),
+              actions,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _promptDropZone(Widget child, {Key? key}) {
+    return DragTarget<DraggedSnippetBundle>(
+      key: key,
+      onAcceptWithDetails: (d) => _acceptSmartDrop(d.data),
+      builder: (context, candidates, _) => Container(
+        color: StudioPalette.of(context).accentSoft
+            .withValues(alpha: candidates.isEmpty ? 0 : 0.15),
+        foregroundDecoration: BoxDecoration(
+          border: candidates.isEmpty
+              ? null
+              : Border.all(
+                  color: Theme.of(context).colorScheme.primary,
+                  width: 1.5,
+                ),
+        ),
+        child: child,
+      ),
+    );
+  }
+
+  Widget _stackedSection(BuildContext context, _PromptSection section) {
+    final c = widget.controller;
+    final cfg = c.config;
+    final palette = StudioPalette.of(context);
+    final theme = Theme.of(context);
+    final expanded = !_collapsed.contains(section);
+    final characters = section == _PromptSection.characters;
+    final paused = section == _PromptSection.negative && cfg.isV5Medium;
+    final count = switch (section) {
+      _PromptSection.positive => PromptSyntaxBar.counts(
+        PromptTools.lintPrompt(cfg.prompt),
+        c.strings.zh,
+      ),
+      _PromptSection.negative =>
+        paused
+            ? c.strings.t('已暂停', 'Paused')
+            : PromptSyntaxBar.counts(
+                PromptTools.lintPrompt(cfg.negativePrompt),
+                c.strings.zh,
+              ),
+      _PromptSection.characters =>
+        '${cfg.characters.length}/${cfg.model.maxCharacters}',
+    };
+    final icon = switch (section) {
+      _PromptSection.positive => Icons.add_circle_outline_rounded,
+      _PromptSection.negative => Icons.remove_circle_outline_rounded,
+      _PromptSection.characters => Icons.groups_outlined,
+    };
+
+    return _promptDropZone(
+      key: _sectionKeys[section],
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Material(
+            color: palette.sidebarBg,
+            child: Semantics(
+              button: true,
+              expanded: expanded,
+              child: InkWell(
+                key: ValueKey('studio-${section.name}-section'),
+                onTap: () => _toggleSection(section),
+                hoverColor: palette.hoverBg,
+                splashFactory: NoSplash.splashFactory,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        icon,
+                        size: 16,
+                        color: expanded
+                            ? theme.colorScheme.primary
+                            : palette.mutedText,
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                _sectionLabel(section),
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              flex: characters ? 1 : 2,
+                              child: Text(
+                                count,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (characters && cfg.characters.isNotEmpty) ...[
+                        _activeRoleBadge(c, docked: true),
+                        const SizedBox(width: 6),
+                      ],
+                      Icon(
+                        expanded
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.chevron_right_rounded,
+                        size: 18,
+                        color: palette.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Visibility(
+            visible: expanded,
+            maintainState: true,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 9, 12, 12),
+              child: _promptEditor(context, section, docked: true),
+            ),
+          ),
+          Divider(height: 1, color: palette.hairline),
+        ],
+      ),
+    );
+  }
+
+  Widget _promptEditor(
+    BuildContext context,
+    _PromptSection section, {
+    required bool docked,
+  }) {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    if (section == _PromptSection.characters) {
+      return CharacterPromptsPanel(
+        controller: c,
+        embedded: docked,
+        roleAnchor: docked
+            ? (i) => _roleKeys.putIfAbsent(i, () => GlobalKey())
+            : null,
+      );
+    }
+    final positive = section == _PromptSection.positive;
+    if (!positive && c.config.isV5Medium) {
+      return Center(
+        child: Padding(
+          padding: EdgeInsets.all(docked ? 4 : 16),
+          child: Text(
+            c.mediumNegativeNotice,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      );
+    }
+    final ctrl = positive ? _rawPromptCtrl : _negPromptCtrl;
+    void update(String value) => c.updateConfig(
+      positive
+          ? c.config.copyWith(prompt: value)
+          : c.config.copyWith(negativePrompt: value),
+      syncBlocksFromRaw: positive,
+    );
+
+    final textEditor = Column(
+      key: ValueKey(section),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PromptTagField(
+          app: c,
+          controller: ctrl,
+          minLines: docked ? (positive ? 3 : 2) : 4,
+          maxLines: docked ? 12 : (positive ? 9 : 8),
+          style: StudioFonts.monoStyle(
+            size: 12,
+            color: Theme.of(context).colorScheme.onSurface,
+          ),
+          decoration: InputDecoration(
+            hintText: positive
+                ? (zh
+                      ? '输入英文标签或 V5 自然语言描述，或直接点击/拖入左侧词块...'
+                      : 'Enter tags or a description, or insert snippets from the library…')
+                : (zh
+                      ? '输入想排除的元素，或从词库拖入负面词…'
+                      : 'Enter undesired tags or drop negative snippets here…'),
+          ),
+          onChanged: update,
+        ),
+        const SizedBox(height: 8),
+        PromptSyntaxBar(
+          controller: ctrl,
+          zh: zh,
+          onChanged: update,
+          showCounts: !docked,
+        ),
+      ],
+    );
+    if (!positive) return textEditor;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 160),
+      child: c.useBlocksMode
+          ? PromptBlocksEditor(
+              key: const ValueKey('dock-blocks'),
+              controller: c,
+            )
+          : textEditor,
     );
   }
 

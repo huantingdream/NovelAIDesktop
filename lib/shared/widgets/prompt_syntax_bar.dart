@@ -10,11 +10,17 @@ class PromptSyntaxBar extends StatelessWidget {
     required this.controller,
     required this.onChanged,
     required this.zh,
+    this.showCounts = true,
   });
 
   final TextEditingController controller;
   final ValueChanged<String> onChanged;
   final bool zh;
+  final bool showCounts;
+
+  static String counts(PromptLintResult lint, bool zh) => zh
+      ? '${lint.tags} 词 · ${lint.chars} 字符'
+      : '${lint.tags} tags · ${lint.chars} chars';
 
   void _transformSelection(String Function(String selected) fn) {
     final text = controller.text;
@@ -84,20 +90,19 @@ class PromptSyntaxBar extends StatelessWidget {
             onChanged(cleaned);
           },
         ),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(6),
+        if (showCounts)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              counts(lint, zh),
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
           ),
-          child: Text(
-            zh
-                ? '${lint.tags} 词 · ${lint.chars} 字符'
-                : '${lint.tags} tags · ${lint.chars} chars',
-            style: Theme.of(context).textTheme.labelSmall
-                ?.copyWith(color: colorScheme.onSurfaceVariant),
-          ),
-        ),
         for (final warning in lint.warnings)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

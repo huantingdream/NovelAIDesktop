@@ -56,8 +56,8 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
               icon: Icons.open_with_rounded,
               title: zh ? '2D 触控拖拽多角色站位' : 'Touch 2D Character Stage',
               desc: zh
-                  ? '在提示词区切换到「多角色」并开启「2D 站位」，会出现与画幅同比例的 2D 舞台，直接用手指拖动彩色圆点或轻点格子即可定位每个角色（支持 5×5 吸附）。'
-                  : 'Enable 2D Coords in Multi-Character to drag numbered role tokens or tap grid cells directly on an aspect-ratio-accurate stage.',
+                  ? '在「创作台」的提示词区切换到「多角色」标签，点「开启 2D 站位拖拽」。舞台与画幅比例一致，拖动彩色圆点或轻点格子即可定位角色，支持 5×5 吸附。'
+                  : 'In Studio, switch to the Characters tab in the prompt editor and tap Enable 2D Coords. Drag the numbered dots or tap grid cells to position characters on a stage that matches the image proportions.',
               tip: zh
                   ? '支持 V4 / V4.5 / V5 全系列多角色定位；点「读图导参」可直接从手机相册/文件导入 NovelAI 原图。'
                   : 'Works with V4 / V4.5 / V5 models; tap Import PNG to parse parameters from local images.',
@@ -84,16 +84,16 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
               icon: Icons.widgets_outlined,
               title: zh ? '左栏选词块，右栏写提示词' : 'From snippets to prompts',
               desc: zh
-                  ? '桌面宽屏下，左栏有词块、AI 转换和预设，中间是画布。右栏默认打开「提示词」。单击词块可按设定插入，拖到角色卡可指定人物。切到「生图参数」调整模型和画幅。「立即生图」始终在右栏底部。'
-                  : 'On wide screens, snippets, AI conversion and presets are on the left. The canvas fills the center. The right pane opens to Prompts. Click a snippet to use its assigned target or drop it on a character card. Switch to Parameters to set the model and size. Generate stays at the bottom of either tab.',
+                  ? '宽屏左栏有词块、AI 转换和预设，中间是画布。右栏默认打开「提示词」。「正向提示词」「负面词」「多角色」从上到下排列，默认全部展开。点标题可单独收起或展开。点击或拖放词块会自动展开对应区域并插入内容。切到「生图参数」可调整模型和画幅，「立即生图」始终在右栏底部。'
+                  : 'On wide screens, snippets, AI conversion and presets are on the left. The canvas fills the center. The right pane opens to Prompts. Positive, Negative and Characters are stacked and expanded by default. Click a heading to collapse or reopen just that section. Click or drop a snippet to open its assigned section and insert it. Choose Parameters to set the model and size. Generate stays at the bottom.',
               tip: zh ? '积木块标题仅用于本地整理，发送给 NovelAI 时绝不泄露。' : 'Block titles stay strictly local and are never sent to NovelAI.',
             ),
             (
               icon: Icons.open_with_rounded,
               title: zh ? '2D 比例画布自由拖拽多角色站位' : '2D Draggable Character Stage',
               desc: zh
-                  ? '在「提示词」里选择「多角色」，点「开启 2D 站位拖拽」。舞台与画幅比例一致，拖动带编号的圆点即可调整角色位置，也可以吸附到 5×5 网格。'
-                  : 'Under Prompts, choose Characters and select Enable 2D Coords. Drag the numbered dots to place characters on a stage that matches the image proportions. You can snap them to a 5×5 grid.',
+                  ? '在「提示词」的「多角色」区域点「开启 2D 站位拖拽」。舞台与画幅比例一致，拖动带编号的圆点即可调整角色位置，也可以吸附到 5×5 网格。'
+                  : 'In the Characters section of Prompts, select Enable 2D Coords. Drag the numbered dots to place characters on a stage that matches the image proportions. You can snap them to a 5×5 grid.',
               tip: zh ? '适用于 V4 / V4.5 / V5 全系列多角色模型。' : 'Works seamlessly with V4 / V4.5 / V5 multi-character models.',
             ),
             (

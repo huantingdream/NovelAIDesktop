@@ -13,9 +13,16 @@ import '../../shared/widgets/studio_controls.dart';
 import 'prompt_blocks_editor.dart';
 
 class CharacterPromptsPanel extends StatefulWidget {
-  const CharacterPromptsPanel({super.key, required this.controller});
+  const CharacterPromptsPanel({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+    this.roleAnchor,
+  });
 
   final AppController controller;
+  final bool embedded;
+  final Key Function(int index)? roleAnchor;
 
   @override
   State<CharacterPromptsPanel> createState() => _CharacterPromptsPanelState();
@@ -117,6 +124,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
           for (var i = 0; i < roles.length; i++) ...[
             _CharacterSlotCard(
               key: ValueKey('role-$i-${roles.length}'),
+              anchor: widget.roleAnchor?.call(i),
               controller: c,
               index: i,
               role: roles[i],
@@ -196,21 +204,22 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.groups_outlined, size: 15, color: primary),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    zh
-                        ? '多角色与 2D 站位 (${roles.length}/${config.model.maxCharacters})'
-                        : 'Characters & 2D Stage (${roles.length}/${config.model.maxCharacters})',
-                    style: Theme.of(context).textTheme.labelLarge,
+            if (!widget.embedded)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.groups_outlined, size: 15, color: primary),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      zh
+                          ? '多角色与 2D 站位 (${roles.length}/${config.model.maxCharacters})'
+                          : 'Characters & 2D Stage (${roles.length}/${config.model.maxCharacters})',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
                   ),
-                ),
-              ],
-            ),
+                ],
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 4,
@@ -296,7 +305,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                   ?.copyWith(color: Theme.of(context).colorScheme.error),
             ),
           ),
-        if (config.isV5Medium)
+        if (config.isV5Medium && !widget.embedded)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
@@ -319,7 +328,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
                         ? '暂无独立角色。切换到「词库 · 预设」轻点「人物」词块会自动创建角色积木块，也可点上方「添加角色」并开启 2D 站位触控定位。'
                         : 'No characters yet. Tap character snippets in Library to create roles automatically, or tap Add Role above.')
                   : (zh
-                        ? '暂无独立角色。直接点击或拖入左侧「人物」词块会自动创建角色积木块，也可点右上角「添加角色」配合 2D 画布自由拖拽站位。'
+                        ? '点击左侧人物词块可自动创建角色，也可以点「添加角色」手动创建。'
                         : 'No characters yet. Click/drag character snippets from the left library to create character prompt blocks automatically, or click Add Role.'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -357,6 +366,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
 class _CharacterSlotCard extends StatefulWidget {
   const _CharacterSlotCard({
     super.key,
+    this.anchor,
     required this.controller,
     required this.index,
     required this.role,
@@ -372,6 +382,7 @@ class _CharacterSlotCard extends StatefulWidget {
   });
 
   final AppController controller;
+  final Key? anchor;
   final int index;
   final CharacterPrompt role;
   final bool selected;
@@ -474,6 +485,7 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
     final roleBlocks = c.characterPromptBlocks(widget.index);
 
     return DragTarget<DraggedSnippetBundle>(
+      key: widget.anchor,
       onAcceptWithDetails: (d) => widget.onDropSnippets(d.data),
       builder: (context, candidateData, rejectedData) {
         final hoveringDrop = candidateData.isNotEmpty;
@@ -593,7 +605,13 @@ class _CharacterSlotCardState extends State<_CharacterSlotCard> {
                           )
                         : null;
 
-                    final isNarrowHeader = headerBox.maxWidth < 400;
+                    final inlineWidth =
+                        widget.useCoords || DesktopPlatform.isMobile
+                        ? 400.0
+                        : 290.0;
+                    final isNarrowHeader =
+                        headerBox.maxWidth <
+                        inlineWidth * MediaQuery.textScalerOf(context).scale(1);
                     final title = GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onSecondaryTapUp: (details) =>

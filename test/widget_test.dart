@@ -98,14 +98,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.libraryTabIndex, 2);
 
-      // Switch Bottom Prompt Dock tabs: Negative -> Characters
+      // The desktop editors are visible together and collapse independently.
+      expect(find.text('整理去重'), findsOneWidget);
+      expect(find.text('添加角色'), findsOneWidget);
+      await tester.ensureVisible(find.text('负面词'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('负面词'));
       await tester.pumpAndSettle();
-      expect(find.text('整理去重'), findsOneWidget);
-
+      expect(find.text('整理去重'), findsNothing);
+      expect(find.text('添加角色'), findsOneWidget);
+      await tester.ensureVisible(find.text('多角色'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('多角色'));
       await tester.pumpAndSettle();
-      expect(find.text('添加角色'), findsOneWidget);
+      expect(find.text('添加角色'), findsNothing);
+      expect(find.text('正向提示词'), findsOneWidget);
 
       // Open interactive guide dialog
       await tester.tap(find.byIcon(Icons.help_outline_rounded));
