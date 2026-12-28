@@ -160,8 +160,11 @@ Apple 开发者签名、macOS 公证和私有 iOS 安装包的可选配置见 [A
 
 1. 在本机运行 `./scripts/release_apple.sh vX.Y.Z --build-only` 和 `flutter build apk --release --target-platform android-arm64`。记录未签名 `app-release.apk` 的 SHA-256。
 2. 在打标签的提交说明末尾留一空行，再单独写 `Local-APK-SHA256: <64 位小写摘要>`。请勿同时使用 `Release-Platforms`。确认编译输入与该提交一致。
-3. 推送提交，先为该提交创建同版本的 GitHub Release 草稿并上传 `app-release.apk`，再推送版本标签。CI 只编译 Windows。它还会核对草稿里的 APK 摘要和架构，交给隔离的签名任务验签。此模式下 CI 不会发布草稿。
-4. 从该次 Actions 取回 Windows 两个文件和签名 APK，复核证书。删除草稿中的未签名 APK，再上传这三个文件、四个公开 Apple 包及同次构建的 `appcast.xml`。确认七个安装文件和更新清单的文件名、大小及 SHA-256 后发布。
+3. 将该提交推送到 main，保持工作树干净。准备发版时运行 `python3 -B scripts/release_android.py vX.Y.Z --push-tag`。可以加 `--apk /path/to/app-release.apk` 指定独立构建目录的文件。脚本会创建或核对草稿，上传本地 APK 并推送标签，等待 Windows 构建和 Android 隔离签名。请勿提前推标签。
+4. 脚本取回签名包，核对证书、对齐和包内文件，保存为 `dist-artifacts/vX.Y.Z/NovelAI-Studio-Android.apk`。上传并校验签名包后才移除本次中转的未签名 APK。中断后可用同一提交和同一 APK 重试。脚本不会替换不同内容的制品、移动标签或公开草稿。
+5. 从该次 Actions 下载两个 Windows 文件，连同四个公开 Apple 包及同次构建的 `appcast.xml` 上传到该草稿，填写版本说明。确认七个安装文件和更新清单的文件名、大小及 SHA-256 后发布。
+
+本机需安装 GitHub CLI 并登录，配置 Android SDK Build Tools 及 JDK。Android 发布私钥和密码只在 GitHub 签名环境中使用。只想在本机复核签名时，运行 `python3 -B scripts/release_android.py vX.Y.Z --verify-only dist-artifacts/vX.Y.Z/NovelAI-Studio-Android.apk`，该模式不联网，也不创建标签。
 
 ### SideStore 软件源发布
 
