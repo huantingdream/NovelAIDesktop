@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +12,7 @@ import 'package:novel_ai_desktop/core/models/story_models.dart';
 import 'package:novel_ai_desktop/core/services/drive_history.dart';
 import 'package:novel_ai_desktop/core/services/google_drive_service.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
+import 'package:path/path.dart' as p;
 
 const _connected = GoogleDriveConfig(
   clientId: 'fixture',
@@ -132,6 +134,37 @@ void main() {
     )..updateDriveConfig(_connected);
     addTearDown(app.dispose);
   });
+
+  test(
+    'a stale client must not upload before noticing a newer local save',
+    () async {
+      final folder = await Directory.systemTemp.createTemp('nai-stale-client-');
+      addTearDown(() => folder.delete(recursive: true));
+      final file = p.join(folder.path, 'state.json');
+      final stale = StorageService(customFilePath: file);
+      await stale.load();
+      final instance = AppController(
+        storage: stale,
+        driveService: drive,
+        driveHistory: history,
+      );
+      addTearDown(instance.dispose);
+      instance.updateDriveConfig(_connected);
+      expect(await instance.saveNow(), isTrue);
+      final writer = StorageService(customFilePath: file);
+      await writer.load();
+      await writer.save(
+        const AppPersistedState(deletedStoryIds: {'starter-story-tavern': 50}),
+      );
+      final result = await instance.syncGoogleDriveNow(silent: true);
+      expect(result.uploadedSnapshot, isFalse);
+      expect(drive.writes, 0);
+      expect(instance.stateConflict, isTrue);
+      expect((await writer.load()).deletedStoryIds, {
+        'starter-story-tavern': 50,
+      });
+    },
+  );
 
   void conflict() {
     app.upsertPreset(_preset);

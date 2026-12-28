@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:vector_math/vector_math_64.dart' show Vector3;
 
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/pose_model.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
@@ -146,7 +147,8 @@ class _ModelDialogState extends State<_ModelDialog> {
       error = null;
     });
     try {
-      final file = await openFile(
+      final file = await FileTransferService.pickBinaryFile(
+        maxBytes: PoseModel.maxBytes,
         acceptedTypeGroups: const [
           XTypeGroup(
             label: '3D',
@@ -162,12 +164,9 @@ class _ModelDialogState extends State<_ModelDialog> {
         ],
       );
       if (file == null) return;
-      if (await file.length() > PoseModel.maxBytes) {
-        throw const FormatException();
-      }
       final model = await compute(PoseModel.load, (
         name: file.name,
-        bytes: await file.readAsBytes(),
+        bytes: file.bytes,
       ));
       if (!mounted) return;
       setState(() {

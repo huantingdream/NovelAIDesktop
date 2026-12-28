@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/app_controller.dart';
 import '../../core/models/story_models.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/export_file.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/novelai_story_files.dart';
@@ -301,28 +302,16 @@ Future<void> importNovelAiStoryFile(
   final selectedStory = controller.activeStory.id;
   var isBook = booksOnly;
   try {
-    final file = await openFile(
+    final file = await FileTransferService.pickBinaryFile(
       acceptedTypeGroups: [if (!loreOnly) _books, if (!booksOnly) _input],
+      maxBytes: NovelAiStoryFiles.maxBytes,
+      extensionLimits: {if (!loreOnly) 'epub': StoryBookFiles.maxEpubBytes},
     );
     if (file == null || !context.mounted) return;
-    final name = FileTransferService.resolveDisplayName(file);
+    final name = file.name;
     isBook = !loreOnly && BookFileFormat.forName(name) != null;
     if (booksOnly && !isBook) throw const FormatException();
-    final limit = isBook
-        ? StoryBookFiles.limitFor(BookFileFormat.forName(name))
-        : NovelAiStoryFiles.maxBytes;
-    if (await file.length() > limit) {
-      final mb = limit ~/ (1024 * 1024);
-      if (context.mounted) {
-        showStudioFeedback(
-          context,
-          t('请选择不超过 $mb MiB 的文件。', 'Choose a file up to $mb MiB.'),
-        );
-      }
-      return;
-    }
-    final bytes = await file.readAsBytes();
-    if (!context.mounted) return;
+    final bytes = file.bytes;
     final title = p.basenameWithoutExtension(name);
     if (isBook) {
       final parsed = await _bookWork(
@@ -422,6 +411,13 @@ Future<void> importNovelAiStoryFile(
       controller.restoreStory(doc);
       showStudioFeedback(context, t('已导入为新故事。', 'Imported as a new story.'));
     }
+  } on FileSizeExceeded catch (e) {
+    if (!context.mounted) return;
+    final mb = e.limit ~/ (1024 * 1024);
+    showStudioFeedback(
+      context,
+      t('请选择不超过 $mb MiB 的文件。', 'Choose a file up to $mb MiB.'),
+    );
   } catch (_) {
     if (context.mounted) {
       showStudioFeedback(
@@ -906,8 +902,7 @@ Future<void> showBookExport(
       )) {
         throw const FileSystemException();
       }
-      final file = await _uniqueBookFile(dir, name);
-      await file.writeAsBytes(bytes, flush: true);
+      final file = await ExportFile.create(p.join(dir.path, name), bytes);
       if (!context.mounted) return;
       var opened = false;
       try {
@@ -935,7 +930,7 @@ Future<void> showBookExport(
         ],
       );
       if (location == null) return;
-      await File(location.path).writeAsBytes(bytes, flush: true);
+      await ExportFile.selected(location.path, bytes);
       if (context.mounted) {
         showStudioFeedback(
           context,
@@ -958,18 +953,4 @@ Future<void> showBookExport(
       );
     }
   }
-}
-
-Future<File> _uniqueBookFile(Directory folder, String name) async {
-  final base = p.basenameWithoutExtension(name);
-  final ext = p.extension(name);
-  for (var i = 0; i < 10000; i++) {
-    final file = File(p.join(folder.path, i == 0 ? name : '${base}_$i$ext'));
-    try {
-      return await file.create(exclusive: true);
-    } on FileSystemException {
-      if (!await file.exists()) rethrow;
-    }
-  }
-  throw const FileSystemException();
 }

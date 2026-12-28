@@ -27,12 +27,68 @@ void main() {
     expect(controller.config.prompt, 'new prompt');
   });
 
+  test('undo parent deletion restores only unchanged outfit branches and persists their defaults', () async {
+    final dir = await Directory.systemTemp.createTemp('nai-branch-undo-');
+    addTearDown(() => dir.delete(recursive: true));
+    final storage = _TestStorage(p.join(dir.path, 'state.json'));
+    final c = AppController(storage: storage);
+    addTearDown(c.dispose);
+    final root = c.upsertSnippet(
+      const Snippet(
+        id: 'root',
+        name: '角色',
+        category: '人物',
+        content: 'portrait',
+        target: SnippetTarget.character,
+      ),
+    );
+    for (final id in ['coat', 'hat', 'bag']) {
+      c.upsertSnippet(
+        root.copyWith(
+          id: id,
+          name: id,
+          content: id,
+          parentId: root.id,
+          branchGroup: '穿搭',
+          branchDefault: true,
+        ),
+      );
+    }
+    final deleted = c.deleteSnippet(root.id)!;
+    await storage.saved;
+    final detached = (await storage.load()).snippets;
+    expect(detached, hasLength(3));
+    expect(
+      detached.every(
+        (s) => s.parentId == null && s.branchGroup == null && !s.branchDefault,
+      ),
+      isTrue,
+    );
+    final hat = c.snippets.singleWhere((s) => s.id == 'hat');
+    c.upsertSnippet(hat.copyWith(content: 'edited independently'));
+    c.deleteSnippet('bag');
+    c.restoreSnippet(deleted);
+    await storage.saved;
+    final result = (await storage.load()).snippets;
+    expect(result.map((s) => s.id), unorderedEquals(['root', 'coat', 'hat']));
+    final coat = result.singleWhere((s) => s.id == 'coat');
+    expect(coat.parentId, 'root');
+    expect(coat.branchGroup, '穿搭');
+    expect(coat.branchDefault, isTrue);
+    expect(
+      coat.updatedAt,
+      greaterThan(detached.singleWhere((s) => s.id == 'coat').updatedAt!),
+    );
+    final edited = result.singleWhere((s) => s.id == 'hat');
+    expect(edited.parentId, isNull);
+    expect(edited.content, 'edited independently');
+  });
+
   test('Deleting the last category keeps snippets and branches unassigned across saves', () async {
     final dir = await Directory.systemTemp.createTemp('novelai-categories-');
     final file = File(p.join(dir.path, 'state.json'));
     addTearDown(() async {
-      if (await file.exists()) await file.delete();
-      await dir.delete();
+      await dir.delete(recursive: true);
     });
     final storage = _TestStorage(file.path);
     expect((await storage.load()).categories, isNotEmpty);

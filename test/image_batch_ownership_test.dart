@@ -107,6 +107,7 @@ class _Images extends NovelAiImageService {
 
 class _Archive extends ImageArchiveService {
   final saves = <({String preset, String batch, int index})>[];
+  final templates = <(String?, String?)>[];
   final gate = _Gate();
   int? pauseAt;
 
@@ -123,6 +124,7 @@ class _Archive extends ImageArchiveService {
     String? overrideFileTemplate,
   }) async {
     saves.add((preset: presetName, batch: batchId, index: index));
+    templates.add((overrideDirTemplate, overrideFileTemplate));
     if (index == pauseAt) await gate.pause();
     return p.join(config.saveRootDir, presetName, '$index.png');
   }
@@ -251,6 +253,32 @@ void main() {
       await app.ensureGeneratedImageSaved(results.last);
       expect(archive.saves.single.preset, _first.name);
       expect(archive.saves.single.index, 1);
+    },
+  );
+
+  test(
+    'custom archive fields survive round trip, undo and deferred saves',
+    () async {
+      final folder = Preset.fromJson(
+        _second.copyWith(customDirTemplate: r'海边\{preset}').toJson(),
+      );
+      final name = Preset.fromJson(
+        _second.copyWith(customFileTemplate: '月亮_{index}').toJson(),
+      );
+      app.updateDriveConfig(_target);
+      app.applyPresetToStudio(folder);
+      app.applyPresetToStudio(name);
+      app.undoStudioChange();
+      await app.generateImages();
+      expect(archive.templates.single, (r'海边\{preset}', null));
+      expect(drive.uploads.single.path, p.join('海边', '夜色', '01.png'));
+      app.updateArchiveConfig(_archive.copyWith(autoSave: false));
+      app.applyPresetToStudio(name);
+      final deferred = (await app.generateImages()).single;
+      app.applyPresetToStudio(folder);
+      await app.ensureGeneratedImageSaved(deferred);
+      expect(archive.templates.last, (null, '月亮_{index}'));
+      expect(drive.uploads.last.path, p.join('夜色', '月亮_01.png'));
     },
   );
 

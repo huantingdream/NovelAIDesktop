@@ -32,7 +32,9 @@ class _SnapshotDrive {
       final q = url.queryParameters['q']!;
       return _ok({
         'files': [
-          if (existing != null && q.contains('name contains'))
+          if (existing != null &&
+              (q.contains('name contains') ||
+                  q.contains("name = 'nai-desktop-sync-desktop.json'")))
             {'id': 'self', 'name': 'nai-desktop-sync-desktop.json'},
         ],
       });
@@ -64,7 +66,10 @@ class _SnapshotDrive {
   Future<void> sync(GoogleDriveConfig config, {String? local}) async {
     final service = GoogleDriveService(client: MockClient(_respond));
     final batch = await service.readSyncSnapshots(config: config);
-    expect(batch.remotePayloads, isEmpty);
+    expect(
+      batch.remotePayloads,
+      existing == null ? isEmpty : equals([utf8.decode(existing!.bodyBytes)]),
+    );
     expect(batch.fileId, existing == null ? isNull : 'self');
     await service.writeSyncSnapshot(
       config: batch.updatedConfig,
@@ -140,7 +145,7 @@ void main() {
           ...stats,
         }),
       );
-      expect(drive.calls, ['GET', 'PATCH', 'PUT']);
+      expect(drive.calls, ['GET', 'GET', 'PATCH', 'PUT']);
       expect(drive.uploaded, {'version': 1, ...previous, ...stats});
     },
   );
@@ -176,7 +181,7 @@ void main() {
         _config.copyWith(syncStats: false),
         local: jsonEncode({...current, 'events': [], 'storyEvents': []}),
       );
-      expect(drive.calls, ['GET', 'PATCH', 'PUT']);
+      expect(drive.calls, ['GET', 'GET', 'PATCH', 'PUT']);
       expect(drive.uploaded, {...current, ...usage});
     },
   );
@@ -194,13 +199,16 @@ void main() {
     },
   );
 
-  test('full sync does not read back this device as a peer', () async {
-    final drive = _SnapshotDrive(existing: _ok({'presets': []}));
-    await drive.sync(_config);
-    expect(drive.calls, ['PATCH', 'PUT']);
-    expect(drive.uploaded, contains('prefs'));
-    expect(drive.uploaded, contains('events'));
-  });
+  test(
+    'full sync verifies an unconfirmed device snapshot before writing',
+    () async {
+      final drive = _SnapshotDrive(existing: _ok({'presets': []}));
+      await drive.sync(_config);
+      expect(drive.calls, ['GET', 'GET', 'PATCH', 'PUT']);
+      expect(drive.uploaded, contains('prefs'));
+      expect(drive.uploaded, contains('events'));
+    },
+  );
 
   test(
     'unreadable existing snapshot stops a partial sync before writing',

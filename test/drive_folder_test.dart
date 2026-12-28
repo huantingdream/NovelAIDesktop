@@ -84,7 +84,8 @@ void main() {
     },
   );
 
-  test('readSyncSnapshots reads root and unmigrated 12-hex legacy folders and skips corrupt JSON', () async {
+  test('readSyncSnapshots reads unmigrated Chrome folders and refuses incomplete peer data', () async {
+    var corrupt = false;
     final service = GoogleDriveService(
       client: MockClient((r) async {
         http.Response ok(Object data) => http.Response(jsonEncode(data), 200);
@@ -107,7 +108,7 @@ void main() {
           return ok({
             'files': [
               {'id': 'self', 'name': 'nai-desktop-sync-desktop.json'},
-              {'id': 'corrupt', 'name': 'nai-sync-v1-bad.json'},
+              if (corrupt) {'id': 'corrupt', 'name': 'nai-sync-v1-bad.json'},
             ],
           });
         }
@@ -128,7 +129,12 @@ void main() {
     );
     final batch = await service.readSyncSnapshots(config: cfg);
     expect(batch.fileId, 'self');
-    expect(batch.remotePayloads.length, 1);
+    expect(jsonDecode(batch.remotePayloads.single), {'schema': 1, 'items': []});
+    corrupt = true;
+    await expectLater(
+      service.readSyncSnapshots(config: cfg),
+      throwsA(isA<GoogleDriveException>()),
+    );
   });
 
   test('migrateLegacyFolders moves files & folders, merges colliding folders, renames colliding files and trashes empty sources', () async {

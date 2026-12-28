@@ -63,6 +63,7 @@ Map<String, dynamic> driveStoryFields(StoryDocument story) {
   final json = story.toPortableJson()
     ..remove('coverIllustrationId')
     ..remove('coverUpdatedAtMs')
+    ..remove('priorDeletionMs')
     ..remove('deletedIllustrations');
   final cover = driveCoverId(story);
   if (cover.isNotEmpty) json['coverIllustrationId'] = cover;
@@ -94,6 +95,7 @@ Map<String, dynamic> driveStoryMetadata(StoryDocument story) =>
       ..remove('illustrations')
       ..remove('coverIllustrationId')
       ..remove('coverUpdatedAtMs')
+      ..remove('priorDeletionMs')
       ..remove('deletedIllustrations')
       ..['outline'] = story.book.outline;
 

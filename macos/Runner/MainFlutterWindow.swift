@@ -63,6 +63,53 @@ private final class CompletionNotifications: NSObject, UNUserNotificationCenterD
 }
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
+  private var archiveAccess: URL?
+  private static let archiveKey = "NovelAIDesktop.ArchiveFolderV1"
+
+  private func archiveFolder(_ path: String, selected: Bool) -> String? {
+    let prefs = UserDefaults.standard
+    if path.isEmpty {
+      archiveAccess?.stopAccessingSecurityScopedResource()
+      archiveAccess = nil
+      prefs.removeObject(forKey: Self.archiveKey)
+      return ""
+    }
+    do {
+      let url: URL
+      var stale = false
+      if selected {
+        // NSOpenPanel extended the sandbox, but file_selector hands Dart
+        // only a path. Resolve a real scoped URL before starting access.
+        let selectedURL = URL(fileURLWithPath: path, isDirectory: true)
+        let data = try selectedURL.bookmarkData(options: [.withSecurityScope],
+                                                includingResourceValuesForKeys: nil, relativeTo: nil)
+        url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
+                      relativeTo: nil, bookmarkDataIsStale: &stale)
+      } else {
+        guard let record = prefs.dictionary(forKey: Self.archiveKey),
+              record["path"] as? String == path, let data = record["bookmark"] as? Data else {
+          // Pre-bookmark versions stored only a path. Do not assume access.
+          return FileManager.default.isWritableFile(atPath: path) ? path : nil
+        }
+        url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI],
+                      relativeTo: nil, bookmarkDataIsStale: &stale)
+      }
+      guard url.startAccessingSecurityScopedResource() else { return nil }
+      var keep = false
+      defer { if !keep { url.stopAccessingSecurityScopedResource() } }
+      guard FileManager.default.isWritableFile(atPath: url.path) else { return nil }
+      if selected || stale || url.path != path {
+        let data = try url.bookmarkData(options: [.withSecurityScope],
+                                        includingResourceValuesForKeys: nil, relativeTo: nil)
+        prefs.set(["path": url.path, "bookmark": data], forKey: Self.archiveKey)
+      }
+      archiveAccess?.stopAccessingSecurityScopedResource()
+      archiveAccess = url
+      keep = true
+      return url.path
+    } catch { return nil }
+  }
+
   private var closeToTray = true
   private var statusItem: NSStatusItem?
   private var appliedSavedFrame = false
@@ -250,7 +297,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
 
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     saveWindowLayout()
-    guard closeToTray else { return true }
+    guard closeToTray else {
+      // Let Flutter finish or cancel the exit before destroying the window.
+      NSApp.terminate(nil)
+      return false
+    }
     // Keep the Flutter view alive. Dock activation unhides the same window.
     NSApp.hide(nil)
     return false
@@ -321,6 +372,32 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         return
       }
       switch call.method {
+      case "writeAtomicExport":
+        guard let args = call.arguments as? [String: Any],
+              let path = args["path"] as? String, !path.isEmpty,
+              let bytes = args["bytes"] as? FlutterStandardTypedData else {
+          result(FlutterError(code: "export", message: "Invalid export", details: nil))
+          return
+        }
+        let data = bytes.data
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            DispatchQueue.main.async { result(nil) }
+          } catch {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "export", message: "Export failed", details: nil))
+            }
+          }
+        }
+      case "getStorageKey":
+        DeviceStorageKey.handle(call.arguments, result: result)
+      case "showWindow":
+        self.showMainWindow(nil)
+        result(nil)
+      case "selectArchiveFolder", "restoreArchiveFolder":
+        guard let path = call.arguments as? String else { result(nil); return }
+        result(self.archiveFolder(path, selected: call.method == "selectArchiveFolder"))
       case "startDragging":
         if let event = NSApp.currentEvent {
           self.performDrag(with: event)

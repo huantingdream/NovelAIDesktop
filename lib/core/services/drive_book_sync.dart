@@ -26,6 +26,23 @@ class _BookSide {
   final StoryDocument story;
   final StoryBook book;
   late final String id = Uri.encodeComponent(story.id);
+  // An offline edit can advance the book clock without touching an old
+  // chapter, volume or illustration. Only infer a deletion for a missing
+  // dated row from a book that has not already seen the same restore.
+  _BookRevision? missingAfterRestore(_BookSide other, _BookRevision? row) {
+    final removed = story.priorDeletionMs;
+    if (removed <= other.story.priorDeletionMs ||
+        !story.hasExplicitBook ||
+        !other.story.hasExplicitBook ||
+        row == null ||
+        row.fields == null ||
+        row.time <= 0 ||
+        row.time > removed) {
+      return null;
+    }
+    return _BookRevision(null, removed);
+  }
+
   late final metadata = _BookRevision(
     driveStoryMetadata(story),
     book.metadataUpdatedAtMs,
@@ -37,30 +54,40 @@ class _BookSide {
   late final body = _BookRevision({
     'content': story.content,
   }, story.updatedAtMs);
-  late final chapters = {
-    for (final e in book.deletedChapters.entries)
-      e.key: _BookRevision(null, e.value),
+  // Older snapshots can carry both a stale live row and its deletion.
+  // Compare the row clocks, never the clock of an unrelated book edit.
+  static Map<String, _BookRevision> _withDeletions(
+    Map<String, int> deleted,
+    Map<String, _BookRevision> rows,
+  ) {
+    for (final e in deleted.entries) {
+      if (e.key.trim().isNotEmpty &&
+          e.value > 0 &&
+          e.value >= (rows[e.key]?.time ?? 0)) {
+        rows[e.key] = _BookRevision(null, e.value);
+      }
+    }
+    return rows;
+  }
+
+  late final chapters = _withDeletions(book.deletedChapters, {
     for (final c in book.chapters)
       c.id: _BookRevision(DriveSyncPlan._fields(c.toJson()), c.updatedAtMs),
-  };
-  late final volumes = {
-    for (final e in book.deletedVolumes.entries)
-      e.key: _BookRevision(null, e.value),
+  });
+  late final volumes = _withDeletions(book.deletedVolumes, {
     for (final v in book.volumes)
       v.id: _BookRevision(DriveSyncPlan._fields(v.toJson()), v.updatedAtMs),
-  };
+  });
   late final images = {
     for (final image in story.illustrations) image.id: image,
   };
-  late final illustrations = {
-    for (final e in story.deletedIllustrations.entries)
-      e.key: _BookRevision(null, e.value),
+  late final illustrations = _withDeletions(story.deletedIllustrations, {
     for (final image in images.values)
       image.id: _BookRevision(
         driveIllustrationFields(image),
         image.updatedAtMs > 0 ? image.updatedAtMs : image.createdAtMs,
       ),
-  };
+  });
   // A legacy or invalid reference to a portrait must never win over an
   // actual cover, nor supply a character's caption to the cover preview.
   late final invalidCover = _portraitAsCover(story);
@@ -75,6 +102,10 @@ class _BookSide {
 
   void completeOriginals(_BookSide other) {
     for (final id in images.keys) {
+      if (illustrations[id]?.fields == null ||
+          other.illustrations[id]?.fields == null) {
+        continue;
+      }
       final original = images[id]!;
       final enriched = completeDriveOriginal(original, other.images[id]);
       if (identical(original, enriched)) continue;
@@ -131,6 +162,60 @@ bool _portraitAsCover(StoryDocument story) {
       );
 }
 
+/// If a whole book is restored after deletion, an even older device may
+/// later offer rows omitted from the restored copy. Keep the IDs only, never
+/// a second copy of the discarded manuscript.
+class _RetiredBookRows {
+  final _chapters = <String>{}, _volumes = <String>{}, _pictures = <String>{};
+
+  void add(StoryDocument old) {
+    if (old.hasExplicitBook) {
+      _chapters.addAll(old.book.chapters.map((c) => c.id));
+      _chapters.addAll(old.book.deletedChapters.keys);
+      _volumes.addAll(old.book.volumes.map((v) => v.id));
+      _volumes.addAll(old.book.deletedVolumes.keys);
+    }
+    _pictures.addAll(old.illustrations.map((i) => i.id));
+    _pictures.addAll(old.deletedIllustrations.keys);
+  }
+
+  StoryDocument protect(StoryDocument restored, int time) {
+    Map<String, int> missing(
+      Set<String> retired,
+      Iterable<String> live,
+      Map<String, int> existing,
+    ) {
+      final ids = live.toSet();
+      return {
+        ...existing,
+        for (final id in retired)
+          if (!ids.contains(id)) id: math.max(time, existing[id] ?? 0),
+      };
+    }
+
+    final book = restored.book;
+    return restored.copyWith(
+      book: book.copyWith(
+        deletedChapters: missing(
+          _chapters,
+          book.chapters.map((c) => c.id),
+          book.deletedChapters,
+        ),
+        deletedVolumes: missing(
+          _volumes,
+          book.volumes.map((v) => v.id),
+          book.deletedVolumes,
+        ),
+      ),
+      deletedIllustrations: missing(
+        _pictures,
+        restored.illustrations.map((i) => i.id),
+        restored.deletedIllustrations,
+      ),
+    );
+  }
+}
+
 /// First fold all peer snapshots by the clocks of the individual records.
 /// Then compare this projection with the local book and its last synced
 /// digests. No extra Drive files or copies of the prose are needed.
@@ -141,6 +226,7 @@ class _BookMerge {
     this.baseline = const {},
     this.useBaseline = true,
     this.conflict,
+    this.choices = const {},
   }) : a = _BookSide(left),
        b = _BookSide(right);
 
@@ -148,6 +234,7 @@ class _BookMerge {
   final Map<String, String> baseline;
   final bool useBaseline;
   final _BookConflict? conflict;
+  final Map<String, DriveConflictPolicy> choices;
   late int latest = math.max(a.story.updatedAtMs, b.story.updatedAtMs);
 
   // Only the final lorebook determines which bindings still exist. An
@@ -177,8 +264,28 @@ class _BookMerge {
     );
   }
 
+  // A lone book can be imported without a local counterpart. Resolve
+  // duplicate live/deleted IDs even when no second book will be merged.
+  static StoryDocument normalize(StoryDocument story) {
+    if (!story.hasExplicitBook && story.deletedIllustrations.isEmpty) {
+      return story;
+    }
+    final book = story.book;
+    if (book.deletedChapters.isNotEmpty &&
+            book.chapters.any((c) => book.deletedChapters.containsKey(c.id)) ||
+        book.deletedVolumes.isNotEmpty &&
+            book.volumes.any((v) => book.deletedVolumes.containsKey(v.id)) ||
+        story.deletedIllustrations.isNotEmpty &&
+            story.illustrations.any(
+              (i) => story.deletedIllustrations.containsKey(i.id),
+            )) {
+      return _BookMerge(story, story).merge();
+    }
+    return story;
+  }
+
   static StoryDocument aggregate(List<StoryDocument> peers) {
-    if (peers.length == 1) return peers.single;
+    if (peers.length == 1) return normalize(peers.single);
     // Deterministic tie breaking also makes insertions at the same position
     // independent of the order in which Drive listed the files.
     final ties = <StoryDocument, String>{};
@@ -282,10 +389,15 @@ class _BookMerge {
     // must not discard changes to other chapters made only on one device.
     final previous = useBaseline || kind != 'story' ? baseline[key] : null;
     _BookRevision? choice;
-    if (previous != null) {
-      if (right.digest == previous ||
-          baseline['peer/$key'] == right.peerDigest) {
+    final hasDeletion = left.fields == null || right.fields == null;
+    final reviewed = choices.containsKey(key);
+    if (!reviewed && previous != null) {
+      if (baseline['peer/$key'] == right.peerDigest) {
         choice = left;
+      } else if (right.digest == previous) {
+        // A deliberate restore can reproduce the exact pre-delete content.
+        // Its newer clock distinguishes it from a stale copy of the row.
+        choice = hasDeletion ? newer : left;
       } else if (left.digest == previous) {
         choice =
             right.time < left.time ||
@@ -293,13 +405,11 @@ class _BookMerge {
             ? left
             : right;
       }
-    } else if (kind == 'chapter' ||
-        kind == 'volume' ||
-        kind == 'illustration') {
+    } else if (!reviewed &&
+        (kind == 'chapter' || kind == 'volume' || kind == 'illustration')) {
       // A first sync has no common digest. A deletion has an explicit clock,
       // as does an older chapter carried through a later edit elsewhere.
-      if (left.fields == null ||
-          right.fields == null ||
+      if (hasDeletion ||
           (left.time != right.time &&
               (left.time < a.lastEdit || right.time < b.lastEdit))) {
         return newer;
@@ -399,7 +509,8 @@ class _BookMerge {
   ) {
     final result = <String, _BookRevision>{};
     for (final id in {...left.keys, ...right.keys}.toList()..sort()) {
-      final l = left[id], r = right[id];
+      final l = left[id] ?? a.missingAfterRestore(b, right[id]);
+      final r = right[id] ?? b.missingAfterRestore(a, left[id]);
       final rowId = '${a.id}/${Uri.encodeComponent(id)}';
       final title =
           (l?.fields?['title'] ??
@@ -664,6 +775,12 @@ class _BookMerge {
     return story.copyWith(
       illustrations: kept,
       deletedIllustrations: deleted,
+      // The metadata winner need not be the restored edition. Preserve the
+      // boundary while aggregating the next peer in the same sync.
+      priorDeletionMs: math.max(
+        a.story.priorDeletionMs,
+        b.story.priorDeletionMs,
+      ),
       coverIllustrationId: live?.id ?? '',
       coverImagePath:
           live?.imagePath ??

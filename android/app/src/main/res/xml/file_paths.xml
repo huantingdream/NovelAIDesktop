@@ -3,6 +3,10 @@
     <files-path
         name="exported_books"
         path="Books/" />
+    <external-files-path name="backups" path="NovelAI/Output/Backups/" />
+    <external-files-path name="exports" path="NovelAI/Output/Exports/" />
+    <external-files-path name="scripts" path="NovelAI/Output/Scripts/" />
+    <external-files-path name="stories" path="NovelAI/Output/Stories/" />
     <cache-path
         name="clipboard_images"
         path="clipboard_images/" />

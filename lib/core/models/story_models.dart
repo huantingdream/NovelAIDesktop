@@ -1040,6 +1040,7 @@ class StoryDocument {
     this.coverImagePath = '',
     this.coverIllustrationId = '',
     this.coverUpdatedAtMs = 0,
+    this.priorDeletionMs = 0,
     this.deletedIllustrations = const {},
     this.illustrations = const [],
     this.snapshots = const [],
@@ -1070,6 +1071,10 @@ class StoryDocument {
   final String coverImagePath;
   final String coverIllustrationId;
   final int coverUpdatedAtMs;
+
+  /// Last whole-book deletion before this live version. Older offline
+  /// devices may still hold chapters we have never seen on this device.
+  final int priorDeletionMs;
   final Map<String, int> deletedIllustrations;
   bool isCover(StoryIllustration image) =>
       !image.isPortrait &&
@@ -1102,6 +1107,7 @@ class StoryDocument {
     String? coverImagePath,
     String? coverIllustrationId,
     int? coverUpdatedAtMs,
+    int? priorDeletionMs,
     Map<String, int>? deletedIllustrations,
     List<StoryIllustration>? illustrations,
     List<StorySnapshot>? snapshots,
@@ -1142,6 +1148,9 @@ class StoryDocument {
                   coverIllustrationId != this.coverIllustrationId
               ? stamp
               : this.coverUpdatedAtMs),
+      priorDeletionMs:
+          priorDeletionMs ??
+          (id == null || id == this.id ? this.priorDeletionMs : 0),
       deletedIllustrations: deletedIllustrations ?? this.deletedIllustrations,
       illustrations: illustrations ?? this.illustrations,
       snapshots: snapshots ?? this.snapshots,
@@ -1165,6 +1174,7 @@ class StoryDocument {
     if (coverIllustrationId.isNotEmpty)
       'coverIllustrationId': coverIllustrationId,
     if (coverUpdatedAtMs > 0) 'coverUpdatedAtMs': coverUpdatedAtMs,
+    if (priorDeletionMs > 0) 'priorDeletionMs': priorDeletionMs,
     if (deletedIllustrations.isNotEmpty)
       'deletedIllustrations': deletedIllustrations,
     if (illustrations.isNotEmpty)
@@ -1204,6 +1214,8 @@ class StoryDocument {
             .toString();
     final raw = (json['content'] ?? '').toString();
     final book = StoryBook.tryRead(json['book'], raw);
+    final updated = (json['updatedAtMs'] as num?)?.toInt() ?? 0;
+    final prior = (json['priorDeletionMs'] as num?)?.toInt() ?? 0;
     return StoryDocument(
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '未命名故事').toString(),
@@ -1222,6 +1234,7 @@ class StoryDocument {
       coverImagePath: portable ? '' : path,
       coverIllustrationId: coverId,
       coverUpdatedAtMs: (json['coverUpdatedAtMs'] as num?)?.toInt() ?? 0,
+      priorDeletionMs: prior > 0 && prior < updated ? prior : 0,
       deletedIllustrations: {
         for (final e
             in (json['deletedIllustrations'] as Map? ?? const {}).entries)
@@ -1236,7 +1249,7 @@ class StoryDocument {
           .where((e) => e.id.isNotEmpty)
           .toList(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
-      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: updated,
     );
   }
 }

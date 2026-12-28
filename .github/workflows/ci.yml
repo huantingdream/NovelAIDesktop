@@ -64,7 +64,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -77,6 +77,14 @@ jobs:
 
       - name: Build windows release
         run: flutter build windows --release
+
+      - name: Exercise Windows user key storage in a temporary directory
+        shell: pwsh
+        run: |
+          cmake --build build/windows/x64 --config Release --target storage_key_test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/windows/x64/tests/Release/storage_key_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows Installer EXE & Portable ZIP
         shell: pwsh
@@ -102,6 +110,10 @@ jobs:
           $ver = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart('v') } else { $versionLine.Matches[0].Groups[1].Value }
           & $isccPath "/DAppVersion=$ver" "windows\packaging\installer.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify Windows installer, portable runtime and single instance
+        shell: pwsh
+        run: ./windows/packaging/verify.ps1
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -221,10 +222,18 @@ void main() {
           final folders = r.url.queryParameters['q']!.contains(
             'google-apps.folder',
           );
+          if (!folders) {
+            expect(r.url.queryParameters['fields'], contains('sha256Checksum'));
+          }
           return _ok({
             'files': [
               if (!folders)
-                for (var i = 1; i <= 43; i++) _image(i),
+                for (var i = 1; i <= 43; i++)
+                  {
+                    ..._image(i),
+                    if (i == 43)
+                      'sha256Checksum': sha256.convert([42]).toString(),
+                  },
             ],
           });
         }),

@@ -85,11 +85,8 @@ extension _StoryPortraits on StoryStudioPageState {
           return;
         }
       } else {
-        final files = await openFiles(
-          acceptedTypeGroups: const [_illustrationFiles],
-        );
-        if (files.isEmpty) return;
-        images = await _readArtFiles(files);
+        images = await _pickArtFiles();
+        if (images.isEmpty) return;
       }
       for (final bytes in images) {
         if (!mounted || !_isCurrentStory(c, storyId)) return;

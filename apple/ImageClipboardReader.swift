@@ -12,14 +12,15 @@ import UIKit
 
 /// One instance per explicit paste. Resolve one item at a time so the clipboard
 /// order is preserved and the next read never exceeds the remaining budget.
+@MainActor
 final class ImageClipboardReader {
-  private static let originals: Set<String> = [
+  nonisolated private static let originals: Set<String> = [
     "public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp",
   ]
-  private static let bitmaps: Set<String> = [
+  nonisolated private static let bitmaps: Set<String> = [
     "public.tiff", "com.microsoft.bmp", "public.heic", "public.heif", "public.image",
   ]
-  private static let fileTypes: Set<String> = ["png", "jpeg", "jpg", "gif", "webp"]
+  nonisolated private static let fileTypes: Set<String> = ["png", "jpeg", "jpg", "gif", "webp"]
   private let result: FlutterResult
   private var images: [FlutterStandardTypedData] = []
   private var remaining = 96 * 1024 * 1024
@@ -40,7 +41,7 @@ final class ImageClipboardReader {
     #endif
   }
 
-  static func read(result: @escaping FlutterResult) {
+  nonisolated static func read(result: @escaping FlutterResult) {
     DispatchQueue.main.async {
       ImageClipboardReader(result: result).next()
     }
@@ -102,7 +103,7 @@ final class ImageClipboardReader {
     #endif
   }
 
-  private func complete(_ data: Data?) {
+  nonisolated private func complete(_ data: Data?) {
     DispatchQueue.main.async {
       if let data = data, data.count <= self.remaining {
         self.images.append(FlutterStandardTypedData(bytes: data))
@@ -112,11 +113,11 @@ final class ImageClipboardReader {
     }
   }
 
-  private static func imageType(_ types: [String]) -> String? {
+  nonisolated private static func imageType(_ types: [String]) -> String? {
     types.first(where: originals.contains) ?? types.first(where: bitmaps.contains)
   }
 
-  private static func readFile(_ url: URL, limit: Int, copiedFile: Bool) -> Data? {
+  nonisolated private static func readFile(_ url: URL, limit: Int, copiedFile: Bool) -> Data? {
     guard url.isFileURL, url.path.hasPrefix("/"),
           (url.host ?? "").isEmpty || url.host == "localhost",
           !copiedFile || fileTypes.contains(url.pathExtension.lowercased()) else { return nil }
@@ -137,7 +138,7 @@ final class ImageClipboardReader {
     return checked(data, limit: limit, convertBitmap: !copiedFile)
   }
 
-  private static func checked(_ data: Data, limit: Int, convertBitmap: Bool) -> Data? {
+  nonisolated private static func checked(_ data: Data, limit: Int, convertBitmap: Bool) -> Data? {
     // ImageIO inspects the header before conversion, without decoding a
     // full-resolution bitmap for an encoded image that can be passed through.
     let options = [kCGImageSourceShouldCache: false] as CFDictionary

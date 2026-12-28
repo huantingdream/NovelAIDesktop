@@ -7,13 +7,27 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/gallery_models.dart';
 import '../models/prompt_models.dart';
+import '../platform/desktop_platform.dart';
+import 'export_file.dart';
 import 'png_metadata.dart';
 
 class ImageArchiveService {
   final Map<String, ({int modifiedMs, ParsedPngMeta? meta})> _metaCache = {};
 
+  // The iOS application container UUID can change after an update. Only the
+  // app-managed output tree moves with it. Keep cloud IDs and other roots.
+  static String favoriteKey(String path) {
+    if (!DesktopPlatform.isIOS || !p.posix.isAbsolute(path)) return path;
+    final normalized = p.posix.normalize(path);
+    const anchor = '/Documents/NovelAI/Output/';
+    final index = normalized.indexOf(anchor);
+    if (index < 0) return path;
+    return 'ios-output:${normalized.substring(index + anchor.length)}';
+  }
+
   static String safeSegment(String input) {
     final cleaned = input
+        .trim()
         .replaceAll(RegExp(r'[\x00-\x1f\\/:*?"<>|]'), '_')
         .replaceAll(RegExp(r'^\.+|[. ]+$'), '')
         .trim()
@@ -22,7 +36,10 @@ class ImageArchiveService {
           (m) => '_${m.group(1)}${m.group(2)}',
         );
     if (cleaned.isEmpty) return '_';
-    return cleaned.length > 72 ? cleaned.substring(0, 72) : cleaned;
+    if (cleaned.length <= 72) return cleaned;
+    // Truncation must not split a surrogate pair or leave a trailing dot.
+    final end = (cleaned.codeUnitAt(71) & 0xfc00) == 0xd800 ? 71 : 72;
+    return cleaned.substring(0, end).replaceAll(RegExp(r'[. ]+$'), '');
   }
 
   /// Resolves relative archive path from templates like `{date}/{preset}` and
@@ -56,6 +73,7 @@ class ImageArchiveService {
     }
 
     final dirSegments = dirTemplate
+        .replaceAll(r'\', '/')
         .split('/')
         .map((s) => s.trim())
         .where((s) => s.isNotEmpty)
@@ -104,29 +122,13 @@ class ImageArchiveService {
       seed: seed,
     );
 
-    var targetPath = p.join(root, rel);
+    final targetPath = p.join(root, rel);
     final dir = Directory(p.dirname(targetPath));
     if (!await dir.exists()) {
       await dir.create(recursive: true);
     }
 
-    var suffixIdx = 1;
-    while (true) {
-      try {
-        // Reserve the filename atomically. A manual save can overlap a batch
-        // save using the same template, even within the same isolate.
-        await File(targetPath).create(exclusive: true);
-        break;
-      } on PathExistsException {
-        final base = p.withoutExtension(p.join(root, rel));
-        final ext = p.extension(targetPath);
-        targetPath = '${base}_$suffixIdx$ext';
-        suffixIdx++;
-      }
-    }
-
-    await File(targetPath).writeAsBytes(bytes, flush: true);
-    return targetPath;
+    return (await ExportFile.create(targetPath, bytes)).path;
   }
 
   void forgetMetadata(String path) => _metaCache.remove(path);
@@ -137,12 +139,24 @@ class ImageArchiveService {
   Future<List<GalleryItem>> scanGallery({
     required String rootDir,
     required Set<String> favoritePaths,
-    int limit = 600,
+    int limit = -1,
   }) async {
     final dir = Directory(rootDir);
     if (!await dir.exists()) return const [];
 
-    final files = <File>[];
+    final stats = <({File file, FileStat stat})>[];
+    final pending = <Future<void>>[];
+    Future<void> inspect(File file) async {
+      try {
+        final stat = await file.stat();
+        if (stat.type == FileSystemEntityType.file) {
+          stats.add((file: file, stat: stat));
+        }
+      } on FileSystemException {
+        // The file may have moved during the scan.
+      }
+    }
+
     await for (final entity in dir.list(recursive: true, followLinks: false)) {
       if (entity is File) {
         final ext = p.extension(entity.path).toLowerCase();
@@ -150,21 +164,22 @@ class ImageArchiveService {
             ext == '.webp' ||
             ext == '.jpg' ||
             ext == '.jpeg') {
-          files.add(entity);
+          pending.add(inspect(entity));
+          if (pending.length == 32) {
+            await Future.wait(pending);
+            pending.clear();
+          }
         }
       }
     }
 
-    final stats = <({File file, FileStat stat})>[];
-    for (final f in files) {
-      try {
-        final s = await f.stat();
-        stats.add((file: f, stat: s));
-      } catch (_) {}
-    }
-    stats.sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
+    await Future.wait(pending);
+    stats.sort((a, b) {
+      final order = b.stat.modified.compareTo(a.stat.modified);
+      return order != 0 ? order : a.file.path.compareTo(b.file.path);
+    });
 
-    return stats.take(limit).map((entry) {
+    return (limit < 0 ? stats : stats.take(limit)).map((entry) {
       final filePath = entry.file.path;
       final relDir = p.relative(p.dirname(filePath), from: rootDir);
       final modMs = entry.stat.modified.millisecondsSinceEpoch;
@@ -179,7 +194,7 @@ class ImageArchiveService {
         folderName: relDir == '.' ? '根目录' : relDir,
         modifiedAt: entry.stat.modified,
         fileSize: entry.stat.size,
-        isFavorite: favoritePaths.contains(filePath),
+        isFavorite: favoritePaths.contains(favoriteKey(filePath)),
         meta: meta,
       );
     }).toList();

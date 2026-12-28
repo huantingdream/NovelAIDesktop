@@ -41,6 +41,8 @@ class GoogleDriveConfig {
     this.conflictPolicy = DriveConflictPolicy.ask,
     this.resolvedConflictHash = '',
     this.syncBaseline = const {},
+    this.ownConfigDigest = '',
+    this.ownBooksDigest = '',
     this.lastSyncAtMs = 0,
   });
 
@@ -69,6 +71,10 @@ class GoogleDriveConfig {
   /// Local-only record digests from the last completed configuration sync.
   /// These never enter a Drive snapshot or a portable backup.
   final Map<String, String> syncBaseline;
+  // A restored local backup may share an ID with a newer cloud snapshot.
+  // Only ignore our own files if their exact bytes were already accepted.
+  final String ownConfigDigest;
+  final String ownBooksDigest;
   final int lastSyncAtMs;
 
   bool get hasGrant => accessToken.isNotEmpty || refreshToken.isNotEmpty;
@@ -105,6 +111,8 @@ class GoogleDriveConfig {
     DriveConflictPolicy? conflictPolicy,
     String? resolvedConflictHash,
     Map<String, String>? syncBaseline,
+    String? ownConfigDigest,
+    String? ownBooksDigest,
     int? lastSyncAtMs,
   }) {
     return GoogleDriveConfig(
@@ -127,6 +135,8 @@ class GoogleDriveConfig {
       conflictPolicy: conflictPolicy ?? this.conflictPolicy,
       resolvedConflictHash: resolvedConflictHash ?? this.resolvedConflictHash,
       syncBaseline: syncBaseline ?? this.syncBaseline,
+      ownConfigDigest: ownConfigDigest ?? this.ownConfigDigest,
+      ownBooksDigest: ownBooksDigest ?? this.ownBooksDigest,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
     );
   }
@@ -144,6 +154,8 @@ class GoogleDriveConfig {
       lastSyncAtMs: 0,
       resolvedConflictHash: '',
       syncBaseline: const {},
+      ownConfigDigest: '',
+      ownBooksDigest: '',
       uploadImages: false,
       syncConfig: false,
       syncStats: false,
@@ -170,6 +182,8 @@ class GoogleDriveConfig {
     'conflictPolicy': conflictPolicy.name,
     'resolvedConflictHash': resolvedConflictHash,
     if (syncBaseline.isNotEmpty) 'syncBaseline': syncBaseline,
+    if (ownConfigDigest.isNotEmpty) 'ownConfigDigest': ownConfigDigest,
+    if (ownBooksDigest.isNotEmpty) 'ownBooksDigest': ownBooksDigest,
     'lastSyncAtMs': lastSyncAtMs,
   };
 
@@ -196,6 +210,8 @@ class GoogleDriveConfig {
         orElse: () => DriveConflictPolicy.ask,
       ),
       resolvedConflictHash: (json['resolvedConflictHash'] ?? '').toString(),
+      ownConfigDigest: json['ownConfigDigest']?.toString() ?? '',
+      ownBooksDigest: json['ownBooksDigest']?.toString() ?? '',
       syncBaseline: {
         if (json['syncBaseline'] is Map)
           for (final e in (json['syncBaseline'] as Map).entries)
@@ -234,6 +250,7 @@ class DriveCloudImage {
     required this.folderPath,
     required this.size,
     required this.modifiedAt,
+    this.sha256Checksum,
     this.thumbnailLink,
     this.webViewLink,
     this.meta,
@@ -244,6 +261,7 @@ class DriveCloudImage {
   final String folderPath;
   final int size;
   final DateTime modifiedAt;
+  final String? sha256Checksum;
   final String? thumbnailLink;
   final String? webViewLink;
   final ParsedPngMeta? meta;
@@ -255,6 +273,7 @@ class DriveCloudImage {
       name == other.name &&
       folderPath == other.folderPath &&
       size == other.size &&
+      sha256Checksum == other.sha256Checksum &&
       modifiedAt.millisecondsSinceEpoch ==
           other.modifiedAt.millisecondsSinceEpoch;
 
@@ -273,6 +292,7 @@ class DriveCloudImage {
       folderPath: folderPath ?? this.folderPath,
       size: size ?? this.size,
       modifiedAt: modifiedAt ?? this.modifiedAt,
+      sha256Checksum: sha256Checksum,
       thumbnailLink: thumbnailLink ?? this.thumbnailLink,
       webViewLink: webViewLink ?? this.webViewLink,
       meta: meta ?? this.meta,
@@ -288,6 +308,7 @@ class DriveFileChange {
     this.mimeType = '',
     this.name = '',
     this.size = 0,
+    this.sha256Checksum,
     this.modifiedAt,
     this.parents = const [],
     this.thumbnailLink,
@@ -300,6 +321,7 @@ class DriveFileChange {
   final String mimeType;
   final String name;
   final int size;
+  final String? sha256Checksum;
   final DateTime? modifiedAt;
   final List<String> parents;
   final String? thumbnailLink;

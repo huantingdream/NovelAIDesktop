@@ -16,6 +16,7 @@ class StudioDraft {
     required this.activeCharacter,
     required this.useBlocks,
     required this.presetName,
+    this.presetId,
     required this.hadImages,
   });
 
@@ -26,6 +27,7 @@ class StudioDraft {
   final int activeCharacter;
   final bool useBlocks;
   final String presetName;
+  final String? presetId;
   final bool hadImages;
 
   static Map<String, dynamic> _parameters(GenerationConfig c) => {
@@ -67,6 +69,7 @@ class StudioDraft {
     'useBlocks': useBlocks,
     'activeCharacter': activeCharacter,
     'presetName': presetName,
+    'presetId': ?presetId,
     'hadImages': hadImages,
     'blocks': blocks.map(_encodeBlock).toList(),
     'characterBlocks': [
@@ -139,6 +142,7 @@ class StudioDraft {
             ? 0
             : (data['activeCharacter'] as int).clamp(0, characters.length - 1),
         presetName: data['presetName'] as String? ?? '',
+        presetId: data['presetId'] as String?,
         hadImages: data['hadImages'] == true,
         blocks: _blocks(data['blocks']),
         characterBlocks: charBlocks,

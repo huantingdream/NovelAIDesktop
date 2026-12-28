@@ -8,11 +8,14 @@ set -euo pipefail
 #
 # Usage:
 #   ./scripts/release_apple.sh v1.2.11 [--build-only]
+# Optional signing, notarization and private iOS Ad Hoc export:
+#   docs/apple-signing.md. Configured Mac builds contact Apple even in
+#   --build-only mode. The Ad Hoc IPA is never a public release asset.
 
 TAG="${1:-}"
-MODE="${2:-publish}"
+MODE="${2-publish}"
 
-if [[ -z "$TAG" || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ $# -gt 2 || -z "$TAG" || ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Usage: $0 <vX.Y.Z> [--build-only]" >&2
   exit 1
 fi
@@ -35,6 +38,10 @@ if [[ "$PUBSPEC_VER" != "$EXPECTED_VER" || "$APP_CONST_VER" != "$EXPECTED_VER" ]
   echo "Error: Version mismatch. tag=$EXPECTED_VER pubspec=$PUBSPEC_VER app_constants=$APP_CONST_VER" >&2
   exit 1
 fi
+
+# shellcheck source=scripts/apple_signing.sh
+source "$(dirname "$0")/apple_signing.sh"
+validate_signing_options
 
 if [[ "$MODE" == "publish" ]]; then
   gh auth status >/dev/null
@@ -72,15 +79,27 @@ done
 
 echo "==> Packaging macOS DMG, ZIP & PKG"
 mkdir -p "$STAGING/dmg-staging"
-cp -R build/macos/Build/Products/Release/novel_ai_desktop.app "$STAGING/dmg-staging/NovelAI Desktop.app"
+MAC_APP="$STAGING/dmg-staging/NovelAI Desktop.app"
+DMG="$OUT_DIR/NovelAI-Desktop-macOS.dmg"
+ZIP_FILE="$OUT_DIR/NovelAI-Desktop-macOS.zip"
+PKG="$OUT_DIR/NovelAI-Desktop-macOS.pkg"
+ditto "${CONTENTS%/Contents}" "$MAC_APP"
+if [[ "$SIGN_MAC" == 1 ]]; then
+  sign_and_notarize_app
+fi
 ln -s /Applications "$STAGING/dmg-staging/Applications"
 hdiutil create -volname "NovelAI Desktop" \
   -srcfolder "$STAGING/dmg-staging" \
   -ov -format UDZO \
-  "$OUT_DIR/NovelAI-Desktop-macOS.dmg"
-ditto -c -k --keepParent "$STAGING/dmg-staging/NovelAI Desktop.app" "$OUT_DIR/NovelAI-Desktop-macOS.zip"
-pkgbuild --component "$STAGING/dmg-staging/NovelAI Desktop.app" \
-  --install-location /Applications "$OUT_DIR/NovelAI-Desktop-macOS.pkg"
+  "$DMG"
+ditto -c -k --keepParent "$MAC_APP" "$ZIP_FILE"
+if [[ "$SIGN_MAC" == 1 ]]; then
+  sign_and_verify_packages
+else
+  pkgbuild --component "$MAC_APP" --install-location /Applications "$PKG"
+fi
+hdiutil verify "$DMG"
+unzip -tq "$ZIP_FILE"
 
 echo "==> Building iOS release (arm64 unsigned IPA)"
 flutter build ios --release --no-codesign
@@ -88,8 +107,14 @@ IOS_ARCHS="$(lipo -archs build/ios/iphoneos/Runner.app/Runner)"
 echo "    iOS Runner: $IOS_ARCHS"
 test "$IOS_ARCHS" = "arm64"
 mkdir -p "$STAGING/ios-ipa-staging/Payload"
-cp -R build/ios/iphoneos/Runner.app "$STAGING/ios-ipa-staging/Payload/Runner.app"
-(cd "$STAGING/ios-ipa-staging" && zip -qr "$OUT_DIR/NovelAI-Studio-iOS-unsigned.ipa" Payload)
+IOS_APP="$STAGING/ios-ipa-staging/Payload/Runner.app"
+ditto build/ios/iphoneos/Runner.app "$IOS_APP"
+profiles="$(find "$IOS_APP" -iname '*.mobileprovision' -print)"
+if [[ -n "$profiles" ]]; then
+  fail "Unexpected private profile in unsigned app. Clean the iOS build and retry."
+fi
+(cd "$STAGING/ios-ipa-staging" && zip -qry "$OUT_DIR/NovelAI-Studio-iOS-unsigned.ipa" Payload)
+unzip -tq "$OUT_DIR/NovelAI-Studio-iOS-unsigned.ipa"
 
 MAX_BYTES=$((256 * 1024 * 1024))
 APPLE_ASSETS=(
@@ -98,6 +123,11 @@ APPLE_ASSETS=(
   "NovelAI-Desktop-macOS.pkg"
   "NovelAI-Studio-iOS-unsigned.ipa"
 )
+if [[ "$SIGN_IOS" == 1 ]]; then
+  echo "==> Creating a local-only iOS Ad Hoc IPA"
+  sign_and_verify_ios
+  APPLE_ASSETS+=("NovelAI-Studio-iOS-signed.ipa")
+fi
 
 echo "==> Verifying Apple artifacts"
 for name in "${APPLE_ASSETS[@]}"; do
@@ -113,7 +143,11 @@ done
 if [[ "$MODE" == "--build-only" ]]; then
   mkdir -p dist-artifacts
   for name in "${APPLE_ASSETS[@]}"; do
-    cp -f "$OUT_DIR/$name" "dist-artifacts/$name"
+    if [[ "$name" == "NovelAI-Studio-iOS-signed.ipa" ]]; then
+      install -m 600 "$OUT_DIR/$name" "dist-artifacts/$name"
+    else
+      cp -f "$OUT_DIR/$name" "dist-artifacts/$name"
+    fi
   done
   echo "==> Done (--build-only). Artifacts copied to dist-artifacts/"
   exit 0
@@ -127,7 +161,8 @@ CI_ASSETS=(
 
 echo "==> Waiting for CI draft release $TAG with Windows + Android assets..."
 for attempt in $(seq 1 60); do
-  if ASSET_NAMES="$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null)"; then
+  if ASSET_NAMES="$(gh release view "$TAG" --json isDraft,assets --jq 'if .isDraft then .assets[].name else "PUBLISHED" end' 2>/dev/null)"; then
+    [[ "$ASSET_NAMES" != "PUBLISHED" ]] || fail "$TAG is already public. Refusing to overwrite assets."
     missing=0
     for asset in "${CI_ASSETS[@]}"; do
       if ! printf '%s\n' "$ASSET_NAMES" | grep -Fxq "$asset"; then
@@ -155,7 +190,10 @@ gh release upload "$TAG" \
   --clobber
 
 echo "==> Verifying all 7 release assets exist"
-FINAL_ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+FINAL_ASSETS="$(gh release view "$TAG" --json isDraft,assets --jq 'select(.isDraft) | .assets[].name')"
+if grep -Fxq "NovelAI-Studio-iOS-signed.ipa" <<< "$FINAL_ASSETS"; then
+  fail "A private iOS Ad Hoc IPA is present in the draft. Remove it before publishing."
+fi
 for asset in "${CI_ASSETS[@]}" "${APPLE_ASSETS[@]}"; do
   if ! printf '%s\n' "$FINAL_ASSETS" | grep -Fxq "$asset"; then
     echo "Error: Missing asset $asset on release $TAG" >&2

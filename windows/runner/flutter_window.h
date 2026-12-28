@@ -17,7 +17,7 @@ class FlutterWindow : public Win32Window {
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project);
   virtual ~FlutterWindow();
-  static bool RestoreBackgroundWindow();
+  static constexpr UINT kRestoreFromTray = WM_APP + 82;
 
  protected:
   // Win32Window:
@@ -47,6 +47,7 @@ class FlutterWindow : public Win32Window {
   bool window_maximized_ = false;
   bool start_minimized_ = false;
   bool first_frame_shown_ = false;
+  bool activation_requested_ = false;
   const UINT taskbar_created_ = ::RegisterWindowMessageW(L"TaskbarCreated");
 
   // The project to run.

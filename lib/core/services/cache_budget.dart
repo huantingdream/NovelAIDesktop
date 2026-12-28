@@ -3,6 +3,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+typedef CachePreview =
+    Map<String, ({int size, DateTime modified, DateTime changed})>;
+
 /// Owns only regenerable Drive thumbnails and encoded Vibe vectors. Never
 /// traverse a nested folder, a link, or any user-selected archive directory.
 class CacheBudget {
@@ -12,7 +15,11 @@ class CacheBudget {
   static final _vector = RegExp(r'^[0-9a-f]{64}\.bin$');
   static final _thumb = RegExp(r'^[A-Za-z0-9_-]+\.thumb$');
 
-  Future<({int bytes, int failures})> scan({int? limitBytes}) async {
+  Future<({int bytes, int failures})> scan({
+    int? limitBytes,
+    CachePreview? capture,
+    CachePreview? only,
+  }) async {
     final files = <({File file, int bytes, DateTime modified})>[];
     var bytes = 0;
     var failures = 0;
@@ -35,6 +42,13 @@ class CacheBudget {
           }
           final stat = await item.stat();
           if (stat.type != FileSystemEntityType.file) continue;
+          final identity = (
+            size: stat.size,
+            modified: stat.modified,
+            changed: stat.changed,
+          );
+          capture?[item.path] = identity;
+          if (only != null && only[item.path] != identity) continue;
           files.add((file: item, bytes: stat.size, modified: stat.modified));
           bytes += stat.size;
         }
@@ -50,6 +64,24 @@ class CacheBudget {
           if (await FileSystemEntity.type(f.file.path, followLinks: false) !=
               FileSystemEntityType.file) {
             continue;
+          }
+          if (await FileSystemEntity.type(
+                f.file.parent.path,
+                followLinks: false,
+              ) !=
+              FileSystemEntityType.directory) {
+            continue;
+          }
+          if (only != null) {
+            final current = await f.file.stat();
+            if (only[f.file.path] !=
+                (
+                  size: current.size,
+                  modified: current.modified,
+                  changed: current.changed,
+                )) {
+              continue;
+            }
           }
           await f.file.delete();
           bytes -= f.bytes;

@@ -13,6 +13,7 @@ import 'package:novel_ai_desktop/core/models/story_models.dart';
 import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
 import 'package:novel_ai_desktop/core/services/window_chrome.dart';
+import 'package:novel_ai_desktop/core/theme/app_theme.dart';
 import 'package:novel_ai_desktop/shared/widgets/studio_controls.dart';
 import 'package:novel_ai_desktop/shared/widgets/tier_badge.dart';
 
@@ -181,6 +182,50 @@ void main() {
           expect(
             calls.where((method) => method == 'toggleMaximize'),
             hasLength(1),
+          );
+        }
+      }
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+    }),
+  );
+
+  testWidgets(
+    'English story toolbar preserves window controls with Undo and Redo',
+    (tester) async {
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final c = _ConnectedController()
+        ..setLanguage(AppLanguage.en)
+        ..setThemePreset(AppThemePreset.matcha)
+        ..setStudioMode(StudioWorkspaceMode.story);
+      addTearDown(c.dispose);
+      for (final text in ['First revision', 'Second revision']) {
+        c.updateActiveStory(
+          c.editStoryText(c.activeStory, c.activeChapterId, text),
+          rememberPreviousText: true,
+        );
+      }
+      c.undoLastStoryContinuation();
+      expect(c.canUndoStory && c.canRedoStory, isTrue);
+
+      // Include a small high-DPI work area and the client width inside the
+      // Windows resize borders of a 960px outer frame.
+      for (final width in [854.0, 944.0, 960.0, 1040.0, 1180.0]) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = Size(width, 780);
+        await tester.pumpWidget(NovelAiDesktopApp(controller: c));
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSize(find.byType(WindowDragArea).last).width,
+          greaterThanOrEqualTo(24),
+        );
+        if (DesktopPlatform.isWindows) {
+          expect(
+            tester.getRect(find.byType(WindowsCaptionControls)),
+            Rect.fromLTWH(width - 120, 0, 120, 42),
           );
         }
       }

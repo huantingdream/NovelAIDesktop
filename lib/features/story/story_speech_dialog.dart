@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../app/app_controller.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/export_file.dart';
 import '../../core/services/novelai_speech_service.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -176,13 +177,12 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
             : await getApplicationSupportDirectory();
         final dir = Directory(p.join(root.path, 'Books'));
         await dir.create(recursive: true);
-        final file = File(p.join(dir.path, name));
-        await file.writeAsBytes(bytes, flush: true);
+        final file = await ExportFile.create(p.join(dir.path, name), bytes);
         var shared = false;
         try {
           shared =
               await const MethodChannel('novelai_desktop/window')
-                  .invokeMethod<bool>('shareBook', name) ??
+                  .invokeMethod<bool>('shareBook', p.basename(file.path)) ??
               false;
         } catch (_) {}
         if (mounted) {
@@ -207,7 +207,7 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
         ],
       );
       if (location == null) return;
-      await File(location.path).writeAsBytes(bytes, flush: true);
+      await ExportFile.selected(location.path, bytes);
       if (mounted) {
         setState(() {
           _noticeIsError = false;

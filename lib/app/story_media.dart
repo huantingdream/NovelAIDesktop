@@ -13,6 +13,95 @@ typedef _StoryEdit = ({
 });
 
 extension StoryMedia on AppController {
+  /// No gallery original (or generated cloud copy) is removed until all
+  /// affected stories have a verified independent copy and a durable binding.
+  Future<T> _withStoryImagesPreserved<T>(
+    Set<String> paths,
+    Future<T> Function() remove,
+  ) async {
+    if (paths.isEmpty) return remove();
+    final locked = paths.map(p.canonicalize).toSet();
+    final failure = GoogleDriveException(
+      strings.zh ? '未能安全保存故事插图或封面，已保留原图。请检查文件和剩余空间后重试。' : 'Could not safely save the story images or covers. Originals kept. Check the files and free space, then retry.',
+    );
+    if (locked.any(_deletingGalleryPaths.contains)) throw failure;
+    _deletingGalleryPaths.addAll(locked);
+    try {
+      try {
+        final linked = StoryAssets.linkedPaths(_stories);
+        final matches = await StoryAssets.galleryReferences(paths, linked.keys);
+        final aliases = matches.values
+            .expand((keys) => keys)
+            .map(p.canonicalize)
+            .toSet()
+            .difference(locked);
+        if (aliases.any(_deletingGalleryPaths.contains)) throw failure;
+        locked.addAll(aliases);
+        _deletingGalleryPaths.addAll(aliases);
+        final assets = <String, StoryAsset>{};
+        final sources = <String, FileStat>{};
+        for (final entry in matches.entries) {
+          final digests = entry.value.map((key) => linked[key]!).toSet()
+            ..remove('');
+          if (digests.length > 1) throw failure;
+          sources[entry.key] = await File(entry.key).stat();
+          final copy = await _storyAssets.preserveGalleryImage(
+            entry.key,
+            digests.firstOrNull ?? '',
+            effectiveSaveRootDir,
+          );
+          for (final key in entry.value) {
+            assets[key] = copy;
+          }
+        }
+        if (assets.isNotEmpty) {
+          if (_disposed) throw failure;
+          flushStoryEdits?.call();
+          final before = _stories;
+          final latest = StoryAssets.linkedPaths(before);
+          for (final entry in assets.entries) {
+            final expected = latest[entry.key] ?? '';
+            if (expected.isNotEmpty && expected != entry.value.hash) {
+              throw failure;
+            }
+          }
+          final moved = StoryAssets.rebindPaths(before, assets);
+          _stories = moved;
+          try {
+            await _persist(reportFailure: true);
+          } catch (_) {
+            if (identical(_stories, moved)) _stories = before;
+            rethrow;
+          } finally {
+            _notifyIfAlive();
+          }
+          if (StoryAssets.linkedPaths(_stories).keys
+              .any((key) => assets.containsKey(key) || paths.contains(key))) {
+            throw failure;
+          }
+          for (final entry in sources.entries) {
+            final stat = await File(entry.key).stat();
+            final old = entry.value;
+            if (stat.type != FileSystemEntityType.file ||
+                stat.size != old.size ||
+                stat.changed != old.changed ||
+                stat.modified != old.modified ||
+                await FileSystemEntity.type(entry.key, followLinks: false) !=
+                    FileSystemEntityType.file) {
+              throw failure;
+            }
+          }
+        }
+        if (_disposed || _saveFailed && !await saveNow()) throw failure;
+      } catch (_) {
+        throw failure;
+      }
+      return await remove();
+    } finally {
+      _deletingGalleryPaths.removeAll(locked);
+    }
+  }
+
   Future<Uint8List?> readPortrait(String storyId, String id) async {
     final doc = _stories.where((s) => s.id == storyId).firstOrNull;
     final image = doc?.illustrations

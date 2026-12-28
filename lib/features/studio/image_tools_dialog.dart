@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +12,7 @@ import '../../core/models/image_tools.dart';
 import '../../core/models/shortcut_bindings.dart';
 import '../../core/models/story_models.dart';
 import '../../core/models/studio_images.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/inpaint_codec.dart';
 import '../../core/services/novelai_api.dart';
 import '../../core/services/png_metadata.dart';
@@ -38,14 +38,12 @@ Future<void> showStudioImageTools(
   try {
     Uint8List? raw;
     if (readBytes == null) {
-      final file = await openFile(
+      final file = await FileTransferService.pickBinaryFile(
         acceptedTypeGroups: const [studioImageTypeGroup],
+        maxBytes: StudioImageCodec.maxBytes,
       );
       if (file == null) return;
-      if (await file.length() > StudioImageCodec.maxBytes) {
-        throw const FormatException();
-      }
-      raw = await file.readAsBytes();
+      raw = file.bytes;
     } else {
       raw = await readBytes();
     }

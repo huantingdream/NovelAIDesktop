@@ -4,8 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:file_selector/file_selector.dart'
-    show XFile, XTypeGroup, openFiles;
+import 'package:file_selector/file_selector.dart' show XFile, XTypeGroup;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:uuid/uuid.dart';
@@ -89,6 +88,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   bool _syncingControllers = false;
   bool _hasUncommittedEdits = false;
   Timer? _editDebounceTimer;
+  Timer? _editCheckpoint;
   Timer? _guidanceDebounceTimer;
   String _selectedPreviewText = '';
   bool _extractingLore = false;
@@ -117,6 +117,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     }
     _rememberPosition();
     _editDebounceTimer?.cancel();
+    _editCheckpoint?.cancel();
     _guidanceDebounceTimer?.cancel();
     if (_hasUncommittedEdits) {
       _commitStoryEdits(notify: false, immediatePersist: true);
@@ -252,6 +253,18 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       return;
     }
     _editDebounceTimer?.cancel();
+    // Continuous typing must not defer every save until the keyboard pauses.
+    _editCheckpoint ??= Timer(const Duration(seconds: 3), () {
+      _editCheckpoint = null;
+      if (!mounted || !_hasUncommittedEdits) return;
+      final composing =
+          [_contentCtrl, _titleCtrl, _memoryCtrl, _authorsNoteCtrl].any(
+            (ctrl) =>
+                ctrl.value.composing.isValid &&
+                !ctrl.value.composing.isCollapsed,
+          );
+      if (!composing) _flushPendingEdits(immediatePersist: true);
+    });
     _editDebounceTimer = Timer(const Duration(milliseconds: 280), () {
       if (!mounted) return;
       _commitStoryEdits();
@@ -267,6 +280,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
 
   void _commitStoryEdits({bool notify = true, bool immediatePersist = false}) {
     if (_syncingControllers) return;
+    _editCheckpoint?.cancel();
+    _editCheckpoint = null;
     _hasUncommittedEdits = false;
     final c = widget.controller;
     final doc = c.activeStory;
@@ -1676,6 +1691,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                   zh,
                   palette,
                   compact: false,
+                  // Reserve space for an editable title beside the view switch.
+                  collapseActions: editorWidth < 680,
                 ),
               ),
               if (c.showStoryInspectorPane) ...[
@@ -2092,6 +2109,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     bool zh,
     StudioPalette palette, {
     bool compact = false,
+    bool collapseActions = false,
   }) {
     final primary = Theme.of(context).colorScheme.primary;
     final fg = Theme.of(context).colorScheme.onSurface;
@@ -2201,6 +2219,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                     visualDensity: VisualDensity.compact,
                     onPressed: () => _openMobileInspectorSheet(context),
                   ),
+                ],
+                if (compact || collapseActions) ...[
                   PopupMenuButton<String>(
                     icon: const Icon(Icons.more_vert_rounded, size: 19),
                     padding: EdgeInsets.zero,

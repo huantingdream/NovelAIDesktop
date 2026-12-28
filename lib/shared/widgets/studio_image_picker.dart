@@ -8,6 +8,7 @@ import '../../app/app_destinations.dart';
 import '../../core/models/generation_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/models/studio_images.dart';
+import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/studio_image_codec.dart';
 import '../../core/services/vibe_files.dart';
@@ -57,40 +58,14 @@ Future<void> addStudioImage(
   final model = controller.config.model;
   final endpoint = controller.imageBaseUrl;
   try {
-    final List<({Future<Uint8List?> Function() read, String name})> files = [];
-    if (readBytes != null) {
-      files.add((read: readBytes, name: s.t('所选图片', 'Selected image')));
-    } else {
-      final picked = purpose == ImagePurpose.base
-          ? [
-              if (await openFile(
-                    acceptedTypeGroups: const [studioImageTypeGroup],
-                  )
-                  case final XFile file)
-                file,
-            ]
-          : await openFiles(acceptedTypeGroups: const [studioImageTypeGroup]);
-      if (picked.isEmpty || !context.mounted) return;
-      if (picked.length > 16) throw const FormatException();
-      for (final file in picked) {
-        if (await file.length() > StudioImageCodec.maxBytes) {
-          throw const FormatException();
-        }
-        files.add((
-          read: file.readAsBytes,
-          name: FileTransferService.resolveDisplayName(file),
-        ));
-      }
-    }
     final additions = <StudioImage>[];
-    for (final file in files) {
-      final source = await file.read();
+    Future<void> add(Uint8List? source, String name) async {
       if (source == null || !context.mounted) throw const FormatException();
       final bytes = await StudioImageCodec.importImage(source);
       additions.add(
         StudioImage(
           bytes: bytes,
-          name: file.name,
+          name: name,
           purpose: purpose,
           strength: switch (purpose) {
             ImagePurpose.base => .7,
@@ -101,7 +76,30 @@ Future<void> addStudioImage(
         ),
       );
     }
-    if (!context.mounted || controller.imageBaseUrl != endpoint) return;
+
+    if (readBytes != null) {
+      await add(await readBytes(), s.t('所选图片', 'Selected image'));
+    } else {
+      await FileTransferService.withPickedFiles(
+        acceptedTypeGroups: const [studioImageTypeGroup],
+        maxFiles: purpose == ImagePurpose.base ? 1 : 16,
+        maxBytes: StudioImageCodec.maxBytes,
+        read: (files) async {
+          for (final file in files) {
+            if (!context.mounted) return;
+            await add(
+              await file.readAsBytes(),
+              FileTransferService.resolveDisplayName(file),
+            );
+          }
+        },
+      );
+    }
+    if (additions.isEmpty ||
+        !context.mounted ||
+        controller.imageBaseUrl != endpoint) {
+      return;
+    }
     var images = controller.studioImages;
     for (final item in additions) {
       images = images.add(item);
@@ -154,10 +152,15 @@ Future<void> addStudioImage(
     if (context.mounted) {
       showStudioFeedback(
         context,
-        s.t(
-          '无法载入图片。请选择 PNG、JPEG 或 WebP，单张不超过 32 MB，一次最多 16 张。',
-          'Choose up to 16 PNG, JPEG or WebP files, each up to 32 MB.',
-        ),
+        DesktopPlatform.isAndroid
+            ? s.t(
+                '请选择 PNG、JPEG 或 WebP。一次最多 16 张，单张不超过 32 MiB，合计不超过 96 MiB。',
+                'Choose up to 16 PNG, JPEG or WebP files, 32 MiB each and 96 MiB total.',
+              )
+            : s.t(
+                '无法载入图片。请选择 PNG、JPEG 或 WebP，单张不超过 32 MB，一次最多 16 张。',
+                'Choose up to 16 PNG, JPEG or WebP files, each up to 32 MB.',
+              ),
       );
     }
   }
@@ -308,6 +311,7 @@ Future<void> importVibes(
         bytes ??
         (await FileTransferService.pickBinaryFile(
           acceptedTypeGroups: const [_vibes, FileTransferService.pngTypeGroup],
+          maxBytes: 64 * 1024 * 1024,
         ))?.bytes;
     if (data == null || !context.mounted) return;
     final model = c.config.model;
@@ -402,6 +406,7 @@ Future<void> exportVibes(BuildContext context, AppController c) async {
     }
     if (!context.mounted || encoded.isEmpty) return;
     final extension = encoded.length == 1 ? 'naiv4vibe' : 'naiv4vibeBundle';
+    final content = VibeFiles.write(encoded, model);
     final saved = await FileTransferService.saveTextFile(
       suggestedName: 'vibes.$extension',
       acceptedTypeGroups: [
@@ -412,10 +417,21 @@ Future<void> exportVibes(BuildContext context, AppController c) async {
           uniformTypeIdentifiers: const ['public.data'],
         ),
       ],
-      content: VibeFiles.write(encoded, model),
+      content: content,
       fallbackRootDir: c.effectiveSaveRootDir,
     );
     if (context.mounted && saved != null) {
+      if (saved.savedToAppStorage) {
+        await showSavedExportSheet(
+          context,
+          title: s.t('风格编码已导出', 'Vibes exported'),
+          savedPath: saved.path,
+          content: content,
+          shareSubject: 'vibes.$extension',
+          zh: s.zh,
+        );
+        return;
+      }
       showStudioFeedback(
         context,
         s.t('已导出到 ${saved.path}', 'Saved to ${saved.path}'),

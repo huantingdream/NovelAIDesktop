@@ -10,8 +10,6 @@ import 'prompt_tools.dart';
 /// Deterministic deduplication, fallback ID derivation, tombstone retention,
 /// and unified local/cloud gallery key normalization for cross-device sync.
 abstract final class SyncDedupHelper {
-  static const int maxTombstonesPerKind = 2000;
-
   static String _shortHash(List<Object?> parts) {
     final digest = sha256.convert(utf8.encode(jsonEncode(parts)));
     return digest.toString().substring(0, 16);
@@ -35,14 +33,24 @@ abstract final class SyncDedupHelper {
     return 'gc-${_shortHash([gc.name.trim().toLowerCase()])}';
   }
 
-  /// Trims tombstone maps to the newest [maxTombstonesPerKind] entries.
+  /// A peer may return after any number of edits. Neither age nor count
+  /// proves that all devices have observed a deletion.
   static Map<String, int> pruneTombstones(Map<String, int> raw) {
-    if (raw.length <= maxTombstonesPerKind) {
-      return Map<String, int>.from(raw);
+    final valid = <String, int>{};
+    for (final entry in raw.entries) {
+      final id = entry.key.trim();
+      if (id.isNotEmpty && entry.value > (valid[id] ?? 0)) {
+        valid[id] = entry.value;
+      }
     }
-    final entries = raw.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    return {for (final e in entries.take(maxTombstonesPerKind)) e.key: e.value};
+    return valid;
+  }
+
+  // During startup a stale live row in an older save must not be selected
+  // as the canonical ID of a duplicate and retire the surviving record.
+  static bool _retired(Map<String, int> deleted, String id, int? stamp) {
+    final time = deleted[id] ?? 0;
+    return time > 0 && time >= (stamp ?? 0);
   }
 
   static int _compareCanonicalCandidate({
@@ -103,10 +111,11 @@ abstract final class SyncDedupHelper {
     Map<String, int> existingDeletedIds = const {},
     int? nowMs,
   }) {
-    if (input.length <= 1) {
+    if (input.isEmpty ||
+        input.length == 1 && !existingDeletedIds.containsKey(input.single.id)) {
       return (
         snippets: List<Snippet>.from(input),
-        deletedIds: Map<String, int>.from(existingDeletedIds),
+        deletedIds: pruneTombstones(existingDeletedIds),
         removedCount: 0,
       );
     }
@@ -119,6 +128,11 @@ abstract final class SyncDedupHelper {
     final byId = <String, Snippet>{};
     for (final s in input) {
       if (s.id.isEmpty) continue;
+      if (_retired(existingDeletedIds, s.id, s.updatedAt)) {
+        removedCount++;
+        continue;
+      }
+      deleted.remove(s.id);
       final prev = byId[s.id];
       if (prev == null || (s.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) {
         byId[s.id] = s;
@@ -327,10 +341,11 @@ abstract final class SyncDedupHelper {
     Map<String, int> existingDeletedIds = const {},
     int? nowMs,
   }) {
-    if (input.length <= 1) {
+    if (input.isEmpty ||
+        input.length == 1 && !existingDeletedIds.containsKey(input.single.id)) {
       return (
         presets: List<Preset>.from(input),
-        deletedIds: Map<String, int>.from(existingDeletedIds),
+        deletedIds: pruneTombstones(existingDeletedIds),
         removedCount: 0,
       );
     }
@@ -341,6 +356,11 @@ abstract final class SyncDedupHelper {
     final groups = <String, List<Preset>>{};
     for (final p in input) {
       if (p.id.isEmpty) continue;
+      if (_retired(existingDeletedIds, p.id, p.updatedAt)) {
+        removedCount++;
+        continue;
+      }
+      deleted.remove(p.id);
       groups.putIfAbsent(jsonEncode(_presetIdentity(p)), () => []).add(p);
     }
 
@@ -419,6 +439,11 @@ abstract final class SyncDedupHelper {
     for (final gc in input) {
       final key = gc.name.trim().toLowerCase();
       if (gc.id.isEmpty || key.isEmpty) continue;
+      if (_retired(existingDeletedIds, gc.id, gc.updatedAtMs)) {
+        removedCount++;
+        continue;
+      }
+      deleted.remove(gc.id);
       groups.putIfAbsent(key, () => []).add(gc);
     }
 

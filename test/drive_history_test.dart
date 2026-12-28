@@ -70,8 +70,11 @@ void main() {
   });
   tearDown(() async => root.delete(recursive: true));
 
-  Future<File> onlyFile() =>
-      root.list(recursive: true).where((f) => f is File).cast<File>().single;
+  Future<File> onlyFile([String suffix = '.json']) => root
+      .list(recursive: true)
+      .where((f) => f is File && f.path.endsWith(suffix))
+      .cast<File>()
+      .single;
 
   test(
     'history keeps only portable configuration, with deletion markers',
@@ -91,8 +94,22 @@ void main() {
       expect(entry.stories, 1);
 
       final raw = await history.read(_drive, entry);
-      expect(await (await onlyFile()).readAsString(), raw);
+      final main = jsonDecode(await (await onlyFile()).readAsString()) as Map;
+      expect(main, isNot(contains('stories')));
+      expect(jsonEncode(main), isNot(contains('story-old')));
+      final compressed = await (await onlyFile('.gz')).readAsBytes();
+      final stories = jsonDecode(utf8.decode(gzip.decode(compressed)));
       final data = jsonDecode(raw) as Map;
+      expect(stories, data['stories']);
+      expect(main..remove('historyBooks'), Map.of(data)..remove('stories'));
+      expect(
+        raw,
+        StorageService.buildPartialDriveSnapshot(
+          localPayloadJson: _portable(1),
+          previousPayloadJson: null,
+          syncConfig: true,
+        ),
+      );
       for (final key in ['events', 'storyEvents', 'usageEvents']) {
         expect(data.containsKey(key), isFalse);
       }
@@ -106,6 +123,102 @@ void main() {
       expect(restored.snippets.single.content, 'version-1');
     },
   );
+
+  test(
+    'legacy merged revisions restore and deduplicate without migration',
+    () async {
+      await history.record(_drive, _portable(1), beforeSync: false);
+      final first = (await history.list(_drive)).single;
+      final raw = await history.read(_drive, first);
+      final split = (await onlyFile()).parent;
+      final legacy = File(p.join(split.parent.path, '${first.id}.json'));
+      await legacy.writeAsString(raw);
+      await split.delete(recursive: true);
+
+      final reopened = DriveHistory(storage);
+      await reopened.record(
+        _drive,
+        _portable(1, exportedAt: 300),
+        beforeSync: true,
+      );
+      expect((await reopened.list(_drive)).single.id, first.id);
+      expect(await reopened.read(_drive, first), raw);
+      expect(await legacy.readAsString(), raw);
+      expect(await split.exists(), isFalse);
+      await reopened.record(_drive, _portable(2), beforeSync: false);
+      expect(await reopened.list(_drive), hasLength(2));
+      expect(await reopened.read(_drive, first), raw);
+      expect(await legacy.readAsString(), raw);
+    },
+  );
+
+  test(
+    'no stories keep one JSON file and tombstones alone still round-trip',
+    () async {
+      final data = jsonDecode(_portable(1)) as Map;
+      data.remove('stories');
+      await history.record(_drive, jsonEncode(data), beforeSync: false);
+      final plain = await onlyFile();
+      expect(
+        jsonDecode(await plain.readAsString()),
+        isNot(contains('historyBooks')),
+      );
+      final marker = {'id': 'removed', 'deleted': true, 'updatedAt': 19};
+      data['stories'] = [marker];
+      await history.record(_drive, jsonEncode(data), beforeSync: true);
+      final latest = (await history.list(_drive)).first;
+      expect(latest.stories, 0);
+      expect(jsonDecode(await history.read(_drive, latest))['stories'], [
+        marker,
+      ]);
+      expect(await (await onlyFile('.gz')).exists(), isTrue);
+    },
+  );
+
+  test(
+    'large stories survive restart and unfinished directories stay invisible',
+    () async {
+      final content = '中英双语。正文一段\nChapter 1\n' * 8192;
+      final portable = _portable(1).replaceFirst('"text"', jsonEncode(content));
+      await history.record(_drive, portable, beforeSync: true);
+      final complete = (await history.list(_drive)).single;
+      final config = await onlyFile();
+      final books = await onlyFile('.gz');
+      expect(await books.length(), lessThan(utf8.encode(content).length ~/ 2));
+      final interrupted = await config.parent.parent.createTemp('writing-');
+      await config.copy(p.join(interrupted.path, 'config.json'));
+      final reopened = DriveHistory(storage);
+      expect((await reopened.list(_drive)).single.id, complete.id);
+      final restored = storage.parseBackupJson(
+        await reopened.read(_drive, complete),
+      );
+      expect(restored.stories.single.content, content);
+    },
+  );
+
+  test('missing or damaged book data cannot become an empty restore', () async {
+    await history.record(_drive, _portable(1), beforeSync: false);
+    final first = (await history.list(_drive)).single;
+    final file = await onlyFile('.gz');
+    final config = await onlyFile();
+    final original = await config.readAsString();
+    final metadata = jsonDecode(original);
+    metadata['historyBooks']['bytes'] -= 1;
+    await config.writeAsString(jsonEncode(metadata));
+    await expectLater(history.read(_drive, first), throwsFormatException);
+    metadata['historyBooks']['bytes'] = 64 * 1024 * 1024 + 1;
+    await config.writeAsString(jsonEncode(metadata));
+    await expectLater(history.read(_drive, first), throwsFormatException);
+    await config.writeAsString(original);
+    await file.writeAsBytes(gzip.encode(utf8.encode('[]')));
+    await expectLater(history.read(_drive, first), throwsFormatException);
+    await file.delete();
+    await expectLater(history.read(_drive, first), throwsFormatException);
+    await history.record(_drive, _portable(1), beforeSync: true);
+    final fresh = (await history.list(_drive)).first;
+    expect(fresh.id, isNot(first.id));
+    expect(await history.read(_drive, fresh), contains('story-old'));
+  });
 
   test('safe local paths isolate accounts, roots and local profiles', () async {
     final drive = _drive.copyWith(rootFolderId: r'../../CON\*?<>|');
@@ -151,6 +264,11 @@ void main() {
     ]);
     final entries = await history.list(_drive);
     expect(entries, hasLength(12));
+    final files = await root
+        .list(recursive: true)
+        .where((f) => f is File)
+        .toList();
+    expect(files, hasLength(24));
     expect(entries.first.beforeSync, isTrue);
     expect(entries.last.beforeSync, isFalse);
     for (var i = 0; i < entries.length; i++) {
@@ -162,19 +280,22 @@ void main() {
     }
   });
 
-  test('pruning considers disk bytes as well as the count', () async {
-    await history.record(_drive, _portable(1), beforeSync: true);
-    final old = await onlyFile();
-    final handle = await old.open(mode: FileMode.append);
-    try {
-      await handle.truncate(64 * 1024 * 1024);
-    } finally {
-      await handle.close();
-    }
-    await history.record(_drive, _portable(2), beforeSync: false);
-    expect(await old.exists(), isFalse);
-    expect(await history.list(_drive), hasLength(1));
-  });
+  for (final suffix in ['.json', '.gz']) {
+    test('pruning counts $suffix disk bytes and removes both parts', () async {
+      await history.record(_drive, _portable(1), beforeSync: true);
+      final old = await onlyFile(suffix);
+      final handle = await old.open(mode: FileMode.append);
+      try {
+        await handle.truncate(64 * 1024 * 1024);
+      } finally {
+        await handle.close();
+      }
+      await history.record(_drive, _portable(2), beforeSync: false);
+      expect(await old.exists(), isFalse);
+      expect(await old.parent.exists(), isFalse);
+      expect(await history.list(_drive), hasLength(1));
+    });
+  }
 
   test(
     'invalid writes leave history intact and changed files fail verification',

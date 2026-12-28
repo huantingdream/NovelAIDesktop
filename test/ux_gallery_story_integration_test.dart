@@ -347,7 +347,8 @@ void main() {
       syncConfig: true,
       syncStats: true,
     );
-    final plan = DriveSyncPlan(storage, [backupJson]);
+    expect(backupJson, isNot(contains('"stories"')));
+    final plan = DriveSyncPlan(storage, [backupJson, c.exportStoriesJson()]);
     final resolved = plan.resolve(
       AppPersistedState(drive: driveCfg),
       DriveConflictPolicy.merge,

@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/shortcut_bindings.dart';
 import '../../core/platform/desktop_platform.dart';
-import '../../core/services/platform_opener.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 
@@ -872,8 +872,7 @@ class _WinBtnState extends State<_WinBtn> {
   }
 }
 
-/// Mobile-friendly sheet shown after exporting text/JSON into app-managed
-/// storage, offering instant Copy to Clipboard and native OS Share.
+/// Share the file by URI. Android's clipboard and text intents both use Binder.
 Future<void> showSavedExportSheet(
   BuildContext context, {
   required String title,
@@ -884,6 +883,7 @@ Future<void> showSavedExportSheet(
   String? extraNote,
 }) async {
   final palette = StudioPalette.of(context);
+  final allowCopy = !DesktopPlatform.isAndroid || content.length <= 128 * 1024;
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: palette.panelBg,
@@ -892,7 +892,7 @@ Future<void> showSavedExportSheet(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
     builder: (ctx) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -949,36 +949,46 @@ Future<void> showSavedExportSheet(
               runSpacing: 8,
               alignment: WrapAlignment.end,
               children: [
-                OutlinedButton.icon(
-                  onPressed: () async {
-                    await Clipboard.setData(ClipboardData(text: content));
-                    if (!ctx.mounted) return;
-                    Navigator.pop(ctx);
-                    showStudioFeedback(
-                      context,
-                      zh ? '已复制导出内容到剪贴板' : 'Copied exported text to clipboard',
-                    );
-                  },
-                  icon: const Icon(Icons.copy_rounded, size: 16),
-                  label: Text(zh ? '复制全文' : 'Copy Text'),
-                ),
-                FilledButton.icon(
-                  onPressed: () async {
-                    final shared = await PlatformOpener.shareText(
-                      content,
-                      subject: shareSubject,
-                    );
-                    if (!shared) {
-                      await Clipboard.setData(ClipboardData(text: content));
-                    }
-                    if (!ctx.mounted) return;
-                    Navigator.pop(ctx);
-                    if (!shared) {
+                if (allowCopy)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      try {
+                        await Clipboard.setData(ClipboardData(text: content));
+                      } on PlatformException {
+                        if (ctx.mounted) {
+                          showStudioFeedback(
+                            ctx,
+                            zh
+                                ? '复制失败，请分享文件。'
+                                : 'Copy failed. Share the file instead.',
+                          );
+                        }
+                        return;
+                      }
+                      if (!ctx.mounted) return;
+                      Navigator.pop(ctx);
                       showStudioFeedback(
                         context,
                         zh
-                            ? '当前环境不支持系统分享，已为你复制到剪贴板'
-                            : 'Share unavailable; copied to clipboard instead',
+                            ? '已复制导出内容到剪贴板'
+                            : 'Copied exported text to clipboard',
+                      );
+                    },
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: Text(zh ? '复制全文' : 'Copy Text'),
+                  ),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final shared = await FileTransferService.shareExport(
+                      savedPath,
+                    );
+                    if (!ctx.mounted) return;
+                    if (shared) {
+                      Navigator.pop(ctx);
+                    } else {
+                      showStudioFeedback(
+                        ctx,
+                        zh ? '无法打开系统分享，文件已保存在上方路径。' : 'Could not open sharing. The file is saved at the path above.',
                       );
                     }
                   },

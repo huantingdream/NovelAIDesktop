@@ -32,6 +32,8 @@ class DriveSyncPlan {
   final _remoteSnippetCategoryNames = <String>{};
   final _events = <String, UsageEvent>{};
   final _stories = <String, StoryDocument>{};
+  final _retiredRows = <String, _RetiredBookRows>{};
+  final _multipleEditions = <String, List<StoryDocument>>{};
   final _storyEvents = <String, StoryUsageEvent>{};
   final _galleryCollections = <String, GalleryCollection>{};
   final _galleryImageCollections = <String, List<String>>{};
@@ -56,6 +58,7 @@ class DriveSyncPlan {
     StorageService storage,
     List<String> payloads, {
     this._baseline = const {},
+    bool strict = false,
   }) {
     final storyPeers = <String, List<StoryDocument>>{};
     for (final raw in payloads) {
@@ -83,6 +86,7 @@ class DriveSyncPlan {
       try {
         data = storage.parseBackupJson(raw);
       } catch (_) {
+        if (strict) throw const FormatException('无法读取同步快照');
         continue;
       }
 
@@ -126,6 +130,9 @@ class DriveSyncPlan {
         _events.putIfAbsent(e.id, () => e);
       }
       for (final st in data.stories) {
+        if (st.priorDeletionMs > (_deletedStories[st.id] ?? 0)) {
+          _deletedStories[st.id] = st.priorDeletionMs;
+        }
         (storyPeers[st.id] ??= []).add(driveRemoteStory(st));
       }
       for (final se in data.storyEvents) {
@@ -182,8 +189,13 @@ class DriveSyncPlan {
     for (final MapEntry(:key, :value) in storyPeers.entries) {
       final deleted = _deletedStories[key];
       if (deleted != null) {
-        value.removeWhere((s) => s.updatedAtMs <= deleted);
+        value.removeWhere((s) {
+          if (s.updatedAtMs > deleted) return false;
+          (_retiredRows[key] ??= _RetiredBookRows()).add(s);
+          return true;
+        });
       }
+      if (value.length > 1) _multipleEditions[key] = value;
       if (value.isNotEmpty) _stories[key] = _BookMerge.aggregate(value);
     }
     _galleryCollections.removeWhere((id, gc) {
@@ -457,8 +469,15 @@ class DriveSyncPlan {
       T Function(T, int)? stamp,
       T Function(T, T)? mergeParts,
     }) {
-      final result = {for (final item in items) key(item): item};
-      final mergedDeleted = <String, int>{...localDeleted};
+      final result = <String, T>{};
+      final mergedDeleted = SyncDedupHelper.pruneTombstones(localDeleted);
+      for (final item in items) {
+        final id = key(item);
+        final deletedAt = mergedDeleted[id];
+        if (deletedAt == null || (time?.call(item) ?? 0) > deletedAt) {
+          result[id] = item;
+        }
+      }
       _mergeTombstones(mergedDeleted, remoteDeleted);
 
       // A deletion is a change only when the peer actually published a
@@ -473,18 +492,20 @@ class DriveSyncPlan {
         final previous = revisions[revision];
         final updatedAt = time?.call(item) ?? 0;
         var remove = deletedAt >= updatedAt;
-        var decision = conflictsOnly ? DriveConflictPolicy.merge : policy;
+        var decision =
+            choices[revision] ??
+            (conflictsOnly ? DriveConflictPolicy.merge : policy);
         if (previous != null) {
           final live = _fields(encode(item));
           final content = jsonEncode(live);
-          final peerUnchanged = deletedLocally
-              ? unchangedPeer(revision, content, updatedAt)
-              : unchangedPeer(revision, 'null', deletedAt);
-          if (peerUnchanged) {
-            // Includes a previously rejected peer deletion. An offline
-            // device can keep returning it after the user edits again.
+          final peer = deletedLocally
+              ? '$updatedAt/$content'
+              : '$deletedAt/null';
+          if (revisions['peer/$revision'] == _digest(peer)) {
+            // A rejected peer can keep returning its exact version. A
+            // later restore of the same content has a different clock.
             remove = deletedLocally;
-          } else if (deletedLocally || _digest(content) != previous) {
+          } else if (_digest(content) != previous) {
             decision = registerConflict(
               kind,
               id,
@@ -497,18 +518,13 @@ class DriveSyncPlan {
         // On a first sync with automatic merge, a newer live edit survives an
         // older deletion. Explicit full-side Keep Local / Use Remote always
         // honors the user's chosen side and bumps timestamps so peers converge.
-        final explicitFullChoice =
-            !conflictsOnly &&
-            (decision == DriveConflictPolicy.local ||
-                decision == DriveConflictPolicy.remote);
+        final explicitChoice =
+            decision == DriveConflictPolicy.local ||
+            decision == DriveConflictPolicy.remote;
         if (decision == DriveConflictPolicy.local) {
-          remove =
-              deletedLocally &&
-              (previous != null || explicitFullChoice || remove);
+          remove = deletedLocally;
         } else if (decision == DriveConflictPolicy.remote) {
-          remove =
-              !deletedLocally &&
-              (previous != null || explicitFullChoice || remove);
+          remove = !deletedLocally;
         }
         if (remove) {
           result.remove(id);
@@ -518,7 +534,7 @@ class DriveSyncPlan {
         } else {
           mergedDeleted.remove(id);
           result[id] =
-              (previous != null || explicitFullChoice) &&
+              (previous != null || explicitChoice) &&
                   stamp != null &&
                   updatedAt <= deletedAt
               ? stamp(item, _nextRevisionAfter(deletedAt))
@@ -533,9 +549,15 @@ class DriveSyncPlan {
         final id = entry.key;
         final item = result[id];
         if (item == null || entry.value <= 0) continue;
-        // An even newer remote revision already superseded this tombstone.
-        if (remote.containsKey(id) && _baseline.containsKey('$kind/$id')) {
-          continue;
+        if (remote.containsKey(id)) {
+          // A deleted and then recreated book starts a new set of rows.
+          // Never merge unchanged chapters from before the whole-book
+          // deletion into it. A concurrent edit still gets a live comparison.
+          final base = revisions['$kind/$id'];
+          if ((time?.call(item) ?? 0) > entry.value ||
+              (base != null && _digest(_content(encode(item))) != base)) {
+            continue;
+          }
         }
         resolveDeletion(id, item, entry.value, deletedLocally: false);
       }
@@ -647,10 +669,7 @@ class DriveSyncPlan {
         mergedDeleted.remove(id);
       }
 
-      return (
-        items: result.values.toList(),
-        tombstones: SyncDedupHelper.pruneTombstones(mergedDeleted),
-      );
+      return (items: result.values.toList(), tombstones: mergedDeleted);
     }
 
     List<T> combineSimple<T extends Object>(
@@ -782,13 +801,16 @@ class DriveSyncPlan {
       _mergeTombstones(deletedCategories, _deletedCategories);
       _mergeTombstones(categoryUpdatedAt, _categoryUpdatedAt);
 
-      final localByName = {
-        for (final c in local.categories)
-          if (c.name.trim().isNotEmpty)
-            c.name.trim(): c.name == c.name.trim()
-                ? c
-                : c.copyWith(name: c.name.trim()),
-      };
+      final localByName = <String, SnippetCategory>{};
+      for (final c in local.categories) {
+        final name = c.name.trim();
+        final removed = local.deletedCategoryTimestamps[name] ?? 0;
+        if (name.isEmpty ||
+            (removed > 0 && removed >= (local.categoryUpdatedAt[name] ?? 0))) {
+          continue;
+        }
+        localByName[name] = c.name == name ? c : c.copyWith(name: name);
+      }
       final localRoots = SnippetTreeHelper.buildTree(local.snippets).roots;
       final localNames = {
         ...localByName.keys,
@@ -836,7 +858,7 @@ class DriveSyncPlan {
 
       // A category rename is a deletion of the old name. Keep that deletion
       // even when a stale device's clock is ahead and it still uses the name.
-      final keepLocal = policy == DriveConflictPolicy.local;
+      final keepLocal = !conflictsOnly && policy == DriveConflictPolicy.local;
       final useRemote = policy == DriveConflictPolicy.remote;
       final rejectedAssignments = <String>{
         for (final s in _snippets.values)
@@ -844,7 +866,7 @@ class DriveSyncPlan {
             s.category.trim(),
       };
       final newest = Map.of(_categoryUpdatedAt);
-      for (final s in _snippets.values) {
+      for (final s in _snippets.values.followedBy(snippets)) {
         final name = s.category.trim();
         if ((s.updatedAt ?? 0) > (newest[name] ?? 0)) {
           newest[name] = s.updatedAt!;
@@ -863,7 +885,9 @@ class DriveSyncPlan {
             (local.deletedCategoryTimestamps[name] ?? 0) > 0 && a == null;
         final peerDeletion = (_deletedCategories[name] ?? 0) > 0 && b == null;
         final catTs = categoryUpdatedAt[name] ?? 0;
-        var decision = conflictsOnly ? DriveConflictPolicy.merge : policy;
+        var decision =
+            choices[revision] ??
+            (conflictsOnly ? DriveConflictPolicy.merge : policy);
         // A first-sync move has only a snippet conflict, since the old name
         // is already gone locally. Its explicit deletion belongs to that
         // decision as well. Otherwise it loses to the same peer on the next
@@ -875,13 +899,13 @@ class DriveSyncPlan {
             (localDeletion && b != null || peerDeletion && a != null)) {
           final left = a == null ? null : _categoryContent(a);
           final right = b == null ? null : _categoryContent(b);
-          if (unchangedPeer(
-            revision,
-            jsonEncode(right),
-            peerDeletion ? delAt : _categoryUpdatedAt[name] ?? 0,
-          )) {
-            if (useBaseline) decision = DriveConflictPolicy.local;
-          } else if (localDeletion || _digest(jsonEncode(left)) != previous) {
+          final peerTime = peerDeletion ? delAt : _categoryUpdatedAt[name] ?? 0;
+          final peer = _digest('$peerTime/${jsonEncode(right)}');
+          if (revisions['peer/$revision'] == peer) {
+            if (useBaseline && !choices.containsKey(revision)) {
+              decision = DriveConflictPolicy.local;
+            }
+          } else if (_digest(jsonEncode(left ?? right)) != previous) {
             decision = registerConflict('category', name, left, right);
           }
         }
@@ -907,25 +931,38 @@ class DriveSyncPlan {
       }
 
       if (activeCategoryTombstones.isNotEmpty) {
-        final revivedByNewerSnippet = <String>{};
+        final revivedByNewerSnippet = <String, int>{};
         snippets = snippets.map((s) {
           final cat = s.category.trim();
           final delAt = activeCategoryTombstones[cat];
           if (delAt == null) return s;
           final sUpdated = s.updatedAt ?? 0;
-          if (sUpdated > delAt) {
-            revivedByNewerSnippet.add(cat);
+          // A text edit, pin, or reordering can advance a snippet's clock
+          // while still carrying the placement from before a category delete.
+          final placement = revisions['section/placement/${s.id}'];
+          final moved = placement == null
+              ? (categoryUpdatedAt[cat] ?? 0) == 0
+              : placement !=
+                    _digest(
+                      _section(s.toJson(), _snippetSections['placement']!),
+                    );
+          if (sUpdated > delAt && moved) {
+            revivedByNewerSnippet[cat] = math.max(
+              sUpdated,
+              revivedByNewerSnippet[cat] ?? 0,
+            );
             return s;
           }
           return s.copyWith(
             category: '',
             clearSubgroup: true,
-            updatedAt: delAt,
+            updatedAt: sUpdated >= delAt ? _nextRevisionAfter(sUpdated) : delAt,
           );
         }).toList();
-        for (final revived in revivedByNewerSnippet) {
+        for (final revived in revivedByNewerSnippet.keys) {
           activeCategoryTombstones.remove(revived);
           deletedCategories.remove(revived);
+          categoryUpdatedAt[revived] = revivedByNewerSnippet[revived]!;
         }
         categories.removeWhere(
           (c) => activeCategoryTombstones.containsKey(c.name.trim()),
@@ -985,10 +1022,39 @@ class DriveSyncPlan {
       }
       deletedCategories = SyncDedupHelper.pruneTombstones(deletedCategories);
 
+      // The only evidence of a whole-book deletion may be on this device.
+      // Rebuild mixed peer results without rows from before that deletion.
+      // If *all* peers are older, keep the usual deletion conflict handling.
+      final lastDeletion = Map.of(local.deletedStoryIds);
+      for (final story in local.stories) {
+        if (story.priorDeletionMs > (lastDeletion[story.id] ?? 0)) {
+          lastDeletion[story.id] = story.priorDeletionMs;
+        }
+      }
+      final remoteBooks = Map.of(_stories);
+      for (final entry in _multipleEditions.entries) {
+        final removed = lastDeletion[entry.key];
+        if (removed == null || removed <= 0) continue;
+        final newer = <StoryDocument>[];
+        final retired = _RetiredBookRows();
+        for (final edition in entry.value) {
+          if (edition.updatedAtMs > removed) {
+            newer.add(edition);
+          } else {
+            retired.add(edition);
+          }
+        }
+        if (newer.isNotEmpty && newer.length < entry.value.length) {
+          remoteBooks[entry.key] = retired.protect(
+            _BookMerge.aggregate(newer),
+            removed,
+          );
+        }
+      }
       final storyRes = combineWithTombstones(
         'story',
-        local.stories,
-        _stories,
+        local.stories.map(_BookMerge.normalize).toList(),
+        remoteBooks,
         local.deletedStoryIds,
         _deletedStories,
         (s) => s.id,
@@ -996,16 +1062,45 @@ class DriveSyncPlan {
         (a, b) => b.updatedAtMs > a.updatedAtMs ? b : a,
         time: (s) => s.updatedAtMs,
         stamp: (s, t) => s.copyWith(updatedAtMs: t),
-        mergeParts: (a, b) => _BookMerge(
-          a,
-          b,
-          baseline: revisions,
-          useBaseline: useBaseline,
-          conflict: registerConflict,
-        ).merge(),
+        mergeParts: (a, b) {
+          if (a.priorDeletionMs > 0 && b.updatedAtMs <= a.priorDeletionMs) {
+            return (_RetiredBookRows()..add(b)).protect(a, a.priorDeletionMs);
+          }
+          return _BookMerge(
+            a,
+            b,
+            baseline: revisions,
+            useBaseline: useBaseline,
+            conflict: registerConflict,
+            choices: choices,
+          ).merge();
+        },
       );
-      stories = storyRes.items.map(_BookMerge.validatePortraits).toList()
-        ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+      final replaced = {
+        for (final s in local.stories)
+          if ((_deletedStories[s.id] ?? 0) > 0 &&
+              s.updatedAtMs <= _deletedStories[s.id]!)
+            s.id: s,
+      };
+      stories = storyRes.items.map((story) {
+        final time = math.max(
+          lastDeletion[story.id] ?? 0,
+          _deletedStories[story.id] ?? 0,
+        );
+        if (time > 0) {
+          // Persist the boundary even if the first sync saw no retired rows.
+          // A device joining much later can still carry an entire old book.
+          if (story.updatedAtMs > time && story.priorDeletionMs < time) {
+            story = story.copyWith(priorDeletionMs: time);
+          }
+          story = _retiredRows[story.id]?.protect(story, time) ?? story;
+          final old = replaced[story.id];
+          if (old != null) {
+            story = (_RetiredBookRows()..add(old)).protect(story, time);
+          }
+        }
+        return _BookMerge.validatePortraits(story);
+      }).toList()..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
       deletedStories = storyRes.tombstones;
 
       final gcRes = combineWithTombstones(

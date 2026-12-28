@@ -93,19 +93,15 @@ class _ScriptsState extends State<_Scripts> {
       status = null;
     });
     try {
-      final file = await openFile(acceptedTypeGroups: const [_scriptFiles]);
+      final file = await FileTransferService.pickBinaryFile(
+        acceptedTypeGroups: const [_scriptFiles],
+        maxBytes: StoryScript.maxBytes,
+      );
       if (file == null || !mounted) return;
-      if (await file.length() > StoryScript.maxBytes) {
-        throw const FormatException();
-      }
-      final bytes = await file.readAsBytes();
-      if (!mounted) return;
       final draft = StoryScript.fromFile(
-        utf8.decode(bytes),
+        utf8.decode(file.bytes),
         id: const Uuid().v4(),
-        fallbackName: p.basenameWithoutExtension(
-          FileTransferService.resolveDisplayName(file),
-        ),
+        fallbackName: p.basenameWithoutExtension(file.name),
         storyId: c.activeStory.id,
       );
       await _edit(draft, create: true);

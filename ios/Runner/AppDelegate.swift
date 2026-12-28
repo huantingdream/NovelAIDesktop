@@ -20,6 +20,22 @@ import UIKit
     )
     channel.setMethodCallHandler { call, result in
       switch call.method {
+      case "excludeRecovery":
+        guard let path = call.arguments as? String else {
+          result(FlutterError(code: "path", message: nil, details: nil))
+          return
+        }
+        do {
+          var directory = URL(fileURLWithPath: path, isDirectory: true)
+          var values = URLResourceValues()
+          values.isExcludedFromBackup = true
+          try directory.setResourceValues(values)
+          result(nil)
+        } catch {
+          result(FlutterError(code: "backup", message: nil, details: nil))
+        }
+      case "getStorageKey":
+        DeviceStorageKey.handle(call.arguments, result: result)
       case "openUrl":
         guard let raw = call.arguments as? String,
               let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
@@ -45,9 +61,27 @@ import UIKit
         let board = UIPasteboard.general
         board.setData(png.data, forPasteboardType: "public.png")
         result(board.hasImages)
-      case "shareText", "shareBook":
+      case "shareText", "shareBook", "shareExport":
         let item: Any
-        if call.method == "shareBook" {
+        if call.method == "shareExport" {
+          guard let path = call.arguments as? String,
+                let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            result(false)
+            return
+          }
+          let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+          let folder = file.deletingLastPathComponent()
+          let root = documents.resolvingSymlinksInPath().appendingPathComponent("NovelAI/Output")
+          guard folder.deletingLastPathComponent().path == root.path,
+                ["Backups", "Exports", "Scripts", "Stories"].contains(folder.lastPathComponent),
+                ["json", "story", "scenario", "lorebook", "naiv4vibe", "naiv4vibebundle",
+                 "md", "txt", "naiscript"].contains(file.pathExtension.lowercased()),
+                (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            result(false)
+            return
+          }
+          item = file
+        } else if call.method == "shareBook" {
           guard let name = call.arguments as? String,
                 !name.isEmpty, !name.contains("/"), !name.contains("\\"),
                 let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {

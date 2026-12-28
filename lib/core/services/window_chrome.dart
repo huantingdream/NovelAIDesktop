@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -17,6 +18,29 @@ enum StartupStatus {
 /// Swift (macOS) and Win32 (Windows) MethodChannel handlers.
 abstract final class WindowChrome {
   static const MethodChannel _channel = MethodChannel('novelai_desktop/window');
+
+  static Future<String?> archiveFolder(
+    String path, {
+    bool selected = false,
+  }) async {
+    if (!Platform.isMacOS) return path;
+    try {
+      return await _channel.invokeMethod<String>(
+        selected ? 'selectArchiveFolder' : 'restoreArchiveFolder',
+        path,
+      );
+    } on MissingPluginException {
+      return path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> showWindow() async {
+    try {
+      await _channel.invokeMethod<void>('showWindow');
+    } catch (_) {}
+  }
 
   static Future<void> startDragging() async {
     try {

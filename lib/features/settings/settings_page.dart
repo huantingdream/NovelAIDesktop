@@ -21,10 +21,12 @@ import '../../shared/widgets/feature_guide_dialog.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
 import '../../shared/widgets/studio_controls.dart';
-import 'drive_conflict_dialog.dart';
+import 'credential_card.dart';
+import 'drive_sync_action.dart';
 import 'drive_history_dialog.dart';
 import 'generation_defaults_card.dart';
 import 'startup_preferences.dart';
+import 'storage_card.dart';
 import 'workflow_settings.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -108,18 +110,28 @@ class _SettingsPageState extends State<SettingsPage> {
       }
       return;
     }
-    widget.controller.updateArchiveConfig(
-      widget.controller.archive.copyWith(saveRootDir: path),
-    );
+    final saved = await widget.controller.chooseArchiveRoot(path);
+    if (!saved && mounted) {
+      showStudioFeedback(
+        context,
+        zh ? '无法保留目录授权，请检查权限并重选。' : 'Could not save folder access. Check permissions and select it again.',
+      );
+    }
   }
 
-  Future<void> _exportBackup() async {
+  Future<void> _exportBackup({bool stories = false}) async {
     final c = widget.controller;
     final zh = c.strings.zh;
-    final jsonText = c.exportBackupJson();
-    final fileName =
-        'NovelAI-Desktop-backup-${DateTime.now().millisecondsSinceEpoch}.json';
     try {
+      final jsonText = stories ? c.exportStoriesJson() : c.exportBackupJson();
+      final warning = FileTransferService.exceedsAndroidImportLimit(jsonText)
+          ? (zh
+                ? '此备份超过 Android 单文件导入上限 96 MiB。请在桌面端导入。\n'
+                : 'This backup exceeds the 96 MiB Android import limit. Import on desktop.\n')
+          : '';
+      final name = stories ? 'Stories' : 'Desktop';
+      final fileName =
+          'NovelAI-$name-backup-${DateTime.now().millisecondsSinceEpoch}.json';
       final saved = await FileTransferService.saveTextFile(
         suggestedName: fileName,
         acceptedTypeGroups: const [FileTransferService.jsonTypeGroup],
@@ -136,14 +148,16 @@ class _SettingsPageState extends State<SettingsPage> {
           content: jsonText,
           shareSubject: fileName,
           zh: zh,
-          extraNote: zh ? '不包含任何密码、Token 或 API Key。可直接点下方复制全文或发送到其他设备。' : 'Excludes all passwords, tokens, and API keys. Copy or share directly below.',
+          extraNote: zh
+              ? '$warning不包含密码、Token 或 API Key。请将备份文件分享到其他设备或保存到应用外，避免卸载时丢失。'
+              : '${warning}Excludes passwords, tokens and API keys. Share or save the file outside the app before uninstalling.',
         );
       } else {
         showStudioFeedback(
           context,
           zh
-              ? '备份已导出至 ${saved.path}（不包含任何密码或 API Key）'
-              : 'Backup exported to ${saved.path}',
+              ? '$warning备份已导出至 ${saved.path}（不包含任何密码或 API Key）'
+              : '${warning}Backup exported to ${saved.path}',
         );
       }
     } catch (e) {
@@ -152,15 +166,63 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  void _applyImportedBackupJson(String raw) {
-    final zh = widget.controller.strings.zh;
-    final summary = widget.controller.importBackupJson(raw);
+  Future<void> _applyImportedBackupJson(String raw) async {
+    final c = widget.controller;
+    final zh = c.strings.zh;
+    final conflicts = c.backupStoryConflicts(raw);
+    var copy = false;
+    if (conflicts.isNotEmpty) {
+      final choice = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(
+            zh ? '发现同 ID 的不同故事' : 'Different stories with matching IDs',
+          ),
+          content: SingleChildScrollView(
+            child: Text(
+              [
+                zh ? '以下备份故事和本地版本不同。保留本地会跳过这些故事，导入副本会同时保留两版。' : 'Keep local skips these stories. Import copies keeps both versions.',
+                ...conflicts.map((title) => '• $title'),
+              ].join('\n'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(zh ? '取消' : 'Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(zh ? '保留本地' : 'Keep local'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(zh ? '作为副本导入' : 'Import copies'),
+            ),
+          ],
+        ),
+      );
+      if (choice == null || !mounted) return;
+      copy = choice;
+    }
+    final summary = c.importBackupJson(raw, copyConflictingStories: copy);
+    if (!await c.saveNow()) {
+      if (mounted) {
+        showStudioFeedback(
+          context,
+          zh
+              ? '备份已合并到内存，写入失败，请先重试保存。'
+              : 'Merged in memory. Retry saving before closing.',
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     showStudioFeedback(
       context,
       zh
-          ? '已合并备份（${summary.sourceKind}），保留本地同 ID 项。备份中有预设 ${summary.importedPresets} 套、词块 ${summary.importedSnippets} 条、故事 ${summary.importedStories} 篇、画廊分类 ${summary.importedGalleryCollections} 个、统计 ${summary.importedEvents} 批'
-          : 'Backup merged, keeping local items with matching IDs. Backup contained ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedStories} stories, ${summary.importedGalleryCollections} albums and ${summary.importedEvents} events.',
+          ? '已合并备份（${summary.sourceKind}），保留本地同 ID 项。${copy ? '冲突故事已另存为副本。' : ''}备份中有预设 ${summary.importedPresets} 套、词块 ${summary.importedSnippets} 条、故事 ${summary.importedStories} 篇、画廊分类 ${summary.importedGalleryCollections} 个、统计 ${summary.importedEvents} 批'
+          : 'Backup merged, keeping local items with matching IDs. ${copy ? "Conflicting stories imported as copies. " : ""}Backup contained ${summary.importedPresets} presets, ${summary.importedSnippets} snippets, ${summary.importedStories} stories, ${summary.importedGalleryCollections} albums and ${summary.importedEvents} events.',
       duration: const Duration(milliseconds: 3500),
     );
   }
@@ -168,10 +230,11 @@ class _SettingsPageState extends State<SettingsPage> {
   Future<void> _importBackup() async {
     try {
       final file = await FileTransferService.pickTextFile(
+        strictUtf8: true,
         acceptedTypeGroups: const [FileTransferService.jsonTypeGroup],
       );
       if (file == null || !mounted) return;
-      _applyImportedBackupJson(file.content);
+      await _applyImportedBackupJson(file.content);
     } catch (e) {
       if (!mounted) return;
       showStudioFeedback(context, e.toString());
@@ -189,7 +252,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     if (raw == null || raw.isEmpty || !mounted) return;
     try {
-      _applyImportedBackupJson(raw);
+      await _applyImportedBackupJson(raw);
     } catch (e) {
       if (!mounted) return;
       showStudioFeedback(context, e.toString());
@@ -781,13 +844,7 @@ class _SettingsPageState extends State<SettingsPage> {
     List<DriveConflict> details,
   ) async {
     if (!mounted) return null;
-    return showDialog<Map<String, DriveConflictPolicy>>(
-      context: context,
-      builder: (_) => DriveConflictDialog(
-        details: details,
-        zh: widget.controller.strings.zh,
-      ),
-    );
+    return reviewDriveConflicts(context, widget.controller, details);
   }
 
   Widget _buildArchiveTab(BuildContext context, AppController c, bool zh) {
@@ -1545,37 +1602,9 @@ class _SettingsPageState extends State<SettingsPage> {
                           label: Text(zh ? '同步历史' : 'Sync history'),
                         ),
                         FilledButton.tonalIcon(
-                          onPressed:
-                              c.isSyncingDrive ||
-                                  c.isMigratingDrive ||
-                                  (!drive.syncConfig && !drive.syncStats)
-                              ? null
-                              : () async {
-                                  try {
-                                    final r = await c.syncGoogleDriveNow(
-                                      resolveDetails: _resolveDetails,
-                                    );
-                                    if (!r.uploadedSnapshot) return;
-                                    unawaited(
-                                      c.refreshCloudImages(silent: true),
-                                    );
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text(
-                                          zh
-                                              ? '同步完成（${r.remoteFileCount} 份云端快照）：预设 ${r.pulledPresets}、词块 ${r.pulledSnippets}、统计 ${r.pulledEvents}'
-                                              : 'Synced (${r.remoteFileCount} snapshots): +${r.pulledPresets} presets, +${r.pulledSnippets} snippets',
-                                        ),
-                                      ),
-                                    );
-                                  } catch (e) {
-                                    if (!context.mounted) return;
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(content: Text(e.toString())),
-                                    );
-                                  }
-                                },
+                          onPressed: canSyncDrive(c)
+                              ? () => syncDriveNow(context, c)
+                              : null,
                           icon: c.isSyncingDrive
                               ? const SizedBox(
                                   width: 14,
@@ -2067,8 +2096,8 @@ class _SettingsPageState extends State<SettingsPage> {
         SectionCard(
           title: zh ? '便携备份与 Chrome 助手迁移' : 'Portable Backup & Migration',
           subtitle: zh
-              ? '完全兼容 novelai-chrome-assistant 导出的 JSON 备份，支持文件或粘贴剪贴板迁移预设、词块、故事、画廊分类与统计（导出不含任何密码或 API Key）'
-              : 'Compatible with novelai-chrome-assistant JSON backups via file or clipboard paste. Exports never include secrets.',
+              ? '配置和故事分别导出。故事包含章节与快照，不含原图、本机脚本与阅读进度。原图可用 EPUB 携带。仍可导入旧版合并备份和 Chrome 助手 JSON。凭据请单独加密迁移。'
+              : 'Export settings and stories separately. Stories include chapters and snapshots, excluding images, local scripts and reading positions. Use EPUB for images. Older combined and Chrome backups still import. Transfer credentials separately.',
           child: Wrap(
             spacing: 10,
             runSpacing: 10,
@@ -2086,11 +2115,20 @@ class _SettingsPageState extends State<SettingsPage> {
               OutlinedButton.icon(
                 onPressed: _exportBackup,
                 icon: const Icon(Icons.file_download_outlined, size: 18),
-                label: Text(zh ? '导出当前备份 JSON' : 'Export Backup JSON'),
+                label: Text(zh ? '导出配置备份 JSON' : 'Export Settings JSON'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _exportBackup(stories: true),
+                icon: const Icon(Icons.menu_book_outlined, size: 18),
+                label: Text(zh ? '导出故事备份 JSON' : 'Export Stories JSON'),
               ),
             ],
           ),
         ),
+        const SizedBox(height: 16),
+        StorageCard(key: ObjectKey(c), controller: c),
+        const SizedBox(height: 16),
+        CredentialCard(controller: c),
         const SizedBox(height: 16),
         SectionCard(
           title: zh ? 'NovelAI 接口地址（高级 / 反代）' : 'NovelAI Endpoints (Advanced)',

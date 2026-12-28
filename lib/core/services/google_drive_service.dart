@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
 
 import '../models/drive_models.dart';
+import 'credential_vault.dart';
 import 'platform_opener.dart';
 import 'storage_service.dart';
 
@@ -538,9 +539,31 @@ class GoogleDriveService {
     return bytes;
   }
 
+  // Both names match the snapshot pattern used by older desktop clients.
+  // Reserve the books namespace so a device can never name its main file
+  // after another device's story file. New device IDs are UUIDs.
+  static const _booksNamespace = 'books-v1-';
+  static const _booksPrefix = 'nai-desktop-sync-$_booksNamespace';
+  static const _snapshotLimit = 24 * 1024 * 1024;
+  static const _metadata = {'kind', 'source', 'version', 'exportedAt'};
+  // Two windows in one isolate can have separate service instances.
+  static final _snapshotWrites = <(String, String)>{};
+  static const _changedSnapshot = GoogleDriveException('云端设备快照已变更，请重新同步后再试');
+
+  static String _mainName(String deviceId) {
+    if (deviceId.startsWith(_booksNamespace) ||
+        !RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(deviceId)) {
+      throw const GoogleDriveException('无法识别同步设备标识，已暂停同步');
+    }
+    return 'nai-desktop-sync-$deviceId.json';
+  }
+
+  static String _booksName(String deviceId) => '$_booksPrefix$deviceId.json';
+
   /// Discovers sync snapshots inside `config.rootFolderId` (`NovelAI/`) and
-  /// any unmigrated legacy 12-hex subfolders. This device's own snapshot is not
-  /// treated as a competing peer.
+  /// any unmigrated legacy 12-hex subfolders. A restored backup may have the
+  /// same device ID as a newer snapshot. Skip only bytes that this installation
+  /// has already merged and persisted.
   Future<
     ({
       List<String> remotePayloads,
@@ -555,7 +578,8 @@ class GoogleDriveService {
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
     final deviceId = config.deviceId.isEmpty ? _uuid.v4() : config.deviceId;
-    final myFileName = 'nai-desktop-sync-$deviceId.json';
+    final myFileName = _mainName(deviceId);
+    final myBooksName = _booksName(deviceId);
 
     final rootFiles = await _discoverSyncFiles(
       accessToken,
@@ -570,44 +594,50 @@ class GoogleDriveService {
       legacyFiles.addAll(await _discoverSyncFiles(accessToken, child.id));
     }
 
-    final payloads = <String>[];
-    String? myFileId;
-    var total = 0;
-
-    for (final f in rootFiles) {
-      if (f.name == myFileName) {
-        if (myFileId != null) {
-          throw const GoogleDriveException('存在同名设备快照，已暂停同步');
-        }
-        myFileId = f.id;
-        continue;
-      }
-      final raw = await _downloadSyncPayload(
-        accessToken,
-        fileId: f.id,
-        accumulatedBytes: total,
-        onBytes: (n) => total += n,
-      );
-      if (raw != null) payloads.add(raw);
+    final mainFiles = rootFiles.where((f) => f.name == myFileName);
+    final booksFiles = rootFiles.where((f) => f.name == myBooksName);
+    if (mainFiles.length > 1 || booksFiles.length > 1) {
+      throw const GoogleDriveException('存在同名设备快照，已暂停同步');
     }
 
-    // Read-only fallback for unmigrated legacy 12-hex folders so Chrome
-    // snapshots remain readable even before running Cloud Migration.
-    for (final f in legacyFiles) {
-      if (f.name == myFileName) continue;
-      final raw = await _downloadSyncPayload(
-        accessToken,
-        fileId: f.id,
-        accumulatedBytes: total,
-        onBytes: (n) => total += n,
-      );
-      if (raw != null) payloads.add(raw);
+    final mainId = mainFiles.firstOrNull?.id;
+    final booksId = booksFiles.firstOrNull?.id;
+    if (mainId != null && mainId == booksId) throw _changedSnapshot;
+    var mainDigest = '';
+    var booksDigest = '';
+    final payloads = <String>{};
+    var total = 0;
+    for (final f in rootFiles.followedBy(legacyFiles)) {
+      final bytes = await _readSnapshotBytes(accessToken, fileId: f.id);
+      try {
+        final raw = utf8.decode(bytes);
+        _checkPeer(raw, books: f.name.startsWith(_booksPrefix));
+        if (f.id == mainId) {
+          mainDigest = sha256.convert(bytes).toString();
+          if (mainDigest == config.ownConfigDigest) continue;
+        } else if (f.id == booksId) {
+          booksDigest = sha256.convert(bytes).toString();
+          if (booksDigest == config.ownBooksDigest) continue;
+        }
+        total += bytes.length;
+        if (total > 64 * 1024 * 1024) {
+          throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
+        }
+        payloads.add(raw);
+      } on FormatException {
+        // Skipping an unreadable peer could bring back records it deleted.
+        throw const GoogleDriveException('Drive 同步快照损坏，已暂停同步以保护现有数据');
+      }
     }
 
     return (
-      remotePayloads: payloads,
-      fileId: myFileId,
-      updatedConfig: tok.updatedConfig.copyWith(deviceId: deviceId),
+      remotePayloads: payloads.toList(),
+      fileId: mainId,
+      updatedConfig: tok.updatedConfig.copyWith(
+        deviceId: deviceId,
+        ownConfigDigest: mainDigest,
+        ownBooksDigest: booksDigest,
+      ),
     );
   }
 
@@ -615,43 +645,201 @@ class GoogleDriveService {
     String accessToken, {
     required String fileId,
   }) async {
-    final resp = await _client
-        .get(
-          Uri.parse('$_apiBase/drive/v3/files/$fileId?alt=media'),
-          headers: {'Authorization': 'Bearer $accessToken'},
-        )
-        .timeout(const Duration(seconds: 25));
+    if (!_storyFileId.hasMatch(fileId)) {
+      throw const GoogleDriveException('无法识别 Drive 快照文件标识');
+    }
+    final request = http.Request(
+      'GET',
+      Uri.https('www.googleapis.com', '/drive/v3/files/$fileId', {
+        'alt': 'media',
+      }),
+    )..headers['Authorization'] = 'Bearer $accessToken';
+    const timeout = Duration(seconds: 25);
+    final resp = await _client.send(request).timeout(timeout);
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      await resp.stream.listen(null).cancel();
       throw GoogleDriveException(
         '无法读取 Drive 同步快照',
         statusCode: resp.statusCode,
       );
     }
-    if (resp.bodyBytes.length > 24 * 1024 * 1024) {
-      throw const GoogleDriveException('Drive 快照超过 24 MiB');
+    const tooLarge = GoogleDriveException('Drive 快照超过 24 MiB');
+    if ((resp.contentLength ?? 0) > _snapshotLimit) {
+      await resp.stream.listen(null).cancel();
+      throw tooLarge;
     }
-    return resp.bodyBytes;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in resp.stream.timeout(timeout)) {
+      if (bytes.length + chunk.length > _snapshotLimit) throw tooLarge;
+      bytes.add(chunk);
+    }
+    return bytes.takeBytes();
   }
 
-  Future<String?> _downloadSyncPayload(
-    String accessToken, {
-    required String fileId,
-    required int accumulatedBytes,
-    required void Function(int added) onBytes,
+  static void _checkPeer(String raw, {required bool books}) {
+    final data = jsonDecode(raw);
+    const arrays = {
+      'presets',
+      'items',
+      'snippets',
+      'stories',
+      'events',
+      'usageEvents',
+      'storyEvents',
+      'galleryCollections',
+    };
+    const sections = {
+      ...arrays,
+      'categories',
+      'prefs',
+      'settings',
+      'deletedSnippetCategories',
+      'snippetCategoryUpdatedAt',
+      'galleryImageCollections',
+      'galleryImageCollectionsUpdatedAt',
+    };
+    if (data is! Map<String, dynamic> || !data.keys.any(sections.contains)) {
+      throw const FormatException();
+    }
+    if (books &&
+        (data['stories'] is! List ||
+            data.keys.any(
+              (key) => key != 'stories' && !_metadata.contains(key),
+            ))) {
+      throw const FormatException();
+    }
+    void checkRows(Object? records, {bool categories = false}) {
+      if (records is! List) throw const FormatException();
+      for (final record in records) {
+        if (record is! Map ||
+            (record['deleted'] != null && record['deleted'] is! bool)) {
+          throw const FormatException();
+        }
+        if (record['deleted'] != true) continue;
+        final id = categories ? record['name'] ?? record['id'] : record['id'];
+        if ((id ?? '').toString().trim().isEmpty) throw const FormatException();
+      }
+    }
+
+    for (final key in arrays) {
+      if (data.containsKey(key)) checkRows(data[key]);
+    }
+    if (data.containsKey('categories')) {
+      checkRows(data['categories'], categories: true);
+    }
+    for (final prefs in [data, data['prefs'], data['settings']]) {
+      if (prefs == null) continue;
+      if (prefs is! Map) throw const FormatException();
+      if (prefs.containsKey('snippetCategories')) {
+        checkRows(prefs['snippetCategories'], categories: true);
+      }
+      if (prefs != data && prefs.containsKey('galleryCollections')) {
+        checkRows(prefs['galleryCollections']);
+      }
+      final deleted = prefs['deletedSnippetCategories'];
+      if (deleted != null &&
+          (deleted is! Map ||
+              deleted.entries.any(
+                (entry) =>
+                    entry.key.toString().trim().isEmpty ||
+                    (int.tryParse(entry.value.toString()) ?? 0) <= 0,
+              ))) {
+        throw const FormatException();
+      }
+    }
+  }
+
+  // Deliberately outside both Chrome and desktop snapshot namespaces.
+  static const privateFileName = 'nai-private-credentials-v1.json';
+
+  Future<({String? payload, GoogleDriveConfig updatedConfig})>
+  transferCredentials({
+    required GoogleDriveConfig config,
+    required bool Function() stillCurrent,
+    String? encrypted,
+    Future<void> Function(String existing)? verifyReplacement,
   }) async {
-    final bytes = await _readSnapshotBytes(accessToken, fileId: fileId);
-    if (accumulatedBytes + bytes.length > 64 * 1024 * 1024) {
-      throw const GoogleDriveException('Drive 同步快照合计超过 64 MiB');
+    if (!config.isConnected || !stillCurrent()) throw const VaultUnavailable();
+    final auth = await ensureValidToken(config);
+    if (!stillCurrent()) throw const VaultUnavailable();
+    final id = await _findFile(
+      auth.accessToken,
+      parentId: config.rootFolderId,
+      name: privateFileName,
+    );
+    if (!stillCurrent()) throw const VaultUnavailable();
+    String? previous;
+    if (id != null) {
+      if (!_storyFileId.hasMatch(id)) throw const VaultUnavailable();
+      final request = http.Request(
+        'GET',
+        Uri.https('www.googleapis.com', '/drive/v3/files/$id', {
+          'alt': 'media',
+        }),
+      )..headers['Authorization'] = 'Bearer ${auth.accessToken}';
+      final res = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 25));
+      if (res.statusCode != 200 ||
+          (res.contentLength ?? 0) > CredentialVault.maxLength) {
+        await res.stream.listen(null).cancel();
+        throw const VaultUnavailable();
+      }
+      final data = BytesBuilder(copy: false);
+      await for (final chunk in res.stream.timeout(
+        const Duration(seconds: 25),
+      )) {
+        if (chunk.length + data.length > CredentialVault.maxLength) {
+          throw const VaultUnavailable();
+        }
+        data.add(chunk);
+      }
+      previous = utf8.decode(data.takeBytes());
     }
-    onBytes(bytes.length);
-    final raw = utf8.decode(bytes);
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return null;
-      return raw;
-    } catch (_) {
-      return null;
+    if (encrypted != null) {
+      if (encrypted.length > CredentialVault.maxLength || !stillCurrent()) {
+        throw const VaultUnavailable();
+      }
+      final obj = jsonDecode(encrypted) as Map<String, dynamic>;
+      // Serialize only the encrypted envelope. Never send arbitrary JSON.
+      if (obj['kind'] != CredentialVault.portable ||
+          obj['box'] is! String ||
+          obj['salt'] is! String) {
+        throw const VaultUnavailable();
+      }
+      final bytes = utf8.encode(
+        jsonEncode({
+          'kind': CredentialVault.portable,
+          'box': obj['box'],
+          'salt': obj['salt'],
+        }),
+      );
+      if (id == null) {
+        await _uploadResumable(
+          auth.accessToken,
+          parentId: config.rootFolderId,
+          fileName: privateFileName,
+          mimeType: 'application/json',
+          bytes: bytes,
+          stillCurrent: stillCurrent,
+        );
+      } else {
+        if (verifyReplacement == null || previous == null) {
+          throw const VaultUnavailable();
+        }
+        await verifyReplacement(previous);
+        if (!stillCurrent()) throw const VaultUnavailable();
+        await _updateResumable(
+          auth.accessToken,
+          fileId: id,
+          mimeType: 'application/json',
+          bytes: bytes,
+          stillCurrent: stillCurrent,
+        );
+      }
     }
+    if (!stillCurrent()) throw const VaultUnavailable();
+    return (payload: previous, updatedConfig: auth.updatedConfig);
   }
 
   Future<GoogleDriveConfig> writeSyncSnapshot({
@@ -662,15 +850,51 @@ class GoogleDriveService {
     if (!config.isConnected || config.deviceId.isEmpty) {
       throw const GoogleDriveException('尚未绑定云端目录');
     }
+    final key = (config.rootFolderId, config.deviceId);
+    if (!_snapshotWrites.add(key)) throw _changedSnapshot;
+    try {
+      return await _writeSyncSnapshot(config, fileId, localPayloadJson);
+    } finally {
+      _snapshotWrites.remove(key);
+    }
+  }
+
+  Future<GoogleDriveConfig> _writeSyncSnapshot(
+    GoogleDriveConfig config,
+    String? fileId,
+    String localPayloadJson,
+  ) async {
+    final mainName = _mainName(config.deviceId);
+    final booksName = _booksName(config.deviceId);
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
-    // A Drive update replaces the entire file. Read this device's own copy
-    // only for a partial sync, never as a peer in the conflict resolver.
+    // Check the destination again after any review, local save or asset
+    // transfers. An empty digest means no such file existed at read time.
+    Future<({String? id, Uint8List? bytes})> verify({
+      required bool books,
+    }) async {
+      final id = await _findFile(
+        accessToken,
+        parentId: config.rootFolderId,
+        name: books ? booksName : mainName,
+        requireUnique: true,
+      );
+      final expected = books ? config.ownBooksDigest : config.ownConfigDigest;
+      if ((books ? id != null && id == fileId : id != fileId) ||
+          (id == null) != expected.isEmpty) {
+        throw _changedSnapshot;
+      }
+      if (id == null) return (id: null, bytes: null);
+      final bytes = await _readSnapshotBytes(accessToken, fileId: id);
+      if (sha256.convert(bytes).toString() != expected) throw _changedSnapshot;
+      return (id: id, bytes: bytes);
+    }
+
+    final partial = config.syncConfig != config.syncStats;
+    final previous = (await verify(books: false)).bytes;
+    // A Drive update replaces the entire file, including disabled sections.
     var payload = localPayloadJson;
-    if (config.syncConfig != config.syncStats) {
-      final previous = fileId == null
-          ? null
-          : await _readSnapshotBytes(accessToken, fileId: fileId);
+    if (partial) {
       try {
         payload = StorageService.buildPartialDriveSnapshot(
           localPayloadJson: localPayloadJson,
@@ -681,30 +905,108 @@ class GoogleDriveService {
         throw const GoogleDriveException('无法解析 Drive 快照，已停止写入以保留原有数据');
       }
     }
-    final uploadBytes = Uint8List.fromList(utf8.encode(payload));
-    if (uploadBytes.length > 24 * 1024 * 1024) {
-      throw const GoogleDriveException('Drive 快照超过 24 MiB');
+    // A stats-only sync must leave the existing book file alone. A legacy
+    // combined file keeps its stories until configuration sync is enabled.
+    Map<String, dynamic>? books;
+    if (config.syncConfig) {
+      try {
+        final main = jsonDecode(payload);
+        if (main is! Map<String, dynamic>) throw const FormatException();
+        final stories = main.containsKey('stories')
+            ? main.remove('stories')
+            : const [];
+        if (stories is! List) throw const FormatException();
+        books = {
+          for (final key in _metadata) key: ?main[key],
+          'stories': stories,
+        };
+        payload = jsonEncode(main);
+      } on FormatException {
+        throw const GoogleDriveException('无法解析 Drive 快照，已停止写入以保留原有数据');
+      }
     }
-    if (fileId != null) {
-      await _updateResumable(
-        accessToken,
-        fileId: fileId,
-        mimeType: 'application/json',
-        bytes: uploadBytes,
-      );
-    } else {
-      await _uploadResumable(
-        accessToken,
-        parentId: config.rootFolderId,
-        fileName: 'nai-desktop-sync-${config.deviceId}.json',
-        mimeType: 'application/json',
-        bytes: uploadBytes,
-      );
+    final mainBytes = _snapshotBytes(payload);
+    var booksDigest = '';
+    if (books != null) {
+      final id = (await verify(books: true)).id;
+      // Upload the complete story set first, including deletion markers. If
+      // it fails, the combined snapshot is still intact for the next retry.
+      if (id != null || (books['stories'] as List).isNotEmpty) {
+        final bytes = _snapshotBytes(jsonEncode(books));
+        await _writeSnapshotFile(
+          accessToken,
+          config.rootFolderId,
+          booksName,
+          id,
+          bytes,
+        );
+        booksDigest = sha256.convert(bytes).toString();
+        // The first upload can take a minute. Do not overwrite changes that
+        // arrived in the main file while the books were in flight.
+        await verify(books: false);
+      }
     }
+    await _writeSnapshotFile(
+      accessToken,
+      config.rootFolderId,
+      mainName,
+      fileId,
+      mainBytes,
+    );
 
     return tok.updatedConfig.copyWith(
       lastSyncAtMs: DateTime.now().millisecondsSinceEpoch,
+      // A preserved section may not yet have been merged on this device.
+      // Revisit that file on the next full sync, including after a restart.
+      ownConfigDigest: partial ? '' : sha256.convert(mainBytes).toString(),
+      ownBooksDigest: booksDigest,
     );
+  }
+
+  static Uint8List _snapshotBytes(String data) {
+    final bytes = utf8.encode(data);
+    if (bytes.length > _snapshotLimit) {
+      throw const GoogleDriveException('Drive 快照超过 24 MiB');
+    }
+    return bytes;
+  }
+
+  Future<void> _writeSnapshotFile(
+    String token,
+    String parentId,
+    String name,
+    String? id,
+    Uint8List bytes,
+  ) async {
+    if (id == null) {
+      await _uploadResumable(
+        token,
+        parentId: parentId,
+        fileName: name,
+        mimeType: 'application/json',
+        bytes: bytes,
+        beforeCommit: () async {
+          // Drive allows duplicate names. A second device may have created
+          // this name while we were obtaining a resumable upload session.
+          if (await _findFile(
+                token,
+                parentId: parentId,
+                name: name,
+                requireUnique: true,
+              ) !=
+              null) {
+            throw _changedSnapshot;
+          }
+        },
+      );
+    } else {
+      await _updateResumable(
+        token,
+        fileId: id,
+        mimeType: 'application/json',
+        bytes: bytes,
+      );
+    }
   }
 
   /// Walk the configured root in bounded batches. A caller-supplied [limit]
@@ -776,6 +1078,7 @@ class GoogleDriveService {
               name: (item['name'] ?? 'image.png').toString(),
               folderPath: folderPath,
               size: int.tryParse((item['size'] ?? '0').toString()) ?? 0,
+              sha256Checksum: item['sha256Checksum']?.toString(),
               modifiedAt: mod,
               thumbnailLink: item['thumbnailLink']?.toString(),
               webViewLink: item['webViewLink']?.toString(),
@@ -848,7 +1151,7 @@ class GoogleDriveService {
         'includeRemoved': 'true',
         'spaces': 'drive',
         'pageSize': '100',
-        'fields': 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,modifiedTime,parents,trashed,thumbnailLink,webViewLink))',
+        'fields': 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,sha256Checksum,modifiedTime,parents,trashed,thumbnailLink,webViewLink))',
       });
       final resp = await _client
           .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
@@ -880,6 +1183,7 @@ class GoogleDriveService {
             mimeType: (fileMap?['mimeType'] ?? '').toString(),
             name: (fileMap?['name'] ?? '').toString(),
             size: int.tryParse((fileMap?['size'] ?? '0').toString()) ?? 0,
+            sha256Checksum: fileMap?['sha256Checksum']?.toString(),
             modifiedAt: DateTime.tryParse(modStr)?.toLocal(),
             parents: parents,
             thumbnailLink: fileMap?['thumbnailLink']?.toString(),
@@ -1194,6 +1498,8 @@ class GoogleDriveService {
       owner: '',
       lastSyncAtMs: id == config.rootFolderId ? config.lastSyncAtMs : 0,
       syncBaseline: id == config.rootFolderId ? config.syncBaseline : const {},
+      ownConfigDigest: id == config.rootFolderId ? config.ownConfigDigest : '',
+      ownBooksDigest: id == config.rootFolderId ? config.ownBooksDigest : '',
       resolvedConflictHash: id == config.rootFolderId
           ? config.resolvedConflictHash
           : '',
@@ -1265,9 +1571,12 @@ class GoogleDriveService {
     }
     final scanned = await scanLegacyFolders(config: config);
     final token = scanned.updatedConfig.accessToken;
-    final myFileName = config.deviceId.isNotEmpty
-        ? 'nai-desktop-sync-${config.deviceId}.json'
-        : '';
+    final myFiles = {
+      if (config.deviceId.isNotEmpty) ...[
+        _mainName(config.deviceId),
+        _booksName(config.deviceId),
+      ],
+    };
 
     var migratedFolders = 0;
     var movedFiles = 0;
@@ -1359,9 +1668,8 @@ class GoogleDriveService {
         // Duplicate snapshot of THIS exact desktop device: keep the newer one
         // and trash the older duplicate so sync won't see two files with the
         // same deviceId.
-        if (myFileName.isNotEmpty &&
-            targetFolderId == config.rootFolderId &&
-            item.name == myFileName) {
+        if (targetFolderId == config.rootFolderId &&
+            myFiles.contains(item.name)) {
           if (item.modifiedAt.isAfter(existing.modifiedAt)) {
             await _trashFile(token, existing.id);
             await _moveItem(
@@ -1547,7 +1855,7 @@ class GoogleDriveService {
         : "(mimeType = 'image/png' or mimeType = 'image/webp' or mimeType = 'image/jpeg')";
     final fields = folders
         ? 'id,name,parents'
-        : 'id,name,size,modifiedTime,parents,thumbnailLink,webViewLink';
+        : 'id,name,size,sha256Checksum,modifiedTime,parents,thumbnailLink,webViewLink';
     final seenTokens = <String>{};
     String? cursor;
     do {
@@ -1612,6 +1920,7 @@ class GoogleDriveService {
     required String parentId,
     required String name,
     bool isFolder = false,
+    bool requireUnique = false,
   }) async {
     final q =
         "'${_escapeQuery(parentId)}' in parents and trashed = false "
@@ -1620,8 +1929,10 @@ class GoogleDriveService {
     final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
       'q': q,
       'spaces': 'drive',
-      'fields': 'files(id)',
-      'pageSize': '1',
+      'fields': requireUnique
+          ? 'nextPageToken,incompleteSearch,files(id)'
+          : 'files(id)',
+      'pageSize': requireUnique ? '2' : '1',
     });
     final resp = await _client
         .get(uri, headers: {'Authorization': 'Bearer $token'})
@@ -1634,8 +1945,18 @@ class GoogleDriveService {
     }
     final data = jsonDecode(resp.body) as Map<String, dynamic>;
     final files = (data['files'] as List<dynamic>?) ?? const [];
+    const ambiguous = GoogleDriveException('无法唯一确定设备快照，已暂停同步');
+    if (requireUnique &&
+        (data['incompleteSearch'] == true ||
+            data['files'] == null ||
+            data['nextPageToken'] != null ||
+            files.length > 1)) {
+      throw ambiguous;
+    }
     if (files.isEmpty) return null;
-    return (files.first as Map)['id']?.toString();
+    final id = (files.first as Map)['id']?.toString();
+    if (requireUnique && !_storyFileId.hasMatch(id ?? '')) throw ambiguous;
+    return id;
   }
 
   Future<String> _ensureFolder(
@@ -1702,16 +2023,23 @@ class GoogleDriveService {
       }
       final data =
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-      if (data['incompleteSearch'] == true) {
+      final rows = data['files'];
+      if (data['incompleteSearch'] == true || rows is! List) {
         throw const GoogleDriveException('Drive 列表不完整，请稍后再试');
       }
-      for (final f in (data['files'] as List? ?? const []).whereType<Map>()) {
-        final name = f['name'].toString();
+      for (final f in rows) {
+        if (f is! Map ||
+            f['name'] is! String ||
+            f['id'] is! String ||
+            !_storyFileId.hasMatch(f['id'])) {
+          throw const GoogleDriveException('无法识别 Drive 快照文件，已暂停同步');
+        }
+        final name = f['name'] as String;
         if (!RegExp(r'^nai-(desktop-sync|sync-v1)-[a-zA-Z0-9_-]+\.json$')
             .hasMatch(name)) {
           continue;
         }
-        if ((int.tryParse(f['size'].toString()) ?? 0) > 24 * 1024 * 1024) {
+        if ((int.tryParse(f['size'].toString()) ?? 0) > _snapshotLimit) {
           throw const GoogleDriveException('Drive 快照超过 24 MiB');
         }
         files.add((id: f['id'] as String, name: name));
@@ -1727,6 +2055,8 @@ class GoogleDriveService {
     required String fileName,
     required String mimeType,
     required Uint8List bytes,
+    bool Function()? stillCurrent,
+    Future<void> Function()? beforeCommit,
   }) async {
     final initResp = await _client
         .post(
@@ -1758,6 +2088,8 @@ class GoogleDriveService {
       throw const GoogleDriveException('Drive 未返回上传地址');
     }
 
+    if (beforeCommit != null) await beforeCommit();
+    if (stillCurrent?.call() == false) throw const VaultUnavailable();
     final putResp = await _client
         .put(
           Uri.parse(uploadUrl),
@@ -1781,6 +2113,7 @@ class GoogleDriveService {
     required String fileId,
     required String mimeType,
     required Uint8List bytes,
+    bool Function()? stillCurrent,
   }) async {
     final initResp = await _client
         .patch(
@@ -1808,6 +2141,7 @@ class GoogleDriveService {
       throw const GoogleDriveException('Drive 未返回更新地址');
     }
 
+    if (stillCurrent?.call() == false) throw const VaultUnavailable();
     final putResp = await _client
         .put(
           Uri.parse(uploadUrl),

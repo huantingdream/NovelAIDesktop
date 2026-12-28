@@ -283,6 +283,15 @@ abstract final class AppUpdateDialog {
                                   return;
                                 }
 
+                                // An installer can terminate the running app.
+                                if (controller.initialized &&
+                                    !await controller.saveNow()) {
+                                  message(
+                                    zh ? '本地保存失败，已暂停安装。请先保存或导出备份。' : 'Installation paused. Save or export your changes first.',
+                                  );
+                                  return;
+                                }
+                                if (!ctx.mounted) return;
                                 if (isAndroid) {
                                   final installRes = await update.launchAndroid(
                                     file,

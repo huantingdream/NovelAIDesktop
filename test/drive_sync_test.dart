@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
+import 'package:novel_ai_desktop/app/app_destinations.dart';
 import 'package:novel_ai_desktop/core/models/account_models.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
 import 'package:novel_ai_desktop/core/models/prompt_models.dart';
+import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
 import 'package:novel_ai_desktop/core/services/drive_history.dart';
 import 'package:novel_ai_desktop/core/services/drive_sync.dart';
 import 'package:novel_ai_desktop/core/services/google_drive_service.dart';
@@ -96,6 +100,9 @@ class _MemoryHistory extends DriveHistory {
 class FakeDrive extends GoogleDriveService {
   String? written;
   bool fail = false;
+  Completer<void>? holdRead;
+  int reads = 0, writes = 0;
+
   @override
   Future<
     ({
@@ -104,14 +111,19 @@ class FakeDrive extends GoogleDriveService {
       GoogleDriveConfig updatedConfig,
     })
   >
-  readSyncSnapshots({required GoogleDriveConfig config}) async =>
-      (remotePayloads: [peer], fileId: 'my-file', updatedConfig: config);
+  readSyncSnapshots({required GoogleDriveConfig config}) async {
+    reads++;
+    await holdRead?.future;
+    return (remotePayloads: [peer], fileId: 'my-file', updatedConfig: config);
+  }
+
   @override
   Future<GoogleDriveConfig> writeSyncSnapshot({
     required GoogleDriveConfig config,
     required String? fileId,
     required String localPayloadJson,
   }) async {
+    writes++;
     if (fail) throw const GoogleDriveException('offline');
     written = localPayloadJson;
     return config.copyWith(lastSyncAtMs: 123);
@@ -270,6 +282,103 @@ void main() {
       expect(c.presets.single.name, 'new edit');
       expect(d.written, isNull);
     },
+  );
+  testWidgets(
+    'Drive title bar respects sync scopes, blocks repeated taps and reviews conflicts before writing',
+    (t) async {
+      final mobile = DesktopPlatform.isMobile;
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = mobile
+          ? const Size(320, 568)
+          : const Size(960, 640);
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final d = FakeDrive()..holdRead = Completer<void>();
+      final c = controller(d)..selectDestination(AppDestination.account);
+      await t.pumpWidget(NovelAiDesktopApp(controller: c));
+      await t.pumpAndSettle();
+      final quick = find.byKey(const ValueKey('drive-quick-sync'));
+      final details = find.byKey(const ValueKey('drive-status-details'));
+      final now = find.byKey(const ValueKey('drive-sync-now'));
+      final sync = mobile ? now : quick;
+      final conflict = find.text('Drive 同步发现 1 项冲突');
+
+      Future<void> tap(Finder target) async {
+        await t.tap(target.hitTestable());
+        await t.pumpAndSettle();
+      }
+
+      Future<void> closeDetails() async {
+        await t.tapAt(const Offset(4, 4));
+        await t.pumpAndSettle();
+      }
+
+      for (final disabled in [
+        config.copyWith(accessToken: '', rootFolderId: ''),
+        config.copyWith(
+          syncConfig: false,
+          syncStats: false,
+          uploadImages: true,
+        ),
+      ]) {
+        c.updateDriveConfig(disabled);
+        await t.pumpAndSettle();
+        expect(quick, findsNothing);
+        await tap(details);
+        expect(now, findsNothing);
+        await closeDetails();
+      }
+      c.updateDriveConfig(config);
+      await t.pumpAndSettle();
+      expect(d.reads, 0);
+      if (mobile) {
+        expect(quick, findsNothing);
+        await tap(details);
+      }
+      await tap(sync);
+      expect(c.isSyncingDrive, isTrue);
+      expect(d.reads, 1);
+      expect(d.writes, 0);
+      if (mobile) {
+        await tap(details);
+        expect(t.widget<FilledButton>(now).onPressed, isNull);
+      } else {
+        expect(t.widget<IconButton>(quick).onPressed, isNull);
+      }
+      await t.tapAt(t.getCenter(sync));
+      if (mobile) await closeDetails();
+      expect(d.reads, 1);
+      d.holdRead!.complete();
+      await t.pumpAndSettle();
+      expect(conflict, findsOneWidget);
+      expect(d.writes, 0);
+      await tap(find.text('取消'));
+      expect(c.isSyncingDrive, isFalse);
+      expect(c.presets.single.name, 'local');
+      expect(c.drive.lastSyncAtMs, 0);
+      expect(d.writes, 0);
+
+      if (mobile) await tap(details);
+      await tap(sync);
+      expect(conflict, findsOneWidget);
+      expect(d.writes, 0);
+      await tap(find.text('接受远端'));
+      expect(d.writes, 1);
+      expect(c.isSyncingDrive, isFalse);
+      expect(c.drive.lastSyncAtMs, 123);
+      expect(c.presets.first.name, 'peer');
+      expect(
+        StorageService().parseBackupJson(d.written!).presets.first.name,
+        'peer',
+      );
+      expect(t.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
   testWidgets(
     'Drive settings use the current theme and prompt before accepting remote',

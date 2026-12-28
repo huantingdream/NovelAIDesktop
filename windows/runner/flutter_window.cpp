@@ -15,13 +15,13 @@
 #include "image_clipboard.h"
 #include "resource.h"
 #include "startup_item.h"
+#include "storage_key.h"
 #include "utils.h"
 #include "window_layout.h"
 
 namespace {
 
 constexpr UINT kTrayCallback = WM_APP + 81;
-constexpr UINT kRestoreFromTray = WM_APP + 82;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT_PTR kWindowSaveTimer = 0x4E414957;
 constexpr UINT_PTR kNotificationTimer = 0x4E41494E;
@@ -122,15 +122,6 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
 
 FlutterWindow::~FlutterWindow() {}
 
-bool FlutterWindow::RestoreBackgroundWindow() {
-  HWND hwnd = ::FindWindowW(nullptr, L"NovelAI Desktop");
-  if (!hwnd || !::GetPropW(hwnd, kTrayProperty)) return false;
-  DWORD pid = 0;
-  ::GetWindowThreadProcessId(hwnd, &pid);
-  ::AllowSetForegroundWindow(pid);
-  return ::PostMessageW(hwnd, kRestoreFromTray, 0, 0) != FALSE;
-}
-
 bool FlutterWindow::AddTrayIcon(HWND hwnd) {
   if (tray_icon_added_) return true;
   NOTIFYICONDATAW icon{};
@@ -166,14 +157,17 @@ void FlutterWindow::HideToTray(HWND hwnd) {
   }
   hidden_to_tray_ = true;
   if (remember_window_) window_layout::Save(hwnd, window_maximized_);
-  ::SetPropW(hwnd, kTrayProperty, hwnd);
   ::ShowWindow(hwnd, SW_HIDE);
 }
 
 void FlutterWindow::RestoreFromTray(HWND hwnd) {
+  // A second launch can precede the first frame and startup preferences.
+  // Do not flash an empty window or minimize it again after activation.
+  activation_requested_ = true;
+  start_minimized_ = false;
+  if (!first_frame_shown_) return;
   const bool was_hidden = hidden_to_tray_;
   hidden_to_tray_ = false;
-  ::RemovePropW(hwnd, kTrayProperty);
   if (!always_show_tray_icon_) RemoveTrayIcon(hwnd);
   ::ShowWindow(hwnd, ::IsIconic(hwnd) ? SW_RESTORE : SW_SHOW);
   // Explorer may leave a hidden window on a disconnected display.
@@ -199,7 +193,8 @@ void FlutterWindow::ConfigureWindow(HWND hwnd,
     window_layout::Clear();
   }
   if (!preferences_applied_) {
-    start_minimized_ = ReadOption(preferences, "startMinimized");
+    start_minimized_ =
+        !activation_requested_ && ReadOption(preferences, "startMinimized");
     if (first_frame_shown_ && start_minimized_) ApplyStartupVisibility(hwnd);
   }
   preferences_applied_ = true;
@@ -298,6 +293,10 @@ bool FlutterWindow::OnCreate() {
 
   HWND hwnd = GetHandle();
   if (hwnd) {
+    // Older releases only forward a launch to a window with this property.
+    // Keep it on visible windows too so a legacy shortcut cannot open a
+    // second writer while the new app is in the foreground.
+    ::SetPropW(hwnd, kTrayProperty, hwnd);
     // Enable modern frameless Win32 chrome while keeping native Windows 11
     // rounded corners, drop shadow, resize borders, and Aero Snap.
     const MARGINS margins = {0, 0, 1, 0};
@@ -332,6 +331,33 @@ bool FlutterWindow::OnCreate() {
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) {
         HWND hwnd_handle = GetHandle();
+        if (call.method_name() == "getStorageKey") {
+          const auto* create = std::get_if<bool>(call.arguments());
+          const std::string* key_id = nullptr;
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            const auto flag = args->find(flutter::EncodableValue("create"));
+            const auto id = args->find(flutter::EncodableValue("keyId"));
+            if (args->size() == 2 && flag != args->end() && id != args->end()) {
+              key_id = std::get_if<std::string>(&id->second);
+              if (key_id) create = std::get_if<bool>(&flag->second);
+            }
+          }
+          std::vector<uint8_t> key;
+          const auto status = create ? ReadStorageKey(*create, &key, key_id)
+                                     : StorageKeyResult::kError;
+          if (status == StorageKeyResult::kSuccess) {
+            flutter::EncodableValue value(std::move(key));
+            result->Success(value);
+            auto& bytes = std::get<std::vector<uint8_t>>(value);
+            SecureZeroMemory(bytes.data(), bytes.size());
+          } else if (status == StorageKeyResult::kMissing) {
+            result->Success();
+          } else {
+            result->Error("storage_key_failed", "Local key unavailable.");
+          }
+          return;
+        }
         if (call.method_name() == "readImages") {
           flutter::EncodableList images;
           for (auto& bytes : ReadImagesFromClipboard(hwnd_handle)) {
@@ -393,6 +419,9 @@ bool FlutterWindow::OnCreate() {
           tray_zh_ = zh == nullptr || *zh;
           HideToTray(hwnd_handle);
           result->Success();
+        } else if (method == "showWindow") {
+          RestoreFromTray(hwnd_handle);
+          result->Success();
         } else if (method == "close") {
           ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
           result->Success();
@@ -446,6 +475,7 @@ bool FlutterWindow::OnCreate() {
   flutter_controller_->engine()->SetNextFrameCallback([this]() {
     first_frame_shown_ = true;
     ApplyStartupVisibility(GetHandle());
+    if (activation_requested_) RestoreFromTray(GetHandle());
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -473,9 +503,6 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               LPARAM const lparam) noexcept {
   if (message == WM_SIZE && wparam != SIZE_MINIMIZED) {
     window_maximized_ = ::IsZoomed(hwnd) != FALSE;
-    if (!hidden_to_tray_) ::RemovePropW(hwnd, kTrayProperty);
-  } else if (message == WM_SIZE && wparam == SIZE_MINIMIZED) {
-    ::SetPropW(hwnd, kTrayProperty, hwnd);
   }
   if (remember_window_) {
     if (message == WM_MOVE || message == WM_SIZE) {

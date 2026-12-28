@@ -22,7 +22,7 @@ class _DraftRecovery {
     c._promptBlocks,
     c._useBlocksMode,
     c.activeCharacterIndex,
-    c._activePresetName,
+    c._activePreset,
     c._studioImages,
   );
 
@@ -74,7 +74,7 @@ class _DraftRecovery {
     enabled = value;
     pending = null;
     _cancel();
-    c._draftChanged();
+    c._notifyIfAlive();
     if (value) {
       _dirty = true;
       await flush();
@@ -95,14 +95,17 @@ class _DraftRecovery {
           .map((l) => List<PromptBlock>.of(l))
           .toList();
       c._activeCharacterIndex = draft.activeCharacter;
-      c._activePresetName = draft.presetName;
+      // A name is not unique. Legacy drafts only restore the display name.
+      c._activePreset =
+          c._presets.where((p) => p.id == draft.presetId).firstOrNull ??
+          Preset(id: '', name: draft.presetName);
       c._undoSnapshot = null;
       c._studioMode = StudioWorkspaceMode.image;
       c._destination = AppDestination.studio;
       c._ensureCharacterBlocksAligned();
     }
     _observed = _signature;
-    c._draftChanged();
+    c._notifyIfAlive();
     // Preserve the existing checkpoint until the first edit or a clean exit.
     if (!restore) await _write(null);
   }
@@ -139,7 +142,8 @@ class _DraftRecovery {
       ),
       useBlocks: c._useBlocksMode,
       activeCharacter: c.activeCharacterIndex,
-      presetName: c._activePresetName,
+      presetName: c.activePresetName,
+      presetId: c._activePreset?.id,
       hadImages: c._studioImages.items.isNotEmpty,
     );
     return _write(draft);
@@ -168,12 +172,12 @@ class _DraftRecovery {
         }
         if (failed) {
           failed = false;
-          c._draftChanged();
+          c._notifyIfAlive();
         }
       } catch (_) {
         if (!failed) {
           failed = true;
-          c._draftChanged();
+          c._notifyIfAlive();
         }
       }
     });

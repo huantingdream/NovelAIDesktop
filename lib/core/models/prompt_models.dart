@@ -574,8 +574,8 @@ class Preset {
     },
     if (customDirTemplate != null || customFileTemplate != null)
       'archive': {
-        'dir': customDirTemplate ?? '{date}/{preset}',
-        'file': customFileTemplate ?? '{time}_seed{seed}_{index}',
+        'dir': ?_label(customDirTemplate),
+        'file': ?_label(customFileTemplate),
       },
     if (createdAt != null) 'createdAt': createdAt,
     if (updatedAt != null) 'updatedAt': updatedAt,
@@ -630,8 +630,8 @@ class Preset {
           .whereType<Map<String, dynamic>>()
           .map(CharacterPrompt.fromJson)
           .toList(),
-      customDirTemplate: archive?['dir']?.toString(),
-      customFileTemplate: archive?['file']?.toString(),
+      customDirTemplate: _label(archive?['dir']?.toString()),
+      customFileTemplate: _label(archive?['file']?.toString()),
       createdAt: (json['createdAt'] as num?)?.toInt(),
       updatedAt: (json['updatedAt'] as num?)?.toInt(),
     );

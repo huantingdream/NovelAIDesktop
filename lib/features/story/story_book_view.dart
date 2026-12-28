@@ -286,7 +286,11 @@ extension _BookView on StoryStudioPageState {
     final count = book.chapters.length;
     final busy = c.isGeneratingStory;
     final label = chapter == null
-        ? (zh ? '共 $count 章' : '$count chapters')
+        ? (zh
+              ? '共 $count 章'
+              : count == 1
+              ? '1 chapter'
+              : '$count chapters')
         : chapter.title.isEmpty
         ? (zh ? '第 ${index + 1} 章' : 'Chapter ${index + 1}')
         : chapter.title;

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/drive_models.dart';
@@ -163,6 +164,7 @@ void main() {
           name: '$id.png',
           folderPath: '',
           size: _png.length,
+          sha256Checksum: sha256.convert(_png).toString(),
           modifiedAt: DateTime.utc(2026),
         ),
     ];
@@ -171,7 +173,7 @@ void main() {
       p.join(root.path, 'Drive', app.cloudImages.first.name),
     );
     await existing.create(recursive: true);
-    await existing.writeAsBytes([1]);
+    await existing.writeAsBytes(_png);
   }
 
   test('Picture references report progress even when reused or unavailable, then clear on write and restore', () async {

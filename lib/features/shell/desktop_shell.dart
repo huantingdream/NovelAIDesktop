@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
 import 'package:desktop_drop/desktop_drop.dart';
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show kReleaseMode, listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -92,23 +92,96 @@ class _DesktopShellState extends State<DesktopShell>
     super.dispose();
   }
 
+  Future<AppExitResponse>? _exitRequest;
+
   @override
-  Future<AppExitResponse> didRequestAppExit() async {
-    await widget.controller.finishStudioSession();
-    return AppExitResponse.exit;
+  Future<AppExitResponse> didRequestAppExit() =>
+      _exitRequest ??= _requestExit().whenComplete(() {
+        _exitRequest = null;
+      });
+
+  Future<AppExitResponse> _requestExit() async {
+    final c = widget.controller;
+    final alreadyFailed = c.saveFailed;
+    final focus = FocusManager.instance;
+    final previous = focus.primaryFocus;
+    KeyEventResult blockKeys(KeyEvent _) => KeyEventResult.handled;
+    // Cover all routes, including editors opened in dialogs. Never wait for
+    // a frame here: a hidden tray window may not be producing any frames.
+    final barrier = OverlayEntry(
+      builder: (_) => Stack(
+        children: [
+          const ModalBarrier(dismissible: false, color: Color(0x44000000)),
+          Center(
+            child: CircularProgressIndicator(
+              semanticsLabel: c.strings.t('正在保存', 'Saving'),
+            ),
+          ),
+        ],
+      ),
+    );
+    Overlay.of(context, rootOverlay: true).insert(barrier);
+    focus.addEarlyKeyEventHandler(blockKeys);
+    try {
+      previous?.unfocus();
+      // A final IME commit or a generation already in progress can land
+      // after the first snapshot. Retry once, then keep the app open if
+      // content is still changing instead of exiting with a stale write.
+      for (var pass = 0; pass < 2; pass++) {
+        final saving = c.saveNow();
+        final stories = c.stories;
+        if (!await saving || !mounted) break;
+        c.flushStoryEdits?.call();
+        if (listEquals(stories, c.stories)) {
+          await c.finishStudioSession();
+          return AppExitResponse.exit;
+        }
+      }
+    } finally {
+      focus.removeEarlyKeyEventHandler(blockKeys);
+      barrier.remove();
+      barrier.dispose();
+    }
+    await WindowChrome.showWindow();
+    if (!mounted) return AppExitResponse.cancel;
+    if (previous?.context?.mounted == true) previous!.requestFocus();
+    if (alreadyFailed && c.saveFailed) {
+      final t = c.strings.t;
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(t('仍未保存成功', 'Changes are still unsaved')),
+          content: Text(
+            t(
+              '建议先在设置中导出备份。强制退出会丢失未保存的修改，磁盘原存档将保持不变。',
+              'Export a backup from Settings first. Quitting now loses unsaved changes and keeps the file on disk.',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(t('放弃修改并退出', 'Discard changes and quit')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(t('返回', 'Go back')),
+            ),
+          ],
+        ),
+      );
+      return discard == true ? AppExitResponse.exit : AppExitResponse.cancel;
+    }
+    return AppExitResponse.cancel;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.detached) {
-      unawaited(widget.controller.finishStudioSession());
-    }
     if (state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused) {
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // Detaching can mean the OS reclaimed a view. Only a confirmed exit
+      // may remove the pending recovery checkpoint.
       widget.controller.setSubscriptionPollingPaused(true);
-    }
-    if (state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused) {
       widget.controller.flushPendingPersist();
     }
     if (state == AppLifecycleState.resumed) {
@@ -131,6 +204,10 @@ class _DesktopShellState extends State<DesktopShell>
 
   Future<void> _handleOsDrop(DropDoneDetails details) async {
     setState(() => _draggingOsFile = false);
+    if (_exitRequest != null) {
+      _storyStudio.currentState?.showStoryDrop(null);
+      return;
+    }
     if (_droppingInStory) {
       await _storyStudio.currentState?.dropStoryPictures(
         details.files,
@@ -323,6 +400,53 @@ class _DesktopShellState extends State<DesktopShell>
     final isMobileLayout =
         MediaQuery.sizeOf(context).width < 760 || DesktopPlatform.isMobile;
 
+    final notice = c.saveFailed || c.archivePermissionLost
+        ? Material(
+            color: Theme.of(context).colorScheme.errorContainer,
+            child: Row(
+              children: [
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    c.saveFailed
+                        ? (c.stateConflict
+                              ? c.strings.t(
+                                  '磁盘存档已变化，已阻止覆盖。请先导出备份，再重新打开。',
+                                  'State changed on disk. Export a backup before reopening.',
+                                )
+                              : c.strings.t(
+                                  '本地保存失败，请检查磁盘和权限后重试。',
+                                  'Save failed. Check storage and permissions, then retry.',
+                                ))
+                        : c.strings.t(
+                            '存图目录授权已失效，请在设置中重新选择。',
+                            'Choose the output folder again in Settings.',
+                          ),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onErrorContainer,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: c.saveFailed && !c.stateConflict
+                      ? c.saveNow
+                      : () {
+                          c.setSettingsTabIndex(c.saveFailed ? 3 : 1);
+                          c.selectDestination(AppDestination.settings);
+                        },
+                  child: Text(
+                    c.saveFailed && !c.stateConflict
+                        ? c.strings.t('重试', 'Retry')
+                        : c.strings.t('设置', 'Settings'),
+                  ),
+                ),
+              ],
+            ),
+          )
+        : null;
     final pageStack = Stack(
       fit: StackFit.expand,
       children: [
@@ -349,6 +473,7 @@ class _DesktopShellState extends State<DesktopShell>
             bottom: false,
             child: Column(
               children: [
+                if (notice != null && !hideTopBar) notice,
                 if (!hideTopBar) ...[
                   _MobileTopBar(controller: c, onOpenGuide: _openGuide),
                   Container(height: 1, color: palette.hairline),
@@ -382,6 +507,7 @@ class _DesktopShellState extends State<DesktopShell>
                           onOpenGuide: _openGuide,
                         ),
                         Container(height: 1, color: palette.hairline),
+                        ?notice,
                         Expanded(child: pageStack),
                       ],
                     ),
@@ -769,6 +895,8 @@ class _FramelessTopBar extends StatelessWidget {
 
     final width = MediaQuery.sizeOf(context).width;
     final compactBar = width < 1040;
+    final iconsOnly = width < 960;
+    final compactActions = width < 1180;
     final showSubtitle = dest != AppDestination.studio && width >= 1080;
 
     return Container(
@@ -802,17 +930,24 @@ class _FramelessTopBar extends StatelessWidget {
             if (controller.studioMode == StudioWorkspaceMode.image) ...[
               StudioTopPill(
                 icon: Icons.view_sidebar_outlined,
-                label: compactBar
+                label: iconsOnly
+                    ? null
+                    : compactBar
                     ? (zh ? '词库' : 'Lib')
                     : (zh ? '词块与预设' : 'Library'),
-                tooltip: toggleKey,
+                tooltip: iconsOnly
+                    ? '${zh ? '词库' : 'Library'} · $toggleKey'
+                    : toggleKey,
                 active: controller.showLibraryPane,
                 onTap: controller.toggleLibraryPane,
               ),
               const SizedBox(width: 5),
               StudioTopPill(
                 icon: Icons.tune_rounded,
-                label: compactBar
+                tooltip: iconsOnly ? (zh ? '参数栏' : 'Inspector') : null,
+                label: iconsOnly
+                    ? null
+                    : compactBar
                     ? (zh ? '参数' : 'Params')
                     : (zh ? '参数栏' : 'Inspector'),
                 active: controller.showParamsPane,
@@ -822,7 +957,7 @@ class _FramelessTopBar extends StatelessWidget {
                 const SizedBox(width: 6),
                 StudioTopPill(
                   icon: Icons.undo_rounded,
-                  label: compactBar ? '' : (zh ? '撤回' : 'Undo'),
+                  label: compactActions ? null : (zh ? '撤回' : 'Undo'),
                   tooltip: zh ? '撤回' : 'Undo',
                   accent: true,
                   onTap: controller.undoStudioChange,
@@ -831,17 +966,24 @@ class _FramelessTopBar extends StatelessWidget {
             ] else ...[
               StudioTopPill(
                 icon: Icons.menu_book_outlined,
-                label: compactBar
+                label: iconsOnly
+                    ? null
+                    : compactBar
                     ? (zh ? '书架' : 'Books')
                     : (zh ? '故事书架' : 'Stories'),
-                tooltip: toggleKey,
+                tooltip: iconsOnly
+                    ? '${zh ? '书架' : 'Stories'} · $toggleKey'
+                    : toggleKey,
                 active: controller.showStoryShelfPane,
                 onTap: controller.toggleStoryShelfPane,
               ),
               const SizedBox(width: 5),
               StudioTopPill(
                 icon: Icons.tune_rounded,
-                label: compactBar
+                tooltip: iconsOnly ? (zh ? '参数栏' : 'Inspector') : null,
+                label: iconsOnly
+                    ? null
+                    : compactBar
                     ? (zh ? '参数' : 'Params')
                     : (zh ? '设定与参数' : 'Inspector'),
                 active: controller.showStoryInspectorPane,
@@ -851,7 +993,7 @@ class _FramelessTopBar extends StatelessWidget {
                 const SizedBox(width: 6),
                 StudioTopPill(
                   icon: Icons.undo_rounded,
-                  label: compactBar ? '' : (zh ? '撤回' : 'Undo'),
+                  label: compactActions ? null : (zh ? '撤回' : 'Undo'),
                   tooltip: zh ? '撤回' : 'Undo',
                   accent: true,
                   onTap: controller.undoLastStoryContinuation,
@@ -861,7 +1003,7 @@ class _FramelessTopBar extends StatelessWidget {
                 const SizedBox(width: 4),
                 StudioTopPill(
                   icon: Icons.redo_rounded,
-                  label: compactBar ? '' : (zh ? '重做' : 'Redo'),
+                  label: compactActions ? null : (zh ? '重做' : 'Redo'),
                   tooltip: zh ? '重做' : 'Redo',
                   onTap: controller.redoLastStoryChange,
                 ),
@@ -894,10 +1036,10 @@ class _FramelessTopBar extends StatelessWidget {
                           : const SizedBox.expand(),
                     ),
                   ),
-                  if (room.maxWidth >= 88) ...[
+                  if (room.maxWidth >= 64) ...[
                     DriveSyncIndicator(
                       controller: controller,
-                      maxWidth: (room.maxWidth / 2).clamp(0.0, 240.0),
+                      maxWidth: (room.maxWidth - 32).clamp(0.0, 240.0),
                     ),
                     const SizedBox(width: 6),
                   ],
@@ -906,14 +1048,17 @@ class _FramelessTopBar extends StatelessWidget {
             ),
           ),
           // Tier-differentiated Account & Anlas capsule (Opus Gold / Scroll Violet / Tablet Cyan / Paper Silver)
-          TopBarAccountCapsule(
-            isLoggedIn: controller.isLoggedIn,
-            subscription: sub,
-            showUsage:
-                !controller.subscriptionStale &&
-                MediaQuery.sizeOf(context).width >= 1180,
-            zh: zh,
-            onTap: () => controller.selectDestination(AppDestination.account),
+          // Keep a drag target even when Story shows both Undo and Redo.
+          // The capsule falls back to the tier and balance when constrained.
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: compactActions ? 180 : 310),
+            child: TopBarAccountCapsule(
+              isLoggedIn: controller.isLoggedIn,
+              subscription: sub,
+              showUsage: !controller.subscriptionStale && !compactActions,
+              zh: zh,
+              onTap: () => controller.selectDestination(AppDestination.account),
+            ),
           ),
           const SizedBox(width: 6),
           // 5-Theme Visual Orb Popover
@@ -984,13 +1129,15 @@ class _FramelessTopBar extends StatelessWidget {
                       shape: BoxShape.circle,
                     ),
                   ),
-                  const SizedBox(width: 5),
-                  Text(
-                    zh
-                        ? controller.themePreset.zhLabel.split(' ').last
-                        : controller.themePreset.enLabel,
-                    style: const TextStyle(fontSize: 11),
-                  ),
+                  if (!compactActions) ...[
+                    const SizedBox(width: 5),
+                    Text(
+                      zh
+                          ? controller.themePreset.zhLabel.split(' ').last
+                          : controller.themePreset.enLabel,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ],
                 ],
               ),
             ),

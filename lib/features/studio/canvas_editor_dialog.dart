@@ -14,6 +14,7 @@ import '../../core/models/generation_models.dart';
 import '../../core/models/story_models.dart';
 import '../../core/models/studio_images.dart';
 import '../../core/platform/desktop_platform.dart';
+import '../../core/services/export_file.dart';
 import '../../core/services/canvas_document.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/studio_image_codec.dart';
@@ -269,13 +270,12 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
           : await getApplicationSupportDirectory();
       final dir = await Directory(p.join(root.path, 'Books'))
           .create(recursive: true);
-      final file = File(p.join(dir.path, name));
-      await file.writeAsBytes(bytes, flush: true);
+      final file = await ExportFile.create(p.join(dir.path, name), bytes);
       var shared = false;
       try {
         shared =
             await const MethodChannel('novelai_desktop/window')
-                .invokeMethod<bool>('shareBook', name) ??
+                .invokeMethod<bool>('shareBook', p.basename(file.path)) ??
             false;
       } catch (_) {}
       message = shared
@@ -288,7 +288,7 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
       acceptedTypeGroups: const [FileTransferService.pngTypeGroup],
     );
     if (location == null) return;
-    await File(location.path).writeAsBytes(bytes, flush: true);
+    await ExportFile.selected(location.path, bytes);
     message = t('已导出 ${location.path}', 'Saved ${location.path}');
   });
 
@@ -310,14 +310,12 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
           height: doc.height,
         );
       } else {
-        final file = await openFile(
+        final file = await FileTransferService.pickBinaryFile(
           acceptedTypeGroups: const [studioImageTypeGroup],
+          maxBytes: StudioImageCodec.maxBytes,
         );
         if (file == null) return;
-        if (await file.length() > StudioImageCodec.maxBytes) {
-          throw const FormatException();
-        }
-        image = await StudioImageCodec.importImage(await file.readAsBytes());
+        image = await StudioImageCodec.importImage(file.bytes);
       }
       if (image == null || !mounted) return;
       await doc.importLayer(

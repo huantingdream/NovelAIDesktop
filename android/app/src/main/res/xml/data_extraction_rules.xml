@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="novelai_desktop_state.json.tmp" />
+        <exclude domain="file" path="Recovery/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="novelai_desktop_state.json.tmp" />
+        <exclude domain="file" path="Recovery/" />
+    </device-transfer>
+</data-extraction-rules>

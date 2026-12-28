@@ -14,6 +14,7 @@ add_executable(${BINARY_NAME} WIN32
   "win32_window.cpp"
   "window_layout.cpp"
   "startup_item.cpp"
+  "storage_key.cpp"
   "speech_player.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "Runner.rc"
@@ -40,6 +41,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "$<$<CONFIG:Release>:NOVELAI_R
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib" "winhttp.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "windowscodecs.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "advapi32.lib" "bcrypt.lib" "crypt32.lib" "ole32.lib" "uuid.lib")
 target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib" "mfuuid.lib" "shlwapi.lib" "oleaut32.lib" "delayimp.lib")
 # Windows N may lack Media Foundation. Only voice playback needs it.
 target_link_options(${BINARY_NAME} PRIVATE "/DELAYLOAD:mfplat.dll")
@@ -47,3 +49,12 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Keep this target and its binaries outside the install/packaging tree.
+add_executable(storage_key_test EXCLUDE_FROM_ALL
+  "../tests/storage_key_test.cpp" "storage_key.cpp")
+apply_standard_settings(storage_key_test)
+target_compile_definitions(storage_key_test PRIVATE "NOMINMAX")
+target_link_libraries(storage_key_test PRIVATE bcrypt crypt32 shell32 ole32 uuid)
+set_target_properties(storage_key_test PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")

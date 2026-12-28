@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show max;
 
 import '../models/story_models.dart';
 import 'drive_story_fields.dart';
@@ -380,6 +381,10 @@ AppPersistedState restoreDriveConfiguration(
             jsonEncode(driveStoryMetadata(story));
     return story.copyWith(
       updatedAtMs: stamp,
+      priorDeletionMs: max(
+        story.priorDeletionMs,
+        max(old?.priorDeletionMs ?? 0, current.deletedStoryIds[story.id] ?? 0),
+      ),
       illustrations: images.items,
       deletedIllustrations: images.deleted,
       coverIllustrationId: cover?.id ?? '',

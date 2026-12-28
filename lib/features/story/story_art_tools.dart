@@ -12,6 +12,14 @@ const _illustrationFiles = XTypeGroup(
   ],
 );
 
+Future<List<Uint8List>> _pickArtFiles() => FileTransferService.withPickedFiles(
+  acceptedTypeGroups: const [_illustrationFiles],
+  maxFiles: 16,
+  maxBytes: StoryBookFiles.maxPictureBytes,
+  maxTotalBytes: StoryBookFiles.maxEpubBytes,
+  read: _readArtFiles,
+);
+
 Future<List<Uint8List>> _readArtFiles(List<XFile> files) async {
   if (files.length > 16) throw const FormatException();
   var total = 0;
@@ -111,12 +119,7 @@ extension _StoryArtTools on StoryStudioPageState {
     ),
   );
 
-  Future<void> _pickArt() => _insertArt(() async {
-    final files = await openFiles(
-      acceptedTypeGroups: const [_illustrationFiles],
-    );
-    return _readArtFiles(files);
-  });
+  Future<void> _pickArt() => _insertArt(_pickArtFiles);
 
   Future<void> _pasteArt({SelectionChangedCause? fallback}) => _insertArt(
     ImageClipboard.readImages,

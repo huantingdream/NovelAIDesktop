@@ -12,14 +12,32 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private var documents: DocumentPicker? = null
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (documents?.onResult(requestCode, resultCode, data) != true) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        documents?.cancel()
+        documents = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ImageClipboard.cleanExpired(applicationContext)
+        val picker = DocumentPicker(this)
+        documents = picker
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "novelai_desktop/window"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "getStorageKey" -> StorageKey.get(applicationContext, call.arguments, result)
+                "pickDocuments" -> picker.open(call.arguments as? Map<*, *>, result)
                 "openUrl" -> {
                     val raw = (call.arguments as? String)?.trim().orEmpty()
                     if (raw.isEmpty()) {
@@ -60,6 +78,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "shareBook" -> result.success(shareBook(call.arguments as? String))
+                "shareExport" -> result.success(shareExport(call.arguments as? String))
                 "shareText" -> {
                     val args = call.arguments as? Map<*, *>
                     val text = (args?.get("text") as? String).orEmpty()
@@ -106,9 +125,31 @@ class MainActivity : FlutterActivity() {
             "png" -> "image/png"
             else -> return false
         }
+        return shareFile(filesDir, "Books", name, mime)
+    }
+
+    private fun shareExport(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        val source = File(path)
+        val folder = source.parentFile ?: return false
+        if (folder.name !in setOf("Backups", "Exports", "Scripts", "Stories")) return false
+        val mime = when (source.extension.lowercase()) {
+            "json", "story", "scenario", "lorebook", "naiv4vibe", "naiv4vibebundle" -> "application/json"
+            "md" -> "text/markdown"
+            "txt", "naiscript" -> "text/plain"
+            else -> return false
+        }
+        if (folder.parentFile == File(filesDir, "Books")) {
+            return shareFile(filesDir, "Books/${folder.name}", source.name, mime)
+        }
+        val external = getExternalFilesDir(null) ?: return false
+        if (folder.parentFile != File(external, "NovelAI/Output")) return false
+        return shareFile(external, "NovelAI/Output/${folder.name}", source.name, mime)
+    }
+
+    private fun shareFile(base: File, folder: String, name: String, mime: String): Boolean {
         return try {
-            val books = File(filesDir.canonicalFile, "Books")
-            val file = File(books, name)
+            val file = File(File(base.canonicalFile, folder), name)
             if (file.canonicalFile != file || !file.isFile) return false
             val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
             val send = Intent(Intent.ACTION_SEND).apply {

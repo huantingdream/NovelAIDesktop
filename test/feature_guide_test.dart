@@ -62,7 +62,18 @@ void main() {
       await search(tester, '窗口 托盘');
       expect(find.text('Window position, tray and quitting'), findsOneWidget);
       final keys = find.byKey(const ValueKey('guide-keys'));
-      await tester.ensureVisible(keys);
+      // The final section can be outside the list's build cache when
+      // another platform initialized the test theme first.
+      await tester.scrollUntilVisible(
+        keys,
+        160,
+        scrollable: find
+            .ancestor(
+              of: find.byKey(const ValueKey('guide-start')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.pumpAndSettle();
       await tester.tap(keys);
       await tester.pumpAndSettle();

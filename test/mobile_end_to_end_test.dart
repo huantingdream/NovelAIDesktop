@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,17 +50,39 @@ Future<void> _pumpIo(WidgetTester tester, {Finder? untilFound}) async {
   await tester.pumpAndSettle();
 }
 
-// updateArchiveConfig persists asynchronously. Wait for the real write before
-// inspecting the saved value and removing its temporary directory on Windows.
+Future<void> _finishMobile(
+  WidgetTester tester,
+  AppController controller,
+) async {
+  await tester.pumpWidget(const SizedBox.shrink());
+  try {
+    // Unmount first, then wait for the real write queue before removing files.
+    final saved = await tester.runAsync(controller.saveNow);
+    await tester.pump();
+    expect(saved, isTrue);
+  } finally {
+    controller.dispose();
+  }
+}
+
+// StateJournal chains writes across service instances. Keep the real I/O
+// queue outside individual widget tests' short-lived fake clocks.
 class _ArchiveTestStorage extends StorageService {
-  _ArchiveTestStorage({required super.customFilePath});
+  _ArchiveTestStorage(this.ioZone, Directory dir)
+    : super(customFilePath: p.join(dir.path, 'state.json'));
+  final Zone ioZone;
   late Future<void> saved;
 
   @override
-  Future<void> save(AppPersistedState state) => saved = super.save(state);
+  Future<void> save(AppPersistedState state) =>
+      saved = ioZone.run(() => super.save(state));
 }
 
 void main() {
+  final ioZone = Zone.current;
+  _ArchiveTestStorage storageAt(Directory dir) =>
+      ioZone.run(() => _ArchiveTestStorage(ioZone, dir));
+
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
   });
@@ -113,9 +136,7 @@ void main() {
         addTearDown(() async {
           if (await tmp.exists()) await tmp.delete(recursive: true);
         });
-        final storage = _ArchiveTestStorage(
-          customFilePath: p.join(tmp.path, 'state.json'),
-        );
+        final storage = storageAt(tmp);
         final c = AppController(storage: storage);
         addTearDown(c.dispose);
         c.updateArchiveConfig(
@@ -156,11 +177,7 @@ void main() {
             }
           });
         });
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp!.path, 'state.json'),
-          ),
-        );
+        final c = AppController(storage: storageAt(tmp!));
 
         await tester.pumpWidget(
           _mobileHost(c, (_) => StudioPage(controller: c)),
@@ -208,6 +225,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(c.destination, AppDestination.settings);
         expect(c.settingsTabIndex, 2);
+        await _finishMobile(tester, c);
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
@@ -234,11 +252,7 @@ void main() {
             }
           });
         });
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp!.path, 'state.json'),
-          ),
-        );
+        final c = AppController(storage: storageAt(tmp!));
         c.upsertSnippet(
           const Snippet(
             id: 'sn-mob-1',
@@ -284,6 +298,7 @@ void main() {
         await tester.tap(find.text('手机测试预设'));
         await tester.pumpAndSettle();
         expect(find.text('编辑预设详情'), findsOneWidget);
+        await _finishMobile(tester, c);
       },
       variant: const TargetPlatformVariant({TargetPlatform.iOS}),
     );
@@ -318,11 +333,7 @@ void main() {
           await File(p.join(outDir, 'pic_2.png')).writeAsBytes(_kTinyPngBytes);
         });
 
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp.path, 'state.json'),
-          ),
-        );
+        final c = AppController(storage: storageAt(tmp));
         c.updateArchiveConfig(ArchiveConfig(saveRootDir: outDir));
         await tester.runAsync(() => c.refreshGallery());
         final album = c.upsertGalleryCollection(
@@ -365,9 +376,7 @@ void main() {
         expect(find.textContaining('1 / 2'), findsOneWidget);
         // Finish queued state writes and file image reads before Windows
         // removes the test directory.
-        await tester.pumpWidget(const SizedBox.shrink());
-        await _pumpIo(tester);
-        c.dispose();
+        await _finishMobile(tester, c);
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
@@ -395,11 +404,7 @@ void main() {
           });
         });
         final outDir = p.join(tmp!.path, 'Output');
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp.path, 'state.json'),
-          ),
-        );
+        final c = AppController(storage: storageAt(tmp));
         c.updateArchiveConfig(ArchiveConfig(saveRootDir: outDir));
 
         await tester.pumpWidget(
@@ -468,9 +473,7 @@ void main() {
         final exportedMd = File(p.join(outDir, 'Stories', '手机粘贴故事.md'));
         expect(exportedMd.existsSync(), isTrue);
         expect(exportedMd.readAsStringSync(), contains('# 手机粘贴故事'));
-        await tester.pumpWidget(const SizedBox.shrink());
-        await _pumpIo(tester);
-        c.dispose();
+        await _finishMobile(tester, c);
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
@@ -498,11 +501,7 @@ void main() {
           });
         });
         final outDir = p.join(tmp!.path, 'Output');
-        final c = AppController(
-          storage: StorageService(
-            customFilePath: p.join(tmp.path, 'state.json'),
-          ),
-        );
+        final c = AppController(storage: storageAt(tmp));
         c.updateArchiveConfig(ArchiveConfig(saveRootDir: outDir));
 
         // 1. Account Usage page on 320px phone
@@ -542,15 +541,16 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text('网络与迁移'));
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('导出当前备份 JSON'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('导出当前备份 JSON'));
-        await _pumpIo(tester, untilFound: find.text('备份 JSON 已导出'));
-        expect(find.text('备份 JSON 已导出'), findsOneWidget);
-        expect(find.text('复制全文'), findsOneWidget);
-        Navigator.of(tester.element(find.text('备份 JSON 已导出'))).pop();
-        await tester.pumpAndSettle();
-
+        for (final label in ['导出配置备份 JSON', '导出故事备份 JSON']) {
+          await tester.ensureVisible(find.text(label));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label));
+          await _pumpIo(tester, untilFound: find.text('备份 JSON 已导出'));
+          expect(find.text('备份 JSON 已导出'), findsOneWidget);
+          expect(find.text('复制全文'), findsOneWidget);
+          Navigator.of(tester.element(find.text('备份 JSON 已导出'))).pop();
+          await tester.pumpAndSettle();
+        }
         // Paste JSON backup import
         final backupJson = c.exportBackupJson();
         await tester.ensureVisible(find.text('粘贴 JSON 导入'));
@@ -577,6 +577,7 @@ void main() {
         await tester.tap(find.text('下一条'));
         await tester.pumpAndSettle();
         expect(find.text('画廊自定义分类与左右滑图'), findsOneWidget);
+        await _finishMobile(tester, c);
       },
       variant: const TargetPlatformVariant({TargetPlatform.android}),
     );
