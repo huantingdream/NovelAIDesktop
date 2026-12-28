@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       windows_android_only: ${{ steps.targets.outputs.windows_android_only }}
+      local_apk_sha256: ${{ steps.targets.outputs.local_apk_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,9 +35,18 @@ jobs:
           set -euo pipefail
           version=$(sed -n 's/^version: \([0-9.]*\)+[0-9]*$/\1/p' pubspec.yaml)
           test "v$version" = "$GITHUB_REF_NAME"
-          # Only a trailer on the exact tagged commit opts out of Apple packaging.
-          if git log -1 --format=%B | git interpret-trailers --parse | grep -Fxq 'Release-Platforms: windows,android'; then
+          trailers=$(git log -1 --format=%B | git interpret-trailers --parse)
+          if grep -Fxq 'Release-Platforms: windows,android' <<< "$trailers"; then
             echo "windows_android_only=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -q '^Local-APK-SHA256:' <<< "$trailers"; then
+            if grep -Fxq 'Release-Platforms: windows,android' <<< "$trailers"; then
+              echo "::error::Select one release mode only"
+              exit 1
+            fi
+            digest=$(sed -n 's/^Local-APK-SHA256: //p' <<< "$trailers")
+            [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || exit 1
+            echo "local_apk_sha256=$digest" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup Flutter
@@ -129,6 +139,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') &&
       !github.event.deleted &&
       needs.analyze-and-test.outputs.windows_android_only != 'true' &&
+      needs.analyze-and-test.outputs.local_apk_sha256 == '' &&
       vars.NOVELAI_CI_BUILD_APPLE == 'true'
     needs: analyze-and-test
     # Default: built locally on Apple Silicon via scripts/release_apple.sh to
@@ -196,7 +207,8 @@ jobs:
   build-android:
     name: Build (Android APK)
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted &&
+       needs.analyze-and-test.outputs.local_apk_sha256 == '') ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.android_only)
     needs: analyze-and-test
     runs-on: ubuntu-latest
@@ -239,12 +251,48 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  stage-local-android:
+    name: Verify locally built APK
+    needs: analyze-and-test
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted &&
+      needs.analyze-and-test.outputs.local_apk_sha256 != ''
+    runs-on: ubuntu-latest
+    # Viewing a draft requires push access. No checkout or signing secrets here.
+    permissions:
+      contents: write
+    steps:
+      - name: Match the unsigned draft asset to the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED: ${{ needs.analyze-and-test.outputs.local_apk_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]] || exit 1
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+          gh release download "$GITHUB_REF_NAME" --pattern app-release.apk
+          printf '%s  app-release.apk\n' "$EXPECTED" | sha256sum -c -
+          abis=$(unzip -Z1 app-release.apk | grep -E '^lib/[^/]+/' | cut -d/ -f2 | sort -u)
+          test "$abis" = arm64-v8a
+
+      - name: Pass the verified APK to the isolated signing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unsigned
+          path: app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
   sign-android:
     name: Sign and verify Android APK
+    needs: [build-android, stage-local-android]
     if: >-
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.android_only)
-    needs: build-android
+      !cancelled() &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.android_only)) &&
+      ((needs.build-android.result == 'success' && needs.stage-local-android.result == 'skipped') ||
+       (needs.build-android.result == 'skipped' && needs.stage-local-android.result == 'success'))
     runs-on: ubuntu-latest
     environment: android-release
     permissions: {}
@@ -325,6 +373,7 @@ jobs:
       needs.analyze-and-test.result == 'success' &&
       needs.build-windows.result == 'success' &&
       needs.sign-android.result == 'success' &&
+      needs.analyze-and-test.outputs.local_apk_sha256 == '' &&
       (needs.build-apple.result == 'success' || needs.build-apple.result == 'skipped') &&
       github.event_name == 'push' &&
       startsWith(github.ref, 'refs/tags/v') &&

@@ -153,6 +153,13 @@ Apple 开发者签名、macOS 公证和私有 iOS 安装包的可选配置见 [A
 - 仅发布 Windows 和 Android 时，在打标签的提交说明末尾单独加一行 `Release-Platforms: windows,android`，与正文间隔一空行。CI 会验证这两个平台的三个安装包并直接发布最新版。此标记仅影响当前提交的发版，不改变跨平台开发与测试范围。
 - 手动运行 `CI & Release` 默认只执行检查，不会发布版本。
 
+### 在本机构建 Apple 和 Android 包
+
+1. 在本机运行 `./scripts/release_apple.sh vX.Y.Z --build-only` 和 `flutter build apk --release --target-platform android-arm64`。记录未签名 `app-release.apk` 的 SHA-256。
+2. 在打标签的提交说明末尾留一空行，再单独写 `Local-APK-SHA256: <64 位小写摘要>`。请勿同时使用 `Release-Platforms`。确认编译输入与该提交一致。
+3. 推送提交，先为该提交创建同版本的 GitHub Release 草稿并上传 `app-release.apk`，再推送版本标签。CI 只编译 Windows。它还会核对草稿里的 APK 摘要和架构，交给隔离的签名任务验签。此模式下 CI 不会发布草稿。
+4. 从该次 Actions 取回 Windows 两个文件和签名 APK，复核证书。删除草稿中的未签名 APK，再上传这三个文件和四个公开 Apple 包。确认七个文件的名称、大小和 SHA-256 后再发布。
+
 ## Android 发布签名
 
 从重新签名的 v1.2.1 APK 起，Android 安装包使用固定发布证书。旧版或早期的 v1.2.1 若提示签名冲突，请先备份并确认数据可恢复，再卸载旧包、安装新版。后续覆盖安装需要保持包名、签名一致，且不能降低 Android 版本号。发新版本时同步递增 `pubspec.yaml` 中的构建号。
