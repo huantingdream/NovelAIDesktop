@@ -1,0 +1,38 @@
+{
+  "name": "NovelAI Studio",
+  "identifier": "com.huantingdream.novelaidesktop.source",
+  "sourceURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/update-feeds/sidestore.json",
+  "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.5/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
+  "website": "https://github.com/huantingdream/NovelAIDesktop",
+  "apps": [
+    {
+      "name": "NovelAI Studio",
+      "bundleIdentifier": "com.novelai.desktop.novelAiDesktop",
+      "developerName": "huantingdream",
+      "localizedDescription": "使用 NovelAI 创作图片、编写故事和管理提示词。需自备相关服务账号。",
+      "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.5/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
+      "versions": [
+        {
+          "version": "1.3.5",
+          "date": "2026-12-28T04:10:53Z",
+          "downloadURL": "https://github.com/huantingdream/NovelAIDesktop/releases/download/v1.3.5/NovelAI-Studio-iOS-unsigned.ipa",
+          "size": 13141042,
+          "sha256": "c4ab8958eec872063c5ba5e043ade70e0545e168d87c618d727417ef3d64df01",
+          "minOSVersion": "16.0"
+        }
+      ],
+      "version": "1.3.5",
+      "versionDate": "2026-12-28T04:10:53Z",
+      "downloadURL": "https://github.com/huantingdream/NovelAIDesktop/releases/download/v1.3.5/NovelAI-Studio-iOS-unsigned.ipa",
+      "size": 13141042,
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryAddUsageDescription": "用于将生成的作品保存到相册",
+          "NSPhotoLibraryUsageDescription": "用于导入本地 PNG 原图解析提示词与参数"
+        }
+      }
+    }
+  ],
+  "news": []
+}
