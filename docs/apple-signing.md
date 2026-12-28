@@ -1,6 +1,6 @@
 # 在 Apple Silicon Mac 上打包和签名
 
-从仓库根目录运行 `scripts/release_apple.sh`。示例中的 `v1.3.5` 要与 `pubspec.yaml` 和 `app_constants.dart` 的版本一致。需要 Flutter、完整 Xcode 和命令行工具。iOS Ad Hoc 签名还要用到 Python 3 标准库。
+从仓库根目录运行 `scripts/release_apple.sh`。示例中的 `v1.3.6` 要与 `pubspec.yaml` 和 `app_constants.dart` 的版本一致。需要 Flutter、完整 Xcode、命令行工具和 Python 3 标准库。
 
 | 环境变量 | `--build-only` 的输出 |
 | --- | --- |
@@ -10,9 +10,19 @@
 
 **`--build-only` 跳过 GitHub 发布。配置完整 macOS 签名时，脚本仍会连接 Apple 获取时间戳，并提交应用、DMG 和 PKG 公证。** 两组变量各自独立，每组必须全部设置或全部取消。空值、缺项、签名或验证失败都会终止构建。
 
-## 无证书试编
+## Sparkle 更新签名
 
-在未设置下述变量的终端运行 `./scripts/release_apple.sh v1.3.5 --build-only`。产物位于 `dist-artifacts/`。没有 Developer ID 公证的应用可能被 Gatekeeper 拦截。公开的 `NovelAI-Studio-iOS-unsigned.ipa` 要由安装者自行签名。
+本机发布脚本会在四个 Apple 安装包之外生成 `appcast.xml`。Sparkle 通过 Swift Package Manager 固定在 2.11.1。工具随构建解析到 `build/macos/SourcePackages/artifacts/sparkle/Sparkle/bin`。每次更新请同时递增显示版本和构建号。不要修改应用标识、沙盒目录或钥匙串账户。
+
+签名密钥保存在发布 Mac 的钥匙串，项目专用账户为 `com.huantingdream.novelAiDesktop.sparkle`。这不要求 Apple 付费会员。脚本会先核对钥匙串中的公钥和解压后应用内的 `SUPublicEDKey`，再签署并验证最终 ZIP 和对应的更新清单。清单按发布标签指向同一版本的 ZIP。签名后不得重新压缩、编辑清单或混用其他构建的文件。包含 Sparkle 的应用会在解压前校验签名，并在安装决定前再次请求 Flutter 保存数据。
+
+请安全保留同一把发布密钥。迁移发布机时按 [Sparkle 密钥管理说明](https://sparkle-project.org/documentation/) 安全转移密钥，所有工具使用上述专用账户。私钥不得进入仓库、构建日志或 Release。可用 `generate_keys --account com.huantingdream.novelAiDesktop.sparkle -p` 只读取公钥。密钥缺失或不匹配时脚本会停止，普通开发可直接运行 `flutter build macos --release`。不要为已有用户自行更换公钥。
+
+首次安装以及不含更新清单的旧版 / 云端备用构建继续提供 PKG。验证失败时不会自动切换安装器。更新签名与 Apple 公证是两套检查。临时签名下系统仍可能提示放行、访问原容器或钥匙串。应保留原存档，在权限恢复后重试，勿直接重置凭据。
+
+## 无 Apple 证书打包
+
+在未设置下述变量的终端运行 `./scripts/release_apple.sh v1.3.6 --build-only`。产物位于 `dist-artifacts/`。没有 Developer ID 公证的应用可能被 Gatekeeper 拦截。公开的 `NovelAI-Studio-iOS-unsigned.ipa` 要由安装者自行签名。
 
 ## macOS Developer ID
 
@@ -25,7 +35,7 @@
   export NOVELAI_MAC_APP_IDENTITY='Developer ID Application: Example Company (TEAM123456)'
   export NOVELAI_MAC_INSTALLER_IDENTITY='Developer ID Installer: Example Company (TEAM123456)'
   export NOVELAI_MAC_NOTARY_PROFILE='novelai-notary'
-  ./scripts/release_apple.sh v1.3.5 --build-only
+  ./scripts/release_apple.sh v1.3.6 --build-only
 )
 ```
 
@@ -42,7 +52,7 @@ ZIP 不能直接贴公证票据。脚本先公证应用并贴票，再制作最�
   export NOVELAI_IOS_TEAM_ID='TEAM123456'
   export NOVELAI_IOS_SIGN_IDENTITY='替换为证书指纹'
   export NOVELAI_IOS_PROFILE="$HOME/Signing/NovelAI-AdHoc.mobileprovision"
-  ./scripts/release_apple.sh v1.3.5 --build-only
+  ./scripts/release_apple.sh v1.3.6 --build-only
 )
 ```
 
@@ -52,6 +62,6 @@ ZIP 不能直接贴公证票据。脚本先公证应用并贴票，再制作最�
 
 ## 公开发布
 
-确认标签指向干净工作树的当前提交、已完成 `gh` 登录且需要正式发布后，去掉 `--build-only`。保留需要的 macOS 三项变量，取消全部 iOS 签名变量。命令会等待 CI 草稿，上传三个 macOS 包和未签名 IPA，核验 Windows、Android 与 Apple 的七项产物后发布。云端 Apple 兜底工作流独立运行，无法读取本机钥匙串或这些本地配置。
+确认标签指向干净工作树的当前提交、已完成 `gh` 登录且需要正式发布后，去掉 `--build-only`。保留需要的 macOS 三项变量，取消全部 iOS 签名变量。命令会等待 CI 草稿，上传三个 macOS 包、未签名 IPA 和签名清单，核验七个安装文件与清单后发布。云端 Apple 兜底工作流独立运行，无法读取本机钥匙串或这些本地配置，仅提供传统 PKG 更新及 SideStore 软件源。
 
 Apple 文档可参考[分发 macOS 软件](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)、[公证 macOS 软件](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)和[创建 Ad Hoc 描述文件](https://developer.apple.com/help/account/provisioning-profiles/create-an-ad-hoc-provisioning-profile/)。

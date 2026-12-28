@@ -10,14 +10,25 @@ import '../constants/app_constants.dart';
 import 'platform_opener.dart';
 
 class AppUpdate {
-  const AppUpdate._(this.version, this.name, this.size, this.digest);
+  const AppUpdate._(
+    this.version,
+    this.name,
+    this.size,
+    this.digest,
+    this.sparkleSize,
+  );
   final String version;
   final String name;
   final int size;
   final String digest;
 
+  /// Only set for a macOS release with a matching signed-feed asset and ZIP.
+  /// Sparkle checks the actual signatures with the embedded public key.
+  final int? sparkleSize;
+
   static const repository = 'huantingdream/NovelAIDesktop';
   static const releases = 'https://github.com/$repository/releases';
+  static const iosAsset = 'NovelAI-Studio-iOS-unsigned.ipa';
   static const _limit = 256 * 1024 * 1024;
   static final _version = RegExp(r'^v(\d+)\.(\d+)\.(\d+)$');
   Uri get url => Uri.parse('$releases/download/v$version/$name');
@@ -43,11 +54,14 @@ class AppUpdate {
     Map<String, dynamic> release, {
     required bool macOS,
     bool android = false,
+    bool iOS = false,
     String current = AppConstants.appVersion,
   }) {
     final version = _newerVersion(release, current);
     if (version == null) return null;
-    final file = android
+    final file = iOS
+        ? iosAsset
+        : android
         ? 'NovelAI-Studio-Android.apk'
         : (macOS
               ? 'NovelAI-Desktop-macOS.pkg'
@@ -56,21 +70,38 @@ class AppUpdate {
     if (rawAssets is! List) {
       throw const FormatException('Missing release assets');
     }
-    final asset = rawAssets.whereType<Map<String, dynamic>>().singleWhere(
-      (a) => a['name'] == file && a['state'] == 'uploaded',
+    ({int size, String digest}) metadata(String name) {
+      final asset = rawAssets.whereType<Map<String, dynamic>>().singleWhere(
+        (a) => a['name'] == name && a['state'] == 'uploaded',
+      );
+      final digest = asset['digest'] as String;
+      final size = asset['size'] as int;
+      if (!RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest) ||
+          size <= 0 ||
+          size > _limit) {
+        throw const FormatException('Invalid release metadata');
+      }
+      if (asset['browser_download_url'] !=
+          '$releases/download/v$version/$name') {
+        throw const FormatException('Unexpected release URL');
+      }
+      return (size: size, digest: digest.substring(7));
+    }
+
+    final installer = metadata(file);
+    int? sparkleSize;
+    if (file.endsWith('.pkg') &&
+        rawAssets.whereType<Map>().any((a) => a['name'] == 'appcast.xml')) {
+      metadata('appcast.xml');
+      sparkleSize = metadata('NovelAI-Desktop-macOS.zip').size;
+    }
+    return AppUpdate._(
+      version,
+      file,
+      installer.size,
+      installer.digest,
+      sparkleSize,
     );
-    final digest = asset['digest'] as String;
-    final size = asset['size'] as int;
-    if (!RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest) ||
-        size <= 0 ||
-        size > _limit) {
-      throw const FormatException('Invalid release metadata');
-    }
-    final result = AppUpdate._(version, file, size, digest.substring(7));
-    if (asset['browser_download_url'] != result.url.toString()) {
-      throw const FormatException('Unexpected release URL');
-    }
-    return result;
   }
 
   static Future<Map<String, dynamic>> _fetchLatest(http.Client client) async {
@@ -114,12 +145,13 @@ class AppUpdate {
     required http.Client client,
     required bool macOS,
     bool android = false,
+    bool iOS = false,
   }) async {
     final release = await _fetchLatest(client);
     final version = _newerVersion(release, AppConstants.appVersion);
     if (version == null) return (version: null, update: null);
     try {
-      final update = parse(release, macOS: macOS, android: android);
+      final update = parse(release, macOS: macOS, android: android, iOS: iOS);
       return (version: version, update: update);
     } catch (_) {
       return (version: version, update: null);

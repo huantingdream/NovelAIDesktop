@@ -3,8 +3,7 @@ set -euo pipefail
 
 # Build & package macOS (arm64 DMG/ZIP/PKG) and iOS (arm64 unsigned IPA)
 # locally on an Apple Silicon Mac, then optionally upload them to the
-# GitHub Release draft created by CI and publish atomically once all 7
-# release assets are present.
+# GitHub Release draft created by CI after verifying 7 packages and appcast.xml.
 #
 # Usage:
 #   ./scripts/release_apple.sh v1.2.11 [--build-only]
@@ -101,6 +100,13 @@ fi
 hdiutil verify "$DMG"
 unzip -tq "$ZIP_FILE"
 
+echo "==> Verifying Sparkle installation and signing the final archive and feed"
+ditto -x -k "$ZIP_FILE" "$STAGING/sparkle-check"
+SPARKLE_APP="$STAGING/sparkle-check/NovelAI Desktop.app"
+codesign --verify --deep --strict "$SPARKLE_APP"
+SPARKLE_TOOLS="build/macos/SourcePackages/artifacts/sparkle/Sparkle/bin"
+python3 -B scripts/sparkle_feed.py "$TAG" "$SPARKLE_APP" "$ZIP_FILE" "$SPARKLE_TOOLS"
+
 echo "==> Building iOS release (arm64 unsigned IPA)"
 flutter build ios --release --no-codesign
 IOS_ARCHS="$(lipo -archs build/ios/iphoneos/Runner.app/Runner)"
@@ -122,6 +128,7 @@ APPLE_ASSETS=(
   "NovelAI-Desktop-macOS.zip"
   "NovelAI-Desktop-macOS.pkg"
   "NovelAI-Studio-iOS-unsigned.ipa"
+  "appcast.xml"
 )
 if [[ "$SIGN_IOS" == 1 ]]; then
   echo "==> Creating a local-only iOS Ad Hoc IPA"
@@ -181,24 +188,30 @@ for attempt in $(seq 1 60); do
   sleep 15
 done
 
-echo "==> Uploading 4 local Apple artifacts to $TAG"
+echo "==> Uploading 4 local Apple packages and signed appcast to $TAG"
 gh release upload "$TAG" \
   "$OUT_DIR/NovelAI-Desktop-macOS.dmg" \
   "$OUT_DIR/NovelAI-Desktop-macOS.zip" \
   "$OUT_DIR/NovelAI-Desktop-macOS.pkg" \
   "$OUT_DIR/NovelAI-Studio-iOS-unsigned.ipa" \
+  "$OUT_DIR/appcast.xml" \
   --clobber
 
-echo "==> Verifying all 7 release assets exist"
+echo "==> Verifying all 7 packages and the signed feed"
 FINAL_ASSETS="$(gh release view "$TAG" --json isDraft,assets --jq 'select(.isDraft) | .assets[].name')"
-if grep -Fxq "NovelAI-Studio-iOS-signed.ipa" <<< "$FINAL_ASSETS"; then
-  fail "A private iOS Ad Hoc IPA is present in the draft. Remove it before publishing."
+if grep -Exq 'NovelAI-Studio-iOS-signed\.ipa|app-release\.apk' <<< "$FINAL_ASSETS"; then
+  fail "A private IPA or unsigned APK is present in the draft. Remove it before publishing."
 fi
 for asset in "${CI_ASSETS[@]}" "${APPLE_ASSETS[@]}"; do
   if ! printf '%s\n' "$FINAL_ASSETS" | grep -Fxq "$asset"; then
     echo "Error: Missing asset $asset on release $TAG" >&2
     exit 1
   fi
+done
+for asset in "${APPLE_ASSETS[@]}"; do
+  remote="$(gh release view "$TAG" --json assets --jq ".assets[] | select(.name == \"$asset\" and .state == \"uploaded\") | .digest")"
+  [[ "$remote" == "sha256:$(shasum -a 256 "$OUT_DIR/$asset" | cut -d ' ' -f 1)" ]] ||
+    fail "Release digest mismatch for $asset"
 done
 
 echo "==> Publishing $TAG as latest release"

@@ -9,7 +9,9 @@ import 'package:novel_ai_desktop/app/app.dart';
 import 'package:novel_ai_desktop/app/app_controller.dart';
 import 'package:novel_ai_desktop/core/models/story_models.dart';
 import 'package:novel_ai_desktop/core/platform/desktop_platform.dart';
+import 'package:novel_ai_desktop/core/services/app_update_service.dart';
 import 'package:novel_ai_desktop/core/services/storage_service.dart';
+import 'package:novel_ai_desktop/shared/widgets/sparkle_update.dart';
 import 'package:path/path.dart' as p;
 
 const _desktop = TargetPlatformVariant({
@@ -107,6 +109,68 @@ Future<({AppController app, _Storage store, List<String> calls})> _edit(
 }
 
 void main() {
+  testWidgets(
+    'Sparkle restart saves the final story and keeps the recovery checkpoint',
+    (tester) async {
+      final s = await _edit(tester, 100);
+      const version = 'v99.0.0';
+      final update = AppUpdate.parse({
+        'tag_name': version,
+        'draft': false,
+        'prerelease': false,
+        'assets': [
+          for (final name in [
+            'NovelAI-Desktop-macOS.pkg',
+            'NovelAI-Desktop-macOS.zip',
+            'appcast.xml',
+          ])
+            {
+              'name': name,
+              'state': 'uploaded',
+              'size': 1024,
+              'digest': 'sha256:${'a' * 64}',
+              'browser_download_url':
+                  '${AppUpdate.releases}/download/$version/$name',
+            },
+        ],
+      }, macOS: true)!;
+      const channel = MethodChannel('novelai_desktop/sparkle');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const latest = '安装前最后一次修改。';
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'start');
+        expect(await s.store.reopen(), _after);
+        s.app.updateActiveStory(
+          s.app.activeStory.copyWith(content: latest),
+          bumpContentVersion: true,
+        );
+        s.store.fail = true;
+        expect(
+          await tester.binding.handleRequestAppExit(),
+          AppExitResponse.cancel,
+        );
+        s.store.fail = false;
+        expect(
+          await tester.binding.handleRequestAppExit(),
+          AppExitResponse.exit,
+        );
+        return 'finished';
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.runAsync(() async {
+        s.app.addPromptBlock(content: 'Winter night');
+        expect(
+          await SparkleUpdate.start(s.app, update, mounted: () => true),
+          SparkleResult.finished,
+        );
+        expect(await s.store.reopen(), latest);
+        expect(await (await s.store.studioDraftFile()).exists(), isTrue);
+      });
+      await tester.pump();
+    },
+    variant: const TargetPlatformVariant({TargetPlatform.macOS}),
+  );
+
   testWidgets(
     'Slow exit blocks pointer, keyboard and repeated quit, then unlocks on failure',
     (tester) async {

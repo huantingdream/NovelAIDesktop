@@ -36,6 +36,21 @@ import UIKit
         }
       case "getStorageKey":
         DeviceStorageKey.handle(call.arguments, result: result)
+      case "openSideStore":
+        guard let raw = call.arguments as? String,
+              let url = Self.sideStoreLink(raw) else {
+          result("failed")
+          return
+        }
+        DispatchQueue.main.async {
+          guard UIApplication.shared.canOpenURL(url) else {
+            result("unavailable")
+            return
+          }
+          UIApplication.shared.open(url, options: [:]) { ok in
+            result(ok ? "opened" : "failed")
+          }
+        }
       case "openUrl":
         guard let raw = call.arguments as? String,
               let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
@@ -135,6 +150,26 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     }
+  }
+
+  private static func sideStoreLink(_ raw: String) -> URL? {
+    guard let link = URLComponents(string: raw), link.scheme == "sidestore",
+          link.user == nil, link.password == nil, link.port == nil,
+          link.path.isEmpty, link.fragment == nil,
+          let items = link.queryItems, items.count == 1, items[0].name == "url",
+          let target = items[0].value else { return nil }
+    switch link.host {
+    case "source":
+      guard target == "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/update-feeds/sidestore.json" else {
+        return nil
+      }
+    case "install":
+      let ipa = #"^https://github\.com/huantingdream/NovelAIDesktop/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/NovelAI-Studio-iOS-unsigned\.ipa\z"#
+      guard target.range(of: ipa, options: .regularExpression) != nil else { return nil }
+    default:
+      return nil
+    }
+    return link.url
   }
 
   private static func readSystemProxySettings() -> [String: Any] {

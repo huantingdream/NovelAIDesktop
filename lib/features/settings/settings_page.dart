@@ -20,6 +20,7 @@ import '../../shared/widgets/app_update_dialog.dart';
 import '../../shared/widgets/feature_guide_dialog.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/section_card.dart';
+import '../../shared/widgets/sidestore_dialog.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'credential_card.dart';
 import 'drive_sync_action.dart';
@@ -670,6 +671,16 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (DesktopPlatform.isIOS) ...[
+            OutlinedButton.icon(
+              onPressed: _checkingUpdate
+                  ? null
+                  : () => SideStoreDialog.show(context, c),
+              icon: const Icon(Icons.add_link_rounded, size: 18),
+              label: Text(zh ? '添加 SideStore 源' : 'Add SideStore source'),
+            ),
+            const SizedBox(height: 8),
+          ],
           FeatureGuideButton(zh: zh, shortcuts: c.workflow.shortcuts),
           const SizedBox(height: 8),
           Text(

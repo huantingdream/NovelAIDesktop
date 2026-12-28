@@ -10,6 +10,8 @@ import '../../core/services/app_update_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 import 'app_update_tasks.dart';
+import 'sidestore_dialog.dart';
+import 'sparkle_update.dart';
 
 class _UpdateDialogProgress {
   const _UpdateDialogProgress({
@@ -42,7 +44,8 @@ abstract final class AppUpdateDialog {
   }) {
     final isDesktopInstall =
         DesktopPlatform.isWindows || DesktopPlatform.isMacOS;
-    final canInstall = isDesktopInstall || DesktopPlatform.isAndroid;
+    final canInstall =
+        isDesktopInstall || DesktopPlatform.isAndroid || DesktopPlatform.isIOS;
     // Skip unsolicited automatic startup checks on mobile (cellular / battery).
     if (automatic && !isDesktopInstall) return Future.value();
     // A user tapping during the startup check should see its final result too.
@@ -109,6 +112,7 @@ abstract final class AppUpdateDialog {
         client: client,
         macOS: DesktopPlatform.isMacOS,
         android: isAndroid,
+        iOS: DesktopPlatform.isIOS,
       );
       if (!context.mounted) return;
       if (checkRes.version == null) {
@@ -127,6 +131,11 @@ abstract final class AppUpdateDialog {
       }
       if (!_manual && ModalRoute.of(context)?.isCurrent != true) return;
       offered = true;
+      if (DesktopPlatform.isIOS) {
+        await SideStoreDialog.show(context, controller, update: update);
+        return;
+      }
+      final sparkle = DesktopPlatform.isMacOS && update.sparkleSize != null;
       final state = ValueNotifier(const _UpdateDialogProgress());
       try {
         await showDialog<void>(
@@ -143,13 +152,23 @@ abstract final class AppUpdateDialog {
               final progress = state.value;
               final tasks = AppTaskProgress.active(controller);
               final loading = progress.downloading;
-              final totalMb = (update.size / 1048576).toStringAsFixed(1);
+              final totalMb = ((update.sparkleSize ?? update.size) / 1048576)
+                  .toStringAsFixed(1);
               final gotMb = (progress.received / 1048576).toStringAsFixed(1);
               final pct = progress.fraction != null
                   ? '${(progress.fraction! * 100).round()}%'
                   : '';
 
               String bodyText() {
+                if (sparkle) {
+                  if (loading) {
+                    return zh
+                        ? '请在 Sparkle 窗口中继续更新。'
+                        : 'Continue in the Sparkle window.';
+                  }
+                  return 'v${AppConstants.appVersion} → v${update.version}  ·  $totalMb MB\n\n'
+                      '${zh ? "请先另存需要的图片。Sparkle 会验证更新签名，在你确认后安装并重启。也可从版本页面手动下载 PKG。" : "Save any images you want to keep. Sparkle will verify the update and ask before installing and restarting. The release page also offers a PKG installer."}';
+                }
                 if (loading) {
                   if (progress.verifying) {
                     return zh
@@ -221,7 +240,11 @@ abstract final class AppUpdateDialog {
                           : () => PlatformOpener.openUrl(
                               '${AppUpdate.releases}/tag/v${update.version}',
                             ),
-                      child: Text(zh ? '版本说明' : 'Release notes'),
+                      child: Text(
+                        sparkle
+                            ? (zh ? '版本与安装包' : 'Release page')
+                            : (zh ? '版本说明' : 'Release notes'),
+                      ),
                     ),
                     TextButton(
                       onPressed: loading ? null : () => Navigator.pop(ctx),
@@ -238,6 +261,29 @@ abstract final class AppUpdateDialog {
                               }
                               var keepOpen = false;
                               try {
+                                if (sparkle) {
+                                  state.value = const _UpdateDialogProgress(
+                                    downloading: true,
+                                  );
+                                  final result = await SparkleUpdate.start(
+                                    controller,
+                                    update,
+                                    mounted: () => ctx.mounted,
+                                  );
+                                  if (result == SparkleResult.blocked) {
+                                    message(
+                                      zh ? '已暂停更新。请确认本地保存成功且没有进行中的任务。' : 'Update paused. Check that your work is saved and all tasks have finished.',
+                                    );
+                                  } else if (result ==
+                                      SparkleResult.unavailable) {
+                                    message(
+                                      zh ? '未完成更新。可在版本页面查看安装包。' : 'Update not completed. See the release page for installers.',
+                                      link:
+                                          '${AppUpdate.releases}/tag/v${update.version}',
+                                    );
+                                  }
+                                  return;
+                                }
                                 File file;
                                 final cachedFile = progress.downloadedFile;
                                 state.value = _UpdateDialogProgress(
@@ -334,7 +380,9 @@ abstract final class AppUpdateDialog {
                               }
                             },
                       child: Text(
-                        progress.downloadedFile != null
+                        sparkle
+                            ? (zh ? '用 Sparkle 更新' : 'Update with Sparkle')
+                            : progress.downloadedFile != null
                             ? (zh ? '立即安装' : 'Install now')
                             : (zh ? '下载并安装' : 'Download & install'),
                       ),

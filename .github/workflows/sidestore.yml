@@ -1,0 +1,79 @@
+name: Publish SideStore source
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag to verify and add
+        required: true
+        default: v1.3.6
+        type: string
+  # A release created with GITHUB_TOKEN does not trigger release:published.
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'huantingdream/NovelAIDesktop' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'push' && github.ref_type == 'tag' && inputs.tag == github.ref_name))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      revision: ${{ steps.checkout.outputs.commit }}
+      source: ${{ steps.inspect.outputs.source }}
+    steps:
+      - name: Use the trusted generator from main, never from a release archive
+        id: checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Test generator and branch update rules offline
+        run: python3 -B -m unittest discover -s scripts/tests -p test_sidestore.py
+      - name: Check GitHub release, IPA digest, bundle and icon
+        id: inspect
+        env:
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=$(python3 -B scripts/sidestore.py -- "$TAG")
+          if [[ -n "$source" ]]; then
+            printf 'source=%s\n' "$source" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.source != ''
+    concurrency:
+      group: sidestore-update-feeds
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Use the same verified publisher
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Fast-forward only the independent update-feeds branch
+        env:
+          VERIFIED_SOURCE: ${{ needs.verify.outputs.source }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/sidestore.py --publish

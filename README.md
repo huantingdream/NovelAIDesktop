@@ -111,7 +111,10 @@
 
 ## 更新与 Google Drive
 
-- 自 v1.0.2 起，发布版启动后自动检查 GitHub 正式版。也可以在「设置 → 外观与语言」点击「检查更新」。确认后会下载并校验文件大小与 SHA-256，旧版和预发布版不会触发升级。请先保存当前工作。Windows 安装版会安装并重启，便携版会打开安装向导，macOS 会打开系统安装器。
+- 桌面端启动时检查 GitHub 正式版。四个平台都可以在「设置 → 外观与语言」手动检查更新。Windows 安装版更新后自动重启，便携版打开安装向导，Android 校验 APK 后打开系统安装器。
+- macOS 首次从 v1.3.5 等旧版升级时继续使用 PKG。安装含 Sparkle 的版本后，选择「用 Sparkle 更新」可安装签名 ZIP 并重启。更新前请另存图片。若系统提示访问原应用容器或钥匙串，请先确认应用来源。无 Apple 公证时仍可能需要在系统设置中放行。手动安装请从同一正式版页面下载。
+- iOS 先在 SideStore 配置好签名账号与本机 VPN。检查到新版后点「用 SideStore 更新」，确认安装。请使用原 Apple 账号和应用标识覆盖安装，**切勿先卸载旧版**。如提示安装为另一个应用，先取消并核实签名和应用标识。免费账号仍需定期续签。请提前分别导出配置、故事和加密凭据，原图另存。
+- iOS 设置中也可添加 [SideStore 软件源](https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/update-feeds/sidestore.json)，或复制该地址手动订阅。即使 SideStore 未关联此前手动导入的 IPA，也可以在应用内检查更新。更新与续签由 SideStore 执行。
 - 更新窗口会列出当前任务，包括 Drive 快照、故事图片、画廊下载、后台上传、续写和生图。同步百分比是按阶段估算的，图片计数为实际处理进度。等待期间可以点「稍后」。任务结束后按钮自动恢复，安装前仍需确认。
 - 自 v1.2.7 起，桌面端默认在关闭窗口后继续运行。Windows 点右上角「×」隐藏到系统托盘，单击托盘图标或重新启动程序恢复窗口，右键托盘图标可退出。macOS 点红色关闭按钮隐藏应用，点 Dock 图标恢复，按 ⌘Q 退出。可在「设置 → 外观与语言」关闭「关闭窗口后继续运行」。此选项仅在当前设备生效。
 - Google Drive 默认直接使用根目录 `NovelAI/`（不再按 NovelAI 账号拆分 12 位子目录）。如果之前在旧版或 Chrome 插件下产生了 `NovelAI/<12位ID>/` 或重复 `NovelAI` 目录，可在「设置 → 存图与 Drive」点击「检查旧目录 / 一键迁移到 NovelAI/」，自动原地归并所有图片、子文件夹和同步快照（不覆盖重名文件，迁移后的空旧目录移入 Drive 回收站）。
@@ -158,7 +161,13 @@ Apple 开发者签名、macOS 公证和私有 iOS 安装包的可选配置见 [A
 1. 在本机运行 `./scripts/release_apple.sh vX.Y.Z --build-only` 和 `flutter build apk --release --target-platform android-arm64`。记录未签名 `app-release.apk` 的 SHA-256。
 2. 在打标签的提交说明末尾留一空行，再单独写 `Local-APK-SHA256: <64 位小写摘要>`。请勿同时使用 `Release-Platforms`。确认编译输入与该提交一致。
 3. 推送提交，先为该提交创建同版本的 GitHub Release 草稿并上传 `app-release.apk`，再推送版本标签。CI 只编译 Windows。它还会核对草稿里的 APK 摘要和架构，交给隔离的签名任务验签。此模式下 CI 不会发布草稿。
-4. 从该次 Actions 取回 Windows 两个文件和签名 APK，复核证书。删除草稿中的未签名 APK，再上传这三个文件和四个公开 Apple 包。确认七个文件的名称、大小和 SHA-256 后再发布。
+4. 从该次 Actions 取回 Windows 两个文件和签名 APK，复核证书。删除草稿中的未签名 APK，再上传这三个文件、四个公开 Apple 包及同次构建的 `appcast.xml`。确认七个安装文件和更新清单的文件名、大小及 SHA-256 后发布。
+
+### SideStore 软件源发布
+
+正式 Release 公开后，`.github/workflows/sidestore.yml` 自动核对未签名 IPA、版本、图标和 SHA-256，再更新独立分支 `update-feeds` 下的 `sidestore.json`。云端 Apple 构建直接调用同一个工作流。草稿、预发布版、没有 IPA 的版本都不会替换已有源。新版本排在最前，保留旧版下载记录。
+
+如需补发，先执行 `python3 -B scripts/sidestore.py v1.3.5` 检查输出，再到 Actions → Publish SideStore source 选择 main，填入需要补发的正式版本标签。已收录的同版本不能用不同内容覆盖。完整的 Sparkle 和签名步骤见 [Apple 发布说明](docs/apple-signing.md)。
 
 ## Android 发布签名
 

@@ -92,9 +92,18 @@ verify_mac_signature() {
 }
 
 sign_and_notarize_app() {
+  local sparkle="$MAC_APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+  local options=(--force --sign "$NOVELAI_MAC_APP_IDENTITY" --timestamp --options runtime)
+  # Reuse the built app's expanded sandbox entitlements. Passing the source
+  # plist to codesign would leave literal $(PRODUCT_BUNDLE_IDENTIFIER) names.
+  codesign -d --entitlements - --xml "$MAC_APP" > "$STAGING/expanded.plist"
+  codesign "${options[@]}" "$sparkle/XPCServices/Installer.xpc"
+  codesign "${options[@]}" --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
+  codesign "${options[@]}" "$sparkle/Autoupdate"
+  codesign "${options[@]}" "$sparkle/Updater.app"
   sign_frameworks "$MAC_APP/Contents/Frameworks" --sign "$NOVELAI_MAC_APP_IDENTITY" --timestamp --options runtime
   codesign --force --sign "$NOVELAI_MAC_APP_IDENTITY" --timestamp --options runtime \
-    --entitlements macos/Runner/Release.entitlements "$MAC_APP"
+    --entitlements "$STAGING/expanded.plist" "$MAC_APP"
   verify_mac_signature "$MAC_APP"
   # ZIP archives cannot be stapled. Staple the enclosed app first and
   # create all three distribution formats from the same app.

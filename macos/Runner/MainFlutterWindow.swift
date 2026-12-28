@@ -63,6 +63,7 @@ private final class CompletionNotifications: NSObject, UNUserNotificationCenterD
 }
 
 class MainFlutterWindow: NSWindow, NSWindowDelegate {
+  private var sparkleUpdates: SparkleUpdates?
   private var archiveAccess: URL?
   private static let archiveKey = "NovelAIDesktop.ArchiveFolderV1"
 
@@ -362,6 +363,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       }
     }
 
+    sparkleUpdates = SparkleUpdates(messenger: flutterViewController.engine.binaryMessenger)
     let channel = FlutterMethodChannel(
       name: "novelai_desktop/window",
       binaryMessenger: flutterViewController.engine.binaryMessenger

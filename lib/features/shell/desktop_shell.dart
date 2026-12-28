@@ -15,7 +15,9 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/app_update_dialog.dart';
+import '../../shared/widgets/app_update_tasks.dart';
 import '../../shared/widgets/interactive_guide_dialog.dart';
+import '../../shared/widgets/sparkle_update.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/studio_image_picker.dart';
 import '../../shared/widgets/tier_badge.dart';
@@ -102,6 +104,7 @@ class _DesktopShellState extends State<DesktopShell>
 
   Future<AppExitResponse> _requestExit() async {
     final c = widget.controller;
+    final updating = SparkleUpdate.active;
     final alreadyFailed = c.saveFailed;
     final focus = FocusManager.instance;
     final previous = focus.primaryFocus;
@@ -133,7 +136,16 @@ class _DesktopShellState extends State<DesktopShell>
         if (!await saving || !mounted) break;
         c.flushStoryEdits?.call();
         if (listEquals(stories, c.stories)) {
-          await c.finishStudioSession();
+          if (updating) {
+            // Preserve the recovery checkpoint across a Sparkle restart.
+            await c.flushStudioDraft();
+            if ((c.draftRecoveryEnabled && c.draftRecoveryFailed) ||
+                AppTaskProgress.active(c).isNotEmpty) {
+              break;
+            }
+          } else {
+            await c.finishStudioSession();
+          }
           return AppExitResponse.exit;
         }
       }
@@ -145,7 +157,7 @@ class _DesktopShellState extends State<DesktopShell>
     await WindowChrome.showWindow();
     if (!mounted) return AppExitResponse.cancel;
     if (previous?.context?.mounted == true) previous!.requestFocus();
-    if (alreadyFailed && c.saveFailed) {
+    if (alreadyFailed && c.saveFailed && !updating) {
       final t = c.strings.t;
       final discard = await showDialog<bool>(
         context: context,
