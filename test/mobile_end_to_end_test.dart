@@ -37,14 +37,22 @@ Widget _mobileHost(AppController c, WidgetBuilder builder) {
   );
 }
 
-Future<void> _pumpIo(WidgetTester tester, {Finder? untilFound}) async {
-  for (var i = 0; i < 20; i++) {
+Future<void> _waitForExport(WidgetTester tester, String title) async {
+  // File callbacks run on the real event loop, while their continuations
+  // need a widget pump. A settled frame alone does not mean the file is ready.
+  final elapsed = Stopwatch()..start();
+  final sheet = find.text(title);
+  while (sheet.evaluate().isEmpty) {
     await tester.pump();
-    if (untilFound != null && untilFound.evaluate().isNotEmpty) {
-      break;
+    if (sheet.evaluate().isNotEmpty) break;
+    if (elapsed.elapsed >= const Duration(seconds: 5)) {
+      final messages = tester
+          .widgetList<SnackBar>(find.byType(SnackBar))
+          .map((bar) => bar.content.toString());
+      fail('Expected export sheet "$title". Feedback: ${messages.join(', ')}');
     }
     await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 15)),
+      () => Future<void>.delayed(const Duration(milliseconds: 2)),
     );
   }
   await tester.pumpAndSettle();
@@ -466,7 +474,7 @@ void main() {
         await tester.tap(find.byIcon(Icons.more_vert_rounded));
         await tester.pumpAndSettle();
         await tester.tap(find.text('导出 Markdown'));
-        await _pumpIo(tester, untilFound: find.text('故事 Markdown 已导出'));
+        await _waitForExport(tester, '故事 Markdown 已导出');
         expect(find.text('故事 Markdown 已导出'), findsOneWidget);
         expect(find.text('复制全文'), findsOneWidget);
         expect(find.text('系统分享 / 发送'), findsOneWidget);
@@ -545,9 +553,25 @@ void main() {
           await tester.ensureVisible(find.text(label));
           await tester.pumpAndSettle();
           await tester.tap(find.text(label));
-          await _pumpIo(tester, untilFound: find.text('备份 JSON 已导出'));
+          await _waitForExport(tester, '备份 JSON 已导出');
           expect(find.text('备份 JSON 已导出'), findsOneWidget);
           expect(find.text('复制全文'), findsOneWidget);
+          final path = tester
+              .widget<SelectableText>(
+                find.descendant(
+                  of: find.byType(BottomSheet),
+                  matching: find.byType(SelectableText),
+                ),
+              )
+              .data!;
+          expect(p.dirname(path), p.join(outDir, 'Backups'));
+          final backup = jsonDecode(File(path).readAsStringSync());
+          final stories = label == '导出故事备份 JSON';
+          expect(
+            backup['kind'],
+            stories ? 'novelai-stories' : 'novelai-assistant',
+          );
+          expect(backup.containsKey('stories'), stories);
           Navigator.of(tester.element(find.text('备份 JSON 已导出'))).pop();
           await tester.pumpAndSettle();
         }
