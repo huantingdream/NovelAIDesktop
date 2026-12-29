@@ -259,6 +259,7 @@ class StudioPageState extends State<StudioPage> {
       items: bundle.items,
       replace: false,
       targetCharacterIndex: c.activeCharacterIndex,
+      allowDedicatedSlot: true,
       onRejected: (reason) => showStudioFeedback(context, reason),
     );
     if (resolvedRoleIdx < 0 || bundle.items.isEmpty) return;
@@ -1438,20 +1439,37 @@ class StudioPageState extends State<StudioPage> {
 
   Widget _activeRoleBadge(AppController c, {required bool docked}) {
     final index = c.activeCharacterIndex;
+    final count = c.config.characters.length;
     final color = CharacterStage2D
         .tokenColors[index % CharacterStage2D.tokenColors.length];
     final name = c.config.characters[index].name.trim();
     final number = '#${index + 1}';
     final label = name.isEmpty ? number : name;
     final target = c.strings.t('目标: $label', 'Target: $label');
+    final canCycle = docked && count > 1;
+    final tip = canCycle
+        ? c.strings.t('$target（点击切换下一角色）', '$target (tap to cycle)')
+        : target;
     return Tooltip(
-      message: target,
+      message: tip,
       child: MouseRegion(
-        cursor: SystemMouseCursors.click,
+        cursor: (!docked || canCycle)
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
         child: GestureDetector(
-          onTap: docked
-              ? null
-              : () => setState(() => _compactTab = _PromptSection.characters),
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (!docked) {
+              setState(() => _compactTab = _PromptSection.characters);
+            } else if (canCycle) {
+              c.selectActiveCharacter((index + 1) % count);
+              if (_collapsed.contains(_PromptSection.characters)) {
+                setState(() => _collapsed.remove(_PromptSection.characters));
+              }
+              _revealSection(_PromptSection.characters, activeRole: true);
+            }
+            // In docked mode with 1 role, absorb tap so header does not fold.
+          },
           child: Container(
             height: 22,
             constraints: const BoxConstraints(maxWidth: 100),
@@ -1534,7 +1552,67 @@ class StudioPageState extends State<StudioPage> {
                     ),
                   ),
           ),
+          if (docked) _buildParamsSummaryStrip(context),
         ],
+      ),
+    );
+  }
+
+  Widget _buildParamsSummaryStrip(BuildContext context) {
+    final c = widget.controller;
+    final cfg = c.config;
+    final zh = c.strings.zh;
+    final palette = StudioPalette.of(context);
+    final primary = Theme.of(context).colorScheme.primary;
+    final stepsText = cfg.isV5Medium ? '14' : '${cfg.steps}';
+    final parts = <String>[
+      cfg.model.shortLabel,
+      '${cfg.width}×${cfg.height}',
+      '$stepsText${zh ? '步' : 's'} / CFG ${cfg.scale.toStringAsFixed(1)}',
+      if (cfg.nSamples > 1) '×${cfg.nSamples}',
+      if (cfg.seed != null) '#${cfg.seed}',
+    ];
+    return Material(
+      color: palette.sidebarBg,
+      child: InkWell(
+        key: const ValueKey('studio-params-summary-strip'),
+        onTap: () => c.openStudioInspector(StudioInspectorTab.parameters),
+        hoverColor: palette.hoverBg,
+        splashFactory: NoSplash.splashFactory,
+        child: Container(
+          height: 28,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: palette.hairline)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.tune_rounded, size: 12.5, color: palette.mutedText),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  parts.join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: StudioFonts.monoStyle(
+                    size: 10.5,
+                    color: palette.mutedText,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                zh ? '调参' : 'Tune',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: primary,
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 14, color: primary),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1545,8 +1623,9 @@ class StudioPageState extends State<StudioPage> {
     final space = width / MediaQuery.textScalerOf(context).scale(1);
     final importLabel = zh ? '读图导参' : 'Import PNG';
     final saveLabel = zh ? '存为预设' : 'Save Preset';
-    final shortImport = docked && space < (zh ? 355 : 425);
-    final shortSave = docked && space < (zh ? 300 : 365);
+    final shortImport = docked && space < (zh ? 375 : 445);
+    final shortSave = docked && space < (zh ? 330 : 395);
+    final shortClear = docked ? space < (zh ? 290 : 340) : width < 360;
     final actions = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -1581,9 +1660,9 @@ class StudioPageState extends State<StudioPage> {
       children: [
         Expanded(
           child: docked
-              ? FittedBox(
-                  alignment: Alignment.centerLeft,
-                  fit: BoxFit.scaleDown,
+              ? SingleChildScrollView(
+                  primary: false,
+                  scrollDirection: Axis.horizontal,
                   child: actions,
                 )
               : _compactPromptTabs(actions),
@@ -1591,7 +1670,7 @@ class StudioPageState extends State<StudioPage> {
         const SizedBox(width: 4),
         StudioTopPill(
           icon: Icons.delete_sweep_outlined,
-          label: !docked && width < 360 ? null : (zh ? '清空' : 'Clear'),
+          label: shortClear ? null : (zh ? '清空' : 'Clear'),
           tooltip: zh ? '清空提示词' : 'Clear prompts',
           onTap: () => showClearPromptsDialog(context, c),
         ),

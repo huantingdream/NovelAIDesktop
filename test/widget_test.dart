@@ -71,9 +71,9 @@ void main() {
       expect(controller.characterPromptBlocks(0), hasLength(1));
       expect(controller.characterPromptBlocks(0).first.title, '银发女仆');
 
-      // Clicking "+ 新角色" in the prominent Character Target strip immediately
+      // Clicking "+ 角色" in the slim Character Target strip immediately
       // creates & activates Role #2 with non-overlapping 2D coordinates!
-      await tester.tap(find.text('+ 新角色'));
+      await tester.tap(find.text('+ 角色'));
       await tester.pumpAndSettle();
       expect(controller.config.characters, hasLength(2));
       expect(controller.activeCharacterIndex, 1);

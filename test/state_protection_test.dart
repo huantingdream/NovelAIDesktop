@@ -317,4 +317,19 @@ void main() {
     expect(saved.map((s) => s.content), [local.content, edited.content]);
     expect(saved.last.id, isNot(local.id));
   });
+
+  test('corrupt protected.json does not block startup recovery', () async {
+    await storage.save(first);
+    final storesDir = Directory('${file.path}.stores');
+    expect(await storesDir.exists(), isTrue);
+    final pins = File(p.join(storesDir.path, 'protected.json'));
+    await pins.writeAsString('{corrupt-json');
+    await file.writeAsString('{truncated');
+
+    await expectLater(storage.load(), throwsA(isA<StateReadFailure>()));
+    await storage.recover();
+    final loaded = await storage.load();
+    expect(loaded.stories, isNotEmpty);
+    expect(jsonDecode(await pins.readAsString()), isA<List<dynamic>>());
+  });
 }

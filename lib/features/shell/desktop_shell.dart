@@ -940,33 +940,35 @@ class _FramelessTopBar extends StatelessWidget {
               color: palette.hairline,
             ),
             if (controller.studioMode == StudioWorkspaceMode.image) ...[
-              StudioTopPill(
-                icon: Icons.view_sidebar_outlined,
-                label: iconsOnly
-                    ? null
-                    : compactBar
-                    ? (zh ? '词库' : 'Lib')
-                    : (zh ? '词块与预设' : 'Library'),
-                tooltip: iconsOnly
-                    ? '${zh ? '词库' : 'Library'} · $toggleKey'
-                    : toggleKey,
-                active: controller.showLibraryPane,
-                onTap: controller.toggleLibraryPane,
-              ),
-              const SizedBox(width: 5),
-              StudioTopPill(
-                icon: Icons.edit_note_rounded,
-                tooltip: zh
-                    ? '显示或隐藏提示词与生图参数'
-                    : 'Show or hide prompts and parameters',
-                label: iconsOnly
-                    ? null
-                    : compactBar
-                    ? (zh ? '右栏' : 'Panel')
-                    : (zh ? '编辑栏' : 'Inspector'),
-                active: controller.showParamsPane,
-                onTap: controller.toggleParamsPane,
-              ),
+              if (width >= 952) ...[
+                StudioTopPill(
+                  icon: Icons.view_sidebar_outlined,
+                  label: iconsOnly
+                      ? null
+                      : compactBar
+                      ? (zh ? '词库' : 'Lib')
+                      : (zh ? '词块与预设' : 'Library'),
+                  tooltip: iconsOnly
+                      ? '${zh ? '词库' : 'Library'} · $toggleKey'
+                      : toggleKey,
+                  active: controller.showLibraryPane,
+                  onTap: controller.toggleLibraryPane,
+                ),
+                const SizedBox(width: 5),
+                StudioTopPill(
+                  icon: Icons.edit_note_rounded,
+                  tooltip: zh
+                      ? '显示或隐藏提示词与生图参数'
+                      : 'Show or hide prompts and parameters',
+                  label: iconsOnly
+                      ? null
+                      : compactBar
+                      ? (zh ? '右栏' : 'Panel')
+                      : (zh ? '编辑栏' : 'Inspector'),
+                  active: controller.showParamsPane,
+                  onTap: controller.toggleParamsPane,
+                ),
+              ],
               if (controller.canUndoStudio) ...[
                 const SizedBox(width: 6),
                 StudioTopPill(

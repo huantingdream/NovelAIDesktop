@@ -69,7 +69,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   InstanceLock lock;
   const auto name = L"Global\\com.huantingdream.NovelAIDesktop." + sid;
   lock.mutex.reset(::CreateMutexW(nullptr, FALSE, name.c_str()));
-  if (!lock.mutex) return EXIT_FAILURE;
+  if (!lock.mutex) {
+    if (::GetLastError() == ERROR_ACCESS_DENIED) {
+      if (ActivateExistingWindow(sid)) return EXIT_SUCCESS;
+      ::MessageBoxW(nullptr, L"NovelAI Desktop is already running.\n"
+                             L"\u7a0b\u5e8f\u5df2\u5728\u8fd0\u884c\u3002",
+                    L"NovelAI Desktop", MB_OK | MB_ICONINFORMATION);
+    }
+    return EXIT_FAILURE;
+  }
   const auto deadline = ::GetTickCount64() + 10000;
   while (!lock.owned) {
     const DWORD state = ::WaitForSingleObject(lock.mutex.get(), 50);

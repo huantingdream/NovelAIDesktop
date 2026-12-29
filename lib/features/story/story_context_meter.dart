@@ -23,9 +23,10 @@ String storyWindowSummary(
   final window = StoryContextBudget.modelWindow(model, sub);
   final lines = <String>[];
   if (window == null) {
+    final trialLeft = controller.accountInformation?.trialActionsLeft;
     final trial =
-        sub?.tier == SubscriptionTier.paper ||
-        (controller.accountInformation?.trialActionsLeft ?? 0) > 0;
+        (trialLeft != null && trialLeft > 0) ||
+        (sub?.tier == SubscriptionTier.paper && trialLeft == null);
     final reason = trial
         ? t('试用额度未确认，仅作本地估算', 'Trial limit unknown. Local estimate only.')
         : sub?.active == true
@@ -38,7 +39,7 @@ String storyWindowSummary(
     final base = tokenCount(window.base);
     lines.add(t('$tier 模型基础窗口 $base', '$tier model context $base'));
   }
-  if (general != null && general > 0 && (detailed || general != window?.base)) {
+  if (general != null && general > 0 && detailed && general != window?.base) {
     final raw = tokenCount(general);
     lines.add(t('账号通用上下文 $raw', 'General account context $raw'));
   }

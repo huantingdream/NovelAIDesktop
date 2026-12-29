@@ -614,7 +614,10 @@ class GoogleDriveService {
         _checkPeer(raw, books: f.name.startsWith(_booksPrefix));
         if (f.id == mainId) {
           mainDigest = sha256.convert(bytes).toString();
-          if (mainDigest == config.ownConfigDigest) continue;
+          if (mainDigest == config.ownConfigDigest &&
+              _scopeCovers(config.ownConfigScope, config)) {
+            continue;
+          }
         } else if (f.id == booksId) {
           booksDigest = sha256.convert(bytes).toString();
           if (booksDigest == config.ownBooksDigest) continue;
@@ -766,6 +769,7 @@ class GoogleDriveService {
       auth.accessToken,
       parentId: config.rootFolderId,
       name: privateFileName,
+      requireUnique: true,
     );
     if (!stillCurrent()) throw const VaultUnavailable();
     String? previous;
@@ -822,6 +826,17 @@ class GoogleDriveService {
           mimeType: 'application/json',
           bytes: bytes,
           stillCurrent: stillCurrent,
+          beforeCommit: () async {
+            if (await _findFile(
+                  auth.accessToken,
+                  parentId: config.rootFolderId,
+                  name: privateFileName,
+                  requireUnique: true,
+                ) !=
+                null) {
+              throw const VaultUnavailable();
+            }
+          },
         );
       } else {
         if (verifyReplacement == null || previous == null) {
@@ -956,11 +971,22 @@ class GoogleDriveService {
 
     return tok.updatedConfig.copyWith(
       lastSyncAtMs: DateTime.now().millisecondsSinceEpoch,
-      // A preserved section may not yet have been merged on this device.
-      // Revisit that file on the next full sync, including after a restart.
-      ownConfigDigest: partial ? '' : sha256.convert(mainBytes).toString(),
+      // Always track the exact digest we just wrote along with the scope it
+      // covered so partial syncs skip our own snapshot while revisiting it if
+      // the omitted section is later re-enabled.
+      ownConfigDigest: sha256.convert(mainBytes).toString(),
+      ownConfigScope: !partial ? '' : (config.syncConfig ? 'config' : 'stats'),
       ownBooksDigest: booksDigest,
     );
+  }
+
+  static bool _scopeCovers(String savedScope, GoogleDriveConfig config) {
+    return switch (savedScope) {
+      '' => true,
+      'config' => !config.syncStats,
+      'stats' => !config.syncConfig,
+      _ => false,
+    };
   }
 
   static Uint8List _snapshotBytes(String data) {
@@ -1499,6 +1525,7 @@ class GoogleDriveService {
       lastSyncAtMs: id == config.rootFolderId ? config.lastSyncAtMs : 0,
       syncBaseline: id == config.rootFolderId ? config.syncBaseline : const {},
       ownConfigDigest: id == config.rootFolderId ? config.ownConfigDigest : '',
+      ownConfigScope: id == config.rootFolderId ? config.ownConfigScope : '',
       ownBooksDigest: id == config.rootFolderId ? config.ownBooksDigest : '',
       resolvedConflictHash: id == config.rootFolderId
           ? config.resolvedConflictHash

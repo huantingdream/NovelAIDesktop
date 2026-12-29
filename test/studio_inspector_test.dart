@@ -122,7 +122,7 @@ void main() {
           const Snippet(
             id: 'light',
             name: 'Light',
-            category: '画风',
+            category: '主体',
             target: SnippetTarget.positive,
             content: 'soft light',
           ),

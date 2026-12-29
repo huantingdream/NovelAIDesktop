@@ -136,8 +136,9 @@ internal class DocumentPicker(private val activity: Activity) {
         val extension = leaf.substringAfterLast('.', "").lowercase()
         val single = (request.extensionLimits?.get(extension) as? Int)
             ?.coerceIn(1, hardLimit) ?: request.maxBytes
-        val limit = minOf(single, remaining)
-        if ((size ?: -1L) > limit) throw TooLarge(limit)
+        val limit = minOf(single, remaining.coerceAtLeast(0))
+        val reportedLimit = if (single <= remaining) single else request.maxTotalBytes
+        if ((size ?: -1L) > limit) throw TooLarge(reportedLimit)
         val folder = File(request.dir, index.toString())
         check(folder.mkdir())
         val file = File(folder, leaf)
@@ -151,7 +152,7 @@ internal class DocumentPicker(private val activity: Activity) {
                     val read = input.read(buffer, 0, minOf(buffer.size, limit - count + 1))
                     if (read < 0) break
                     if (read == 0) throw IOException()
-                    if (read > limit - count) throw TooLarge(limit)
+                    if (read > limit - count) throw TooLarge(reportedLimit)
                     output.write(buffer, 0, read)
                     count += read
                 }

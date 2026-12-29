@@ -80,7 +80,10 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 
 Future<void> _filter(WidgetTester tester, String label) async {
   await _tap(tester, find.byType(PresetCategoryFilter));
-  await _tap(tester, find.text(label));
+  await _tap(
+    tester,
+    find.descendant(of: find.byType(Dialog), matching: find.text(label)),
+  );
 }
 
 Finder get _categoryField => find.descendant(
@@ -493,7 +496,7 @@ void main() {
       final group = 'Long category name ' * 6;
       c.upsertPreset(Preset(id: 'e', name: 'Studio', group: group));
       await tester.pumpAndSettle();
-      expect(find.text(group.trim()), findsOneWidget);
+      expect(find.text(group.trim()), findsWidgets);
       await _filter(tester, group.trim());
       expect(find.text('Beach'), findsNothing);
       c.deletePreset('e');

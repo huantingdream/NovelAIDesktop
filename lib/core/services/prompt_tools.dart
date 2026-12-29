@@ -419,4 +419,131 @@ abstract final class PromptTools {
     final cleanA = a.replaceAll(RegExp(r'[,，]+\s*$'), '');
     return '$cleanA,\n$b';
   }
+
+  static String _cleanSegment(String segment) =>
+      normalizePromptLines(segment).replaceAll(RegExp(r'[,，]+\s*$'), '').trim();
+
+  static bool _isLeftSegmentBoundary(String prompt, int start) {
+    var i = start - 1;
+    while (i >= 0 && (prompt[i] == ' ' || prompt[i] == '\t')) {
+      i--;
+    }
+    if (i < 0) return true;
+    final ch = prompt[i];
+    return ch == ',' || ch == '，' || ch == '\n' || ch == '\r';
+  }
+
+  static bool _isRightSegmentBoundary(String prompt, int end) {
+    var i = end;
+    while (i < prompt.length && (prompt[i] == ' ' || prompt[i] == '\t')) {
+      i++;
+    }
+    if (i >= prompt.length) return true;
+    final ch = prompt[i];
+    return ch == ',' || ch == '，' || ch == '\n' || ch == '\r';
+  }
+
+  /// Finds the first exact occurrence of [segment] in [prompt] bounded by
+  /// prompt edges, commas, or newlines so partial tag matches are ignored.
+  static ({int start, int end})? findPromptSegment(
+    String prompt,
+    String segment,
+  ) {
+    final needle = _cleanSegment(segment);
+    if (prompt.isEmpty || needle.isEmpty) return null;
+    var from = 0;
+    while (from <= prompt.length - needle.length) {
+      final idx = prompt.indexOf(needle, from);
+      if (idx < 0) return null;
+      final end = idx + needle.length;
+      if (_isLeftSegmentBoundary(prompt, idx) &&
+          _isRightSegmentBoundary(prompt, end)) {
+        return (start: idx, end: end);
+      }
+      from = idx + 1;
+    }
+    return null;
+  }
+
+  static bool containsPromptSegment(String prompt, String segment) =>
+      findPromptSegment(prompt, segment) != null;
+
+  /// Removes the first boundary-safe occurrence of [segment] from [prompt],
+  /// cleaning up its adjacent separator without leaving dangling commas.
+  static String removePromptSegment(String prompt, String segment) {
+    final match = findPromptSegment(prompt, segment);
+    if (match == null) return prompt;
+
+    var removeStart = match.start;
+    var removeEnd = match.end;
+
+    var right = removeEnd;
+    while (right < prompt.length &&
+        (prompt[right] == ' ' || prompt[right] == '\t')) {
+      right++;
+    }
+    if (right < prompt.length &&
+        (prompt[right] == ',' || prompt[right] == '，')) {
+      right++;
+      while (right < prompt.length &&
+          (prompt[right] == ' ' ||
+              prompt[right] == '\t' ||
+              prompt[right] == '\r' ||
+              prompt[right] == '\n')) {
+        right++;
+      }
+      removeEnd = right;
+    } else if (right < prompt.length &&
+        (prompt[right] == '\r' || prompt[right] == '\n')) {
+      while (right < prompt.length &&
+          (prompt[right] == '\r' || prompt[right] == '\n')) {
+        right++;
+      }
+      removeEnd = right;
+    } else {
+      // Removing the trailing segment: strip the preceding separator too.
+      var left = removeStart;
+      while (left > 0 &&
+          (prompt[left - 1] == ' ' || prompt[left - 1] == '\t')) {
+        left--;
+      }
+      if (left > 0 && (prompt[left - 1] == '\n' || prompt[left - 1] == '\r')) {
+        while (left > 0 &&
+            (prompt[left - 1] == '\n' || prompt[left - 1] == '\r')) {
+          left--;
+        }
+        while (left > 0 &&
+            (prompt[left - 1] == ' ' || prompt[left - 1] == '\t')) {
+          left--;
+        }
+      }
+      if (left > 0 && (prompt[left - 1] == ',' || prompt[left - 1] == '，')) {
+        left--;
+        while (left > 0 &&
+            (prompt[left - 1] == ' ' || prompt[left - 1] == '\t')) {
+          left--;
+        }
+      }
+      removeStart = left;
+    }
+
+    final result = prompt.replaceRange(removeStart, removeEnd, '');
+    return normalizePromptLines(result)
+        .replaceAll(RegExp(r'^[,，\s]+'), '')
+        .replaceAll(RegExp(r'[,，\s]+$'), '');
+  }
+
+  /// Replaces [oldSegment] in-place with [newSegment] if found on segment
+  /// boundaries; otherwise appends [newSegment].
+  static String replacePromptSegment(
+    String prompt,
+    String oldSegment,
+    String newSegment,
+  ) {
+    final cleanNew = _cleanSegment(newSegment);
+    if (cleanNew.isEmpty) return removePromptSegment(prompt, oldSegment);
+    final match = findPromptSegment(prompt, oldSegment);
+    if (match == null) return appendPrompt(prompt, cleanNew);
+    return prompt.replaceRange(match.start, match.end, cleanNew);
+  }
 }

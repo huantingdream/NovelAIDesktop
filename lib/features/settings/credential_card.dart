@@ -188,7 +188,10 @@ class _CredentialCardState extends State<CredentialCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (busy) const LinearProgressIndicator(),
+          if (busy) ...[
+            const LinearProgressIndicator(),
+            const SizedBox(height: 10),
+          ],
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -221,6 +224,7 @@ class _PasswordDialog extends StatefulWidget {
 class _PasswordDialogState extends State<_PasswordDialog> {
   final first = TextEditingController();
   final second = TextEditingController();
+  bool obscure = true;
   @override
   void dispose() {
     first.dispose();
@@ -232,17 +236,49 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   Widget build(BuildContext context) {
     final c = widget.controller;
     final t = c.strings.t;
+    final trimmedLen = first.text.trim().length;
+    final tooShort = first.text.isNotEmpty && trimmedLen < 12;
+    final tooLong = first.text.length > 1024;
+    final mismatch =
+        widget.upload && second.text.isNotEmpty && first.text != second.text;
     final valid =
-        first.text.trim().length >= 12 &&
-        first.text.length <= 1024 &&
+        trimmedLen >= 12 &&
+        !tooLong &&
         (!widget.upload || first.text == second.text);
-    Widget field(TextEditingController controller, String hint) => TextField(
+    void submit() {
+      if (valid) Navigator.pop(context, first.text);
+    }
+
+    Widget field(
+      TextEditingController controller,
+      String hint, {
+      bool autofocus = false,
+      String? errorText,
+      TextInputAction action = TextInputAction.done,
+      VoidCallback? onSubmitted,
+    }) => TextField(
       controller: controller,
-      obscureText: true,
+      autofocus: autofocus,
+      obscureText: obscure,
       enableSuggestions: false,
       autocorrect: false,
+      textInputAction: action,
       onChanged: (_) => setState(() {}),
-      decoration: InputDecoration(labelText: hint),
+      onSubmitted: onSubmitted == null ? null : (_) => onSubmitted(),
+      decoration: InputDecoration(
+        labelText: hint,
+        errorText: errorText,
+        suffixIcon: IconButton(
+          tooltip: obscure
+              ? t('显示口令', 'Show passphrase')
+              : t('隐藏口令', 'Hide passphrase'),
+          icon: Icon(
+            obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+            size: 18,
+          ),
+          onPressed: () => setState(() => obscure = !obscure),
+        ),
+      ),
     );
     return AlertDialog(
       title: Text(t('凭据加密口令', 'Credential passphrase')),
@@ -251,17 +287,21 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (widget.cloud)
+            if (widget.cloud) ...[
               Text(
                 'Google Drive · ${c.drive.accountEmail} / ${c.drive.folderPath}',
               ),
-            if (widget.cloud && widget.upload)
+              const SizedBox(height: 6),
+            ],
+            if (widget.cloud && widget.upload) ...[
               Text(
                 t(
-                  '上传将替换该目录中的加密配置，其他设备需手动导入。',
-                  'This replaces the encrypted file in this folder. Import it manually on other devices.',
+                  '上传将替换该目录中的加密配置，其他设备需手动导入；若云端已有文件，必须使用原口令才能覆盖更新。',
+                  'This replaces the encrypted file in this folder. Import it manually on other devices. Updating an existing cloud file requires the original passphrase.',
                 ),
               ),
+              const SizedBox(height: 6),
+            ],
             Text(
               t(
                 '请使用至少 12 个字符的独立口令。口令不会保存，遗忘后无法解密。',
@@ -269,10 +309,33 @@ class _PasswordDialogState extends State<_PasswordDialog> {
               ),
             ),
             const SizedBox(height: 12),
-            field(first, t('口令', 'Passphrase')),
+            field(
+              first,
+              t('口令', 'Passphrase'),
+              autofocus: true,
+              errorText: tooShort
+                  ? t(
+                      '至少需要 12 个字符（当前 $trimmedLen）',
+                      'At least 12 characters required ($trimmedLen)',
+                    )
+                  : tooLong
+                  ? t('口令过长（最多 1024 字符）', 'Too long (max 1024 characters)')
+                  : null,
+              action: widget.upload
+                  ? TextInputAction.next
+                  : TextInputAction.done,
+              onSubmitted: widget.upload ? null : submit,
+            ),
             if (widget.upload) ...[
               const SizedBox(height: 10),
-              field(second, t('再次输入', 'Confirm passphrase')),
+              field(
+                second,
+                t('再次输入', 'Confirm passphrase'),
+                errorText: mismatch
+                    ? t('两次输入的口令不一致', 'Passphrases do not match')
+                    : null,
+                onSubmitted: submit,
+              ),
             ],
           ],
         ),
@@ -283,7 +346,7 @@ class _PasswordDialogState extends State<_PasswordDialog> {
           child: Text(t('取消', 'Cancel')),
         ),
         FilledButton(
-          onPressed: valid ? () => Navigator.pop(context, first.text) : null,
+          onPressed: valid ? submit : null,
           child: Text(
             widget.upload
                 ? t('加密并保存', 'Encrypt and save')

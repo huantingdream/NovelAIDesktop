@@ -491,24 +491,39 @@ class AppController extends ChangeNotifier {
   Future<StorageSpace> cleanStorage(
     StorageSpace preview, {
     bool clearCache = false,
-  }) => _storage.cleanStorage(preview, _cacheBudget, clearCache: clearCache);
+  }) async {
+    final result = await _storage.cleanStorage(
+      preview,
+      _cacheBudget,
+      clearCache: clearCache,
+    );
+    if (clearCache) {
+      _clearInMemoryCaches();
+      notifyListeners();
+    }
+    return result;
+  }
+
+  void _clearInMemoryCaches() {
+    decodedImages?.clear();
+    _archiveService.clearMetadataCache();
+    _cloudImageCache.clear();
+    _cloudThumbCache.clear();
+    for (final entry in _cloudThumbNotifiers.entries.toList()) {
+      if (!entry.value.hasListeners) {
+        _cloudThumbNotifiers.remove(entry.key)?.dispose();
+      }
+    }
+    _tagService.clear();
+    vibeCache.clearMemory();
+  }
 
   Future<({int bytes, int failures})> inspectCache({
     bool clear = false,
     bool trim = false,
   }) async {
     if (clear) {
-      decodedImages?.clear();
-      _archiveService.clearMetadataCache();
-      _cloudImageCache.clear();
-      _cloudThumbCache.clear();
-      for (final entry in _cloudThumbNotifiers.entries.toList()) {
-        if (!entry.value.hasListeners) {
-          _cloudThumbNotifiers.remove(entry.key)?.dispose();
-        }
-      }
-      _tagService.clear();
-      vibeCache.clearMemory();
+      _clearInMemoryCaches();
       notifyListeners();
     }
     return _cacheBudget.scan(
@@ -2457,6 +2472,7 @@ class AppController extends ChangeNotifier {
               );
       }
     } catch (e) {
+      if (stale()) return;
       _storyError = e.toString();
     } finally {
       refreshUsage?.call();
@@ -4026,6 +4042,48 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  void setCategorySelectionMode(String name, CategorySelectionMode mode) {
+    final category = categories.where((c) => c.name == name).firstOrNull;
+    if (category == null || category.selectionMode == mode) return;
+    final updated = category.copyWith(
+      singleCharacter: mode == CategorySelectionMode.single
+          ? category.singleCharacter
+          : false,
+      selectionMode: mode,
+    );
+    final index = _categories.indexWhere((c) => c.name == name);
+    final next = List.of(_categories);
+    if (index < 0) {
+      next.add(updated);
+    } else {
+      next[index] = updated;
+    }
+    _categories = next;
+    _categoryUpdatedAt[name] = _nextEdit(_categoryUpdatedAt[name]);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
+  void setCategoryDedicatedCharacterSlot(String name, bool enabled) {
+    final category = categories.where((c) => c.name == name).firstOrNull;
+    if (category == null || category.dedicatedCharacterSlot == enabled) return;
+    final updated = category.copyWith(
+      singleCharacter: enabled ? true : category.singleCharacter,
+      dedicatedCharacterSlot: enabled,
+    );
+    final index = _categories.indexWhere((c) => c.name == name);
+    final next = List.of(_categories);
+    if (index < 0) {
+      next.add(updated);
+    } else {
+      next[index] = updated;
+    }
+    _categories = next;
+    _categoryUpdatedAt[name] = _nextEdit(_categoryUpdatedAt[name]);
+    notifyListeners();
+    unawaited(_persist());
+  }
+
   /// Persistently reorders snippet categories (`newIndex` is the 0-based
   /// destination index from `ReorderableListView.onReorderItem`).
   void reorderCategories(int oldIndex, int newIndex) {
@@ -4317,14 +4375,20 @@ class AppController extends ChangeNotifier {
     int? targetCharacterIndex,
     bool createNewCharacter = false,
     bool toggleCharacter = false,
+    bool allowToggle = false,
+    bool allowDedicatedSlot = false,
     ValueChanged<String>? onRejected,
   }) {
     final desiredIdx = targetCharacterIndex ?? activeCharacterIndex;
     if (items.isEmpty) return desiredIdx;
 
-    final resolvedCharIdx = createNewCharacter
-        ? _config.characters.length
-        : desiredIdx;
+    final effectiveToggle = allowToggle || toggleCharacter;
+    final resolvedCharIdx = resolveCharacterSlotForSnippets(
+      items: items,
+      targetCharacterIndex: targetCharacterIndex,
+      createNewCharacter: createNewCharacter,
+      allowDedicatedSlot: allowDedicatedSlot,
+    );
     final masters = items.where(isCharacterMaster).toList();
     if (masters.length > 1) {
       onRejected?.call(
@@ -4334,7 +4398,7 @@ class AppController extends ChangeNotifier {
     }
     final master = masters.firstOrNull;
     final deselect =
-        toggleCharacter &&
+        effectiveToggle &&
         master != null &&
         characterMasterId(resolvedCharIdx) == master.id;
     // Deselect the applied bundle, even if the library's branch picks changed.
@@ -4374,35 +4438,40 @@ class AppController extends ChangeNotifier {
     );
 
     if (posItems.isNotEmpty) {
-      final newBlocks = posItems.asMap().entries.map((e) {
-        final s = e.value;
-        return PromptBlock(
-          id: _uuid.v4(),
-          title: s.name,
-          content: s.content,
-          weight: weights[s.id] ?? 1.0,
-          colorIndex: (_promptBlocks.length + e.key) % 6,
-          sourceSnippetId: s.id,
-        );
-      }).toList();
-
       if (replace) {
-        _promptBlocks = newBlocks;
+        _promptBlocks = posItems.asMap().entries.map((e) {
+          final s = e.value;
+          return PromptBlock(
+            id: _uuid.v4(),
+            title: s.name,
+            content: s.content,
+            weight: weights[s.id] ?? 1.0,
+            colorIndex: (_promptBlocks.length + e.key) % 6,
+            sourceSnippetId: s.id,
+          );
+        }).toList();
       } else {
-        _promptBlocks = [..._promptBlocks, ...newBlocks];
+        _promptBlocks = _applyBlockSnippets(
+          blocks: _promptBlocks,
+          items: posItems,
+          target: SnippetTarget.positive,
+          weights: weights,
+          allowToggle: effectiveToggle,
+        );
       }
       _syncBlocksToConfig();
     }
 
     if (negItems.isNotEmpty) {
-      final composedNeg = SnippetTreeHelper.compose(
-        selected: negItems,
-        weights: weights,
-      ).negative;
       _config = _config.copyWith(
-        negativePrompt: replace
-            ? composedNeg
-            : PromptTools.appendPrompt(_config.negativePrompt, composedNeg),
+        negativePrompt: _applyNegativeSnippets(
+          existing: _config.negativePrompt,
+          items: negItems,
+          target: SnippetTarget.negative,
+          weights: weights,
+          replace: replace,
+          allowToggle: effectiveToggle,
+        ),
       );
     }
 
@@ -4427,6 +4496,7 @@ class AppController extends ChangeNotifier {
         master: master,
         deselect: deselect,
         replace: replace,
+        allowToggle: effectiveToggle,
         weights: weights,
       );
       _characterPromptBlocks = blockLists;
@@ -5246,6 +5316,7 @@ class AppController extends ChangeNotifier {
         : next.copyWith(
             syncBaseline: const {},
             ownConfigDigest: '',
+            ownConfigScope: '',
             ownBooksDigest: '',
             resolvedConflictHash: '',
             lastSyncAtMs: 0,
@@ -6582,6 +6653,7 @@ class AppController extends ChangeNotifier {
         deviceId: saved.deviceId,
         lastSyncAtMs: saved.lastSyncAtMs,
         ownConfigDigest: saved.ownConfigDigest,
+        ownConfigScope: saved.ownConfigScope,
         ownBooksDigest: saved.ownBooksDigest,
         syncBaseline: {
           if (!start.syncConfig || !start.syncStats)

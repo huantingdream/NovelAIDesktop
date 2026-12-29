@@ -94,7 +94,7 @@ Future<void> _select(WidgetTester tester, String label) async {
   await _tap(tester, find.byType(PresetCategoryFilter));
   // Both parents have a "Sea" subgroup. The first one belongs to Scenes.
   final items = find.descendant(
-    of: find.byWidgetPredicate((w) => w is PopupMenuItem),
+    of: find.byType(Dialog),
     matching: find.text(label),
   );
   await _tap(tester, items.first);

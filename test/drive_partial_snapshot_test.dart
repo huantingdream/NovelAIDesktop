@@ -277,4 +277,76 @@ void main() {
       expect(checked, isTrue);
     }
   });
+
+  test('config-only sync tracks ownConfigDigest and revisits snapshot when stats sync turns back on', () async {
+    String? storedMain;
+    final client = MockClient((request) async {
+      final url = request.url;
+      if (request.method == 'GET' && url.path == '/drive/v3/files') {
+        final q = url.queryParameters['q']!;
+        final matchesMain =
+            storedMain != null &&
+            (q.contains('name contains') ||
+                q.contains("name = 'nai-desktop-sync-desktop.json'"));
+        return _ok({
+          'files': [
+            if (matchesMain)
+              {'id': 'self', 'name': 'nai-desktop-sync-desktop.json'},
+          ],
+        });
+      }
+      if (request.method == 'GET' && url.path == '/drive/v3/files/self') {
+        return http.Response.bytes(utf8.encode(storedMain!), 200);
+      }
+      if (request.method == 'POST' || request.method == 'PATCH') {
+        return http.Response(
+          '{}',
+          200,
+          headers: {'location': 'https://example.com/session'},
+        );
+      }
+      if (request.method == 'PUT') {
+        storedMain = utf8.decode(request.bodyBytes);
+        return _ok({'id': 'self'});
+      }
+      throw StateError('Unexpected request: ${request.method} $url');
+    });
+
+    final service = GoogleDriveService(client: client);
+    final configOnly = _config.copyWith(
+      syncConfig: true,
+      syncStats: false,
+      conflictPolicy: DriveConflictPolicy.remote,
+    );
+    final firstPayload = StorageService().buildPortableBackupJson(
+      const AppPersistedState(),
+    );
+    final firstRead = await service.readSyncSnapshots(config: configOnly);
+    final saved1 = await service.writeSyncSnapshot(
+      config: firstRead.updatedConfig,
+      fileId: firstRead.fileId,
+      localPayloadJson: firstPayload,
+    );
+    expect(saved1.ownConfigDigest, isNotEmpty);
+    expect(saved1.ownConfigScope, 'config');
+
+    // On the next config-only sync, our own snapshot MUST be skipped so
+    // DriveConflictPolicy.remote cannot revert local edits or deletions.
+    final secondRead = await service.readSyncSnapshots(config: saved1);
+    expect(secondRead.remotePayloads, isEmpty);
+    expect(secondRead.fileId, 'self');
+
+    // When stats sync is turned back on, the scope no longer covers both
+    // sections so the previous snapshot MUST be revisited once.
+    final fullConfig = saved1.copyWith(syncStats: true);
+    final fullRead = await service.readSyncSnapshots(config: fullConfig);
+    expect(fullRead.remotePayloads, hasLength(1));
+    final savedFull = await service.writeSyncSnapshot(
+      config: fullRead.updatedConfig,
+      fileId: fullRead.fileId,
+      localPayloadJson: firstPayload,
+    );
+    expect(savedFull.ownConfigScope, isEmpty);
+    expect(savedFull.ownConfigDigest, isNotEmpty);
+  });
 }

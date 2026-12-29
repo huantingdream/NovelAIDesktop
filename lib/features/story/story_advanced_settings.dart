@@ -81,8 +81,19 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
       c.subscription,
     );
     final plan = storyWindowSummary(c, _model, detailed: true);
+    final planWindow = StoryContextBudget.modelWindow(_model, c.subscription);
+    final sliderCeiling =
+        (planWindow != null &&
+            planWindow.base >= 1024 &&
+            planWindow.base <= _model.maxContextTokens)
+        ? planWindow.base
+        : _model.maxContextTokens;
     final automatic = _limit == 0;
-    final selected = automatic ? budget.effectiveLimit : _limit;
+    final selected = (automatic ? budget.effectiveLimit : _limit).clamp(
+      1024,
+      sliderCeiling,
+    );
+    final divisions = ((sliderCeiling - 1024) ~/ 512).clamp(1, 200);
     final mode = automatic
         ? c.strings.t('自动', 'Auto')
         : c.strings.t('手动', 'Manual');
@@ -120,9 +131,12 @@ class _StoryAdvancedSettingsState extends State<StoryAdvancedSettings> {
               valueText: '$mode · ${tokenCount(selected)}',
               value: selected.toDouble(),
               min: 1024,
-              max: _model.maxContextTokens.toDouble(),
-              divisions: _model.maxContextTokens ~/ 512 - 2,
-              onChanged: (v) => setState(() => _limit = v.round()),
+              max: sliderCeiling.toDouble(),
+              divisions: divisions,
+              onChanged: (v) {
+                final next = v.round();
+                setState(() => _limit = next >= sliderCeiling ? 0 : next);
+              },
             ),
             Text(
               key: const ValueKey('story-context-limits'),

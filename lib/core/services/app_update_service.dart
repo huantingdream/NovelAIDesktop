@@ -227,6 +227,7 @@ class AppUpdate {
         .timeout(const Duration(seconds: 30));
     if (response.statusCode != 200 ||
         (response.contentLength != null && response.contentLength != size)) {
+      await response.stream.listen(null).cancel();
       if (!resolved.persistent && await dir.exists()) {
         await dir.delete(recursive: true);
       }

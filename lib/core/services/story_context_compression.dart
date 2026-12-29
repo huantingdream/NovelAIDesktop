@@ -253,7 +253,23 @@ class StoryContextCompressor {
     }
     // Empty prose is intentional. A recap for the clipped beginning of the
     // current chapter must never replace the actual preceding chapter's ending.
+    final chapterById = {for (final ch in doc.book.chapters) ch.id: ch};
     for (final recap in recaps.entries) {
+      final summaryText = recap.value.join('\n');
+      final sourceProse = (chapterById[recap.key]?.text ?? doc.content)
+          .toLowerCase();
+      final keys = <String>{};
+      for (final entry in original.triggeredLorebook) {
+        if (entry.matchesText(summaryText)) continue;
+        final key = entry.keys
+            .map((e) => e.trim())
+            .where(
+              (key) =>
+                  key.isNotEmpty && sourceProse.contains(key.toLowerCase()),
+            )
+            .firstOrNull;
+        if (key != null) keys.add(key);
+      }
       rows.add(
         StoryChapter(
           id: recap.key,
@@ -261,7 +277,9 @@ class StoryContextCompressor {
           volumeId: earlier.lastOrNull?.volumeId ?? '',
           title: '',
           text: '',
-          summary: recap.value.join('\n'),
+          summary: keys.isEmpty
+              ? summaryText
+              : '${keys.join(' · ')}\n$summaryText',
         ),
       );
     }

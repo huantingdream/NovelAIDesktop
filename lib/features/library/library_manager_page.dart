@@ -10,6 +10,7 @@ import '../../core/services/png_metadata.dart';
 import '../../core/services/snippet_tree.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
+import '../../shared/widgets/category_browser_dialog.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/prompt_tag_field.dart';
@@ -222,82 +223,139 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
     final nameCtrl = TextEditingController();
     var target = SnippetTarget.positive;
     bool? singleCharacter;
+    bool? dedicatedCharacterSlot;
+    CategorySelectionMode? selectionMode;
     SnippetCategory draft() => SnippetCategory(
       name: nameCtrl.text.trim(),
       target: target,
       singleCharacter: target == SnippetTarget.character
           ? singleCharacter
           : null,
+      dedicatedCharacterSlot: target == SnippetTarget.character
+          ? dedicatedCharacterSlot
+          : null,
+      selectionMode: selectionMode,
     );
 
     final ok = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          scrollable: true,
-          insetPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 20,
-          ),
-          title: Text(zh ? '新建词块分类' : 'New Category'),
-          content: SizedBox(
-            width: 340,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  autofocus: true,
-                  onChanged: (_) => setS(() {}),
-                  decoration: InputDecoration(
-                    labelText: zh ? '分类名称' : 'Category Name',
-                    hintText: zh
-                        ? '例如：画风 / 角色 / 服装 / 镜头'
-                        : 'e.g. Style / Outfits',
+        builder: (ctx, setS) {
+          final clean = nameCtrl.text.trim();
+          final duplicate =
+              clean.isNotEmpty &&
+              c.categories.any(
+                (cat) => cat.name.trim().toLowerCase() == clean.toLowerCase(),
+              );
+          final canCreate = clean.isNotEmpty && !duplicate;
+          void submit() {
+            if (canCreate) Navigator.pop(ctx, true);
+          }
+
+          return AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 20,
+            ),
+            title: Text(zh ? '新建词块分类' : 'New Category'),
+            content: SizedBox(
+              width: 340,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    autofocus: true,
+                    onChanged: (_) => setS(() {}),
+                    onSubmitted: (_) => submit(),
+                    decoration: InputDecoration(
+                      labelText: zh ? '分类名称' : 'Category Name',
+                      hintText: zh
+                          ? '例如：画风 / 角色 / 服装 / 镜头'
+                          : 'e.g. Style / Outfits',
+                      errorText: duplicate
+                          ? (zh ? '该分类名称已存在' : 'Category already exists')
+                          : null,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<SnippetTarget>(
-                  initialValue: target,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    labelText: zh ? '默认写入归属' : 'Default Target',
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<SnippetTarget>(
+                    initialValue: target,
+                    isExpanded: true,
+                    decoration: InputDecoration(
+                      labelText: zh ? '默认写入归属' : 'Default Target',
+                    ),
+                    items: SnippetTarget.values
+                        .map(
+                          (t) => DropdownMenuItem(
+                            value: t,
+                            child: Text(t.label(zh)),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) setS(() => target = v);
+                    },
                   ),
-                  items: SnippetTarget.values
-                      .map(
-                        (t) => DropdownMenuItem(
-                          value: t,
-                          child: Text(t.label(zh)),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setS(() => target = v);
-                  },
-                ),
-                if (target == SnippetTarget.character) ...[
-                  const SizedBox(height: 6),
-                  StudioSwitchRow(
-                    label: zh ? '角色单选' : 'One character per slot',
-                    subtitle: zh ? '同一角色卡内，点击其他人物主词块会替换当前人物，再点同一个可取消。' : 'Pick another character to replace the current one in this slot. Pick the same one again to remove it.',
-                    value: draft().singleCharacter,
-                    onChanged: (v) => setS(() => singleCharacter = v),
-                  ),
+                  if (target == SnippetTarget.character) ...[
+                    const SizedBox(height: 6),
+                    StudioSwitchRow(
+                      label: zh ? '角色单选' : 'One character per slot',
+                      subtitle: zh ? '同一角色卡内，点击其他人物主词块会替换当前人物，再点同一个可取消。' : 'Pick another character to replace the current one in this slot. Pick the same one again to remove it.',
+                      value: draft().singleCharacter,
+                      onChanged: (v) => setS(() => singleCharacter = v),
+                    ),
+                    if (draft().singleCharacter) ...[
+                      const SizedBox(height: 6),
+                      StudioSwitchRow(
+                        label: zh ? '独立角色槽位' : 'Dedicated character slot',
+                        subtitle: zh ? '当前角色槽位已有其他角色时，自动写入/新建独立角色卡（如男性角色框）。' : 'Routes to a dedicated role card instead of overwriting the current lead.',
+                        value: draft().dedicatedCharacterSlot,
+                        onChanged: (v) =>
+                            setS(() => dedicatedCharacterSlot = v),
+                      ),
+                    ],
+                  ],
+                  if (!draft().singleCharacter) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<CategorySelectionMode>(
+                      key: ValueKey('new-cat-mode-${draft().selectionMode}'),
+                      initialValue: draft().selectionMode,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: zh ? '插入模式' : 'Selection Mode',
+                        helperText: draft().selectionMode.description(zh),
+                        helperMaxLines: 2,
+                      ),
+                      items: CategorySelectionMode.values
+                          .map(
+                            (m) => DropdownMenuItem(
+                              value: m,
+                              child: Text(m.label(zh)),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setS(() => selectionMode = v);
+                      },
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(zh ? '取消' : 'Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(zh ? '创建' : 'Create'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(zh ? '取消' : 'Cancel'),
+              ),
+              FilledButton(
+                onPressed: canCreate ? submit : null,
+                child: Text(zh ? '创建' : 'Create'),
+              ),
+            ],
+          );
+        },
       ),
     );
     if (mounted && ok == true && nameCtrl.text.trim().isNotEmpty) {
@@ -973,13 +1031,18 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                 ? _expandedCats.contains(cat.name)
                                 : !_collapsedMatches.contains(cat.name);
                             final meta = _targetVisual(cat.target, zh);
+                            final modeVis = categoryModeBadge(cat, zh);
                             return Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 _TreeNavTile(
                                   label: cat.name,
                                   leading: subs.isEmpty
-                                      ? null
+                                      ? SizedBox(
+                                          width: DesktopPlatform.isMobile
+                                              ? 36
+                                              : 20,
+                                        )
                                       : IconButton(
                                           tooltip: expanded
                                               ? (zh
@@ -989,11 +1052,14 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                                     ? '展开「${cat.name}」'
                                                     : 'Expand ${cat.name}'),
                                           padding: EdgeInsets.zero,
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                                width: 26,
-                                                height: 28,
-                                              ),
+                                          constraints: BoxConstraints.tightFor(
+                                            width: DesktopPlatform.isMobile
+                                                ? 36
+                                                : 20,
+                                            height: DesktopPlatform.isMobile
+                                                ? 36
+                                                : 26,
+                                          ),
                                           icon: Icon(
                                             expanded
                                                 ? Icons.expand_more_rounded
@@ -1010,17 +1076,22 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                           }),
                                         ),
                                   count: catCounts[cat.name.trim()] ?? 0,
-                                  dotColor: cat.singleCharacter
-                                      ? null
-                                      : meta.color,
-                                  icon: cat.singleCharacter
-                                      ? Icons.person_outline_rounded
+                                  dotColor: modeVis.icon == null
+                                      ? meta.color
                                       : null,
+                                  icon: modeVis.icon,
+                                  iconColor: modeVis.color,
+                                  badge: modeVis.label,
+                                  badgeColor: modeVis.color,
                                   selected:
                                       _selectedCat == cat.name &&
                                       (_selectedSub.isEmpty || !expanded),
                                   trailing: PopupMenuButton<String>(
                                     padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 24,
+                                      minHeight: 26,
+                                    ),
                                     iconSize: 14,
                                     icon: Icon(
                                       Icons.more_horiz_rounded,
@@ -1037,6 +1108,22 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                           cat.name,
                                           !cat.singleCharacter,
                                         );
+                                      } else if (v == 'dedicatedSlot') {
+                                        c.setCategoryDedicatedCharacterSlot(
+                                          cat.name,
+                                          !cat.dedicatedCharacterSlot,
+                                        );
+                                      } else if (v.startsWith('mode:')) {
+                                        final parsed =
+                                            CategorySelectionMode.tryParse(
+                                              v.substring(5),
+                                            );
+                                        if (parsed != null) {
+                                          c.setCategorySelectionMode(
+                                            cat.name,
+                                            parsed,
+                                          );
+                                        }
                                       } else if (v == 'delete') {
                                         final confirmed =
                                             await confirmCategoryRemoval(
@@ -1087,6 +1174,26 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                                                 : 'One character per slot',
                                           ),
                                         ),
+                                      if (cat.singleCharacter)
+                                        CheckedPopupMenuItem(
+                                          value: 'dedicatedSlot',
+                                          checked: cat.dedicatedCharacterSlot,
+                                          child: Text(
+                                            zh
+                                                ? '独立角色槽位'
+                                                : 'Dedicated character slot',
+                                          ),
+                                        ),
+                                      if (!cat.singleCharacter) ...[
+                                        const PopupMenuDivider(),
+                                        for (final mode
+                                            in CategorySelectionMode.values)
+                                          CheckedPopupMenuItem(
+                                            value: 'mode:${mode.name}',
+                                            checked: cat.selectionMode == mode,
+                                            child: Text(mode.label(zh)),
+                                          ),
+                                      ],
                                       if (!fixed) ...[
                                         const PopupMenuDivider(),
                                         PopupMenuItem(
@@ -1345,6 +1452,32 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                         dotColor: _targetVisual(t, zh).color,
                         selected: _targetFilter == t,
                         onTap: () => setState(() => _targetFilter = t),
+                      ),
+                    if (_selectedCat.isNotEmpty || _selectedSub.isNotEmpty)
+                      InputChip(
+                        key: const ValueKey('library-active-filter-chip'),
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        avatar: Icon(
+                          Icons.folder_open_outlined,
+                          size: 13,
+                          color: primary,
+                        ),
+                        label: Text(
+                          _selectedSub.isEmpty
+                              ? _selectedCat
+                              : '$_selectedCat / ${_selectedSub == '__ungrouped__' ? (zh ? '未分组' : 'Ungrouped') : _selectedSub}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: primary,
+                          ),
+                        ),
+                        deleteIconColor: primary,
+                        onDeleted: () => setState(() {
+                          _selectedCat = '';
+                          _selectedSub = '';
+                        }),
                       ),
                   ],
                 ),
@@ -3964,24 +4097,39 @@ class _PresetFullEditorPaneState extends State<_PresetFullEditorPane> {
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),
-                ResponsivePair(
-                  minRowWidth: 380,
-                  spacing: 8,
-                  secondFlex: 1,
-                  rowAlignment: CrossAxisAlignment.start,
-                  first: TextField(
-                    controller: _nameCtrl,
-                    decoration: InputDecoration(
-                      labelText: zh ? '预设名称' : 'Preset Name',
-                    ),
-                    onChanged: (_) => setState(_markDirty),
+                TextField(
+                  controller: _nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: zh ? '预设名称' : 'Preset Name',
                   ),
-                  second: PresetCategoryFields(
-                    controller: c,
-                    textController: _groupCtrl,
-                    subgroupController: _subgroupCtrl,
-                    onChanged: (_) => setState(_markDirty),
-                  ),
+                  onChanged: (_) => setState(_markDirty),
+                ),
+                const SizedBox(height: 10),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _groupCtrl,
+                  builder: (ctx, value, _) {
+                    final parent = value.text.trim();
+                    return ResponsivePair(
+                      minRowWidth: 340,
+                      spacing: 8,
+                      secondFlex: 1,
+                      rowAlignment: CrossAxisAlignment.start,
+                      first: PresetCategoryField(
+                        controller: c,
+                        textController: _groupCtrl,
+                        onChanged: (text) {
+                          if (text.trim() != parent) _subgroupCtrl.clear();
+                          setState(_markDirty);
+                        },
+                      ),
+                      second: PresetSubgroupField(
+                        controller: c,
+                        parent: parent,
+                        textController: _subgroupCtrl,
+                        onChanged: (_) => setState(_markDirty),
+                      ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 12),
                 PromptTagField(
@@ -4312,7 +4460,10 @@ class _TreeNavTile extends StatefulWidget {
     required this.label,
     required this.count,
     this.icon,
+    this.iconColor,
     this.dotColor,
+    this.badge,
+    this.badgeColor,
     this.leading,
     this.trailing,
     required this.selected,
@@ -4322,7 +4473,10 @@ class _TreeNavTile extends StatefulWidget {
   final String label;
   final int count;
   final IconData? icon;
+  final Color? iconColor;
   final Color? dotColor;
+  final String? badge;
+  final Color? badgeColor;
   final Widget? leading;
   final Widget? trailing;
   final bool selected;
@@ -4358,8 +4512,8 @@ class _TreeNavTileState extends State<_TreeNavTile> {
                   showButtonMenuAt(context, details.globalPosition, menu)
             : null,
         child: Container(
-          height: 30,
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          height: DesktopPlatform.isMobile ? 42 : 30,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
           margin: const EdgeInsets.only(bottom: 2),
           decoration: BoxDecoration(
             color: widget.selected
@@ -4385,7 +4539,9 @@ class _TreeNavTileState extends State<_TreeNavTile> {
                 Icon(
                   widget.icon,
                   size: 13.5,
-                  color: widget.selected ? primary : palette.mutedText,
+                  color: widget.selected
+                      ? primary
+                      : (widget.iconColor ?? palette.mutedText),
                 ),
               const SizedBox(width: 7),
               Expanded(
@@ -4407,6 +4563,33 @@ class _TreeNavTileState extends State<_TreeNavTile> {
                   ),
                 ),
               ),
+              if (widget.badge != null && widget.badgeColor != null) ...[
+                const SizedBox(width: 4),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.badgeColor!.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: widget.badgeColor!.withValues(alpha: 0.35),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    widget.badge!,
+                    style: TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                      color: widget.badgeColor,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
               Text(
                 '${widget.count}',
                 style: StudioFonts.monoStyle(

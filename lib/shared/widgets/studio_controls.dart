@@ -884,6 +884,7 @@ Future<void> showSavedExportSheet(
 }) async {
   final palette = StudioPalette.of(context);
   final allowCopy = !DesktopPlatform.isAndroid || content.length <= 128 * 1024;
+  String? sheetError;
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: palette.panelBg,
@@ -891,113 +892,133 @@ Future<void> showSavedExportSheet(
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
     ),
-    builder: (ctx) => SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  Icons.check_circle_rounded,
-                  size: 20,
-                  color: Theme.of(ctx).colorScheme.primary,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setSheetState) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.check_circle_rounded,
+                    size: 20,
+                    color: Theme.of(ctx).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: Theme.of(ctx).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: palette.elevatedBg,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: palette.hairline),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(ctx).textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
+                child: SelectableText(
+                  savedPath,
+                  style: StudioFonts.monoStyle(
+                    size: 11,
+                    color: palette.mutedText,
                   ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  onPressed: () => Navigator.pop(ctx),
+              ),
+              if (extraNote != null && extraNote.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  extraNote,
+                  style: Theme.of(ctx).textTheme.bodySmall
+                      ?.copyWith(color: palette.mutedText),
                 ),
               ],
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: palette.elevatedBg,
-                borderRadius: BorderRadius.circular(9),
-                border: Border.all(color: palette.hairline),
-              ),
-              child: SelectableText(
-                savedPath,
-                style: StudioFonts.monoStyle(
-                  size: 11,
-                  color: palette.mutedText,
+              if (sheetError != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Theme.of(ctx).colorScheme.errorContainer,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    sheetError!,
+                    style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onErrorContainer,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            if (extraNote != null && extraNote.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                extraNote,
-                style: Theme.of(ctx).textTheme.bodySmall
-                    ?.copyWith(color: palette.mutedText),
+              ],
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.end,
+                children: [
+                  if (allowCopy)
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        try {
+                          await Clipboard.setData(ClipboardData(text: content));
+                        } on PlatformException {
+                          if (ctx.mounted) {
+                            setSheetState(
+                              () => sheetError = zh
+                                  ? '复制失败，请分享文件。'
+                                  : 'Copy failed. Share the file instead.',
+                            );
+                          }
+                          return;
+                        }
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!context.mounted) return;
+                        showStudioFeedback(
+                          context,
+                          zh
+                              ? '已复制导出内容到剪贴板'
+                              : 'Copied exported text to clipboard',
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: Text(zh ? '复制全文' : 'Copy Text'),
+                    ),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final shared = await FileTransferService.shareExport(
+                        savedPath,
+                      );
+                      if (!ctx.mounted) return;
+                      if (shared) {
+                        Navigator.pop(ctx);
+                      } else {
+                        setSheetState(
+                          () => sheetError = zh ? '无法打开系统分享，文件已保存在上方路径。' : 'Could not open sharing. The file is saved at the path above.',
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.ios_share_rounded, size: 16),
+                    label: Text(zh ? '系统分享 / 发送' : 'Share'),
+                  ),
+                ],
               ),
             ],
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.end,
-              children: [
-                if (allowCopy)
-                  OutlinedButton.icon(
-                    onPressed: () async {
-                      try {
-                        await Clipboard.setData(ClipboardData(text: content));
-                      } on PlatformException {
-                        if (ctx.mounted) {
-                          showStudioFeedback(
-                            ctx,
-                            zh
-                                ? '复制失败，请分享文件。'
-                                : 'Copy failed. Share the file instead.',
-                          );
-                        }
-                        return;
-                      }
-                      if (!ctx.mounted) return;
-                      Navigator.pop(ctx);
-                      showStudioFeedback(
-                        context,
-                        zh
-                            ? '已复制导出内容到剪贴板'
-                            : 'Copied exported text to clipboard',
-                      );
-                    },
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: Text(zh ? '复制全文' : 'Copy Text'),
-                  ),
-                FilledButton.icon(
-                  onPressed: () async {
-                    final shared = await FileTransferService.shareExport(
-                      savedPath,
-                    );
-                    if (!ctx.mounted) return;
-                    if (shared) {
-                      Navigator.pop(ctx);
-                    } else {
-                      showStudioFeedback(
-                        ctx,
-                        zh ? '无法打开系统分享，文件已保存在上方路径。' : 'Could not open sharing. The file is saved at the path above.',
-                      );
-                    }
-                  },
-                  icon: const Icon(Icons.ios_share_rounded, size: 16),
-                  label: Text(zh ? '系统分享 / 发送' : 'Share'),
-                ),
-              ],
-            ),
-          ],
+          ),
         ),
       ),
     ),

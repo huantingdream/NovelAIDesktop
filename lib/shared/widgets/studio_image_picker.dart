@@ -125,7 +125,7 @@ Future<void> addStudioImage(
     controller.updateStudioImages(images);
     final feedbackMessage = s.t(
       '已添加${purpose.title(true)}，可在生图参数中调整',
-      'Added ${purpose.title(false)}. Adjust in Params.',
+      'Added ${purpose.title(false)}. Adjust in Parameters.',
     );
     if (readBytes != null) {
       controller.setStudioMode(StudioWorkspaceMode.image);
@@ -150,16 +150,17 @@ Future<void> addStudioImage(
     showStudioFeedback(context, feedbackMessage);
   } catch (_) {
     if (context.mounted) {
+      final limit = purpose == ImagePurpose.base ? 1 : 16;
       showStudioFeedback(
         context,
         DesktopPlatform.isAndroid
             ? s.t(
-                '请选择 PNG、JPEG 或 WebP。一次最多 16 张，单张不超过 32 MiB，合计不超过 96 MiB。',
-                'Choose up to 16 PNG, JPEG or WebP files, 32 MiB each and 96 MiB total.',
+                '请选择 PNG、JPEG 或 WebP。一次最多 $limit 张，单张不超过 32 MiB，合计不超过 96 MiB。',
+                'Choose up to $limit PNG, JPEG or WebP file(s), 32 MiB each and 96 MiB total.',
               )
             : s.t(
-                '无法载入图片。请选择 PNG、JPEG 或 WebP，单张不超过 32 MB，一次最多 16 张。',
-                'Choose up to 16 PNG, JPEG or WebP files, each up to 32 MB.',
+                '无法载入图片。请选择 PNG、JPEG 或 WebP，单张不超过 32 MB，一次最多 $limit 张。',
+                'Choose up to $limit PNG, JPEG or WebP file(s), each up to 32 MB.',
               ),
       );
     }

@@ -179,7 +179,13 @@ class LocalArchive {
   Future<void> _pinOriginals() async {
     // A quarantined manifest may be truncated, so keep every possible
     // dependency. New saves can still retire later generations normally.
-    final keep = await _list(_pins);
+    // A damaged protected.json must not lock out startup recovery.
+    final keep = <String>{};
+    try {
+      keep.addAll(await _list(_pins));
+    } on FormatException {
+      // Rebuild the pin list from the valid objects still on disk.
+    }
     await for (final entry in dir.list(followLinks: false)) {
       final name = p.basename(entry.path);
       if (entry is File && StoreCodec.validName(name)) keep.add(name);

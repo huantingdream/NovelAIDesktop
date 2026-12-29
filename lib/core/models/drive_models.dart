@@ -42,6 +42,7 @@ class GoogleDriveConfig {
     this.resolvedConflictHash = '',
     this.syncBaseline = const {},
     this.ownConfigDigest = '',
+    this.ownConfigScope = '',
     this.ownBooksDigest = '',
     this.lastSyncAtMs = 0,
   });
@@ -74,6 +75,7 @@ class GoogleDriveConfig {
   // A restored local backup may share an ID with a newer cloud snapshot.
   // Only ignore our own files if their exact bytes were already accepted.
   final String ownConfigDigest;
+  final String ownConfigScope;
   final String ownBooksDigest;
   final int lastSyncAtMs;
 
@@ -112,6 +114,7 @@ class GoogleDriveConfig {
     String? resolvedConflictHash,
     Map<String, String>? syncBaseline,
     String? ownConfigDigest,
+    String? ownConfigScope,
     String? ownBooksDigest,
     int? lastSyncAtMs,
   }) {
@@ -136,6 +139,7 @@ class GoogleDriveConfig {
       resolvedConflictHash: resolvedConflictHash ?? this.resolvedConflictHash,
       syncBaseline: syncBaseline ?? this.syncBaseline,
       ownConfigDigest: ownConfigDigest ?? this.ownConfigDigest,
+      ownConfigScope: ownConfigScope ?? this.ownConfigScope,
       ownBooksDigest: ownBooksDigest ?? this.ownBooksDigest,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
     );
@@ -155,6 +159,7 @@ class GoogleDriveConfig {
       resolvedConflictHash: '',
       syncBaseline: const {},
       ownConfigDigest: '',
+      ownConfigScope: '',
       ownBooksDigest: '',
       uploadImages: false,
       syncConfig: false,
@@ -183,6 +188,7 @@ class GoogleDriveConfig {
     'resolvedConflictHash': resolvedConflictHash,
     if (syncBaseline.isNotEmpty) 'syncBaseline': syncBaseline,
     if (ownConfigDigest.isNotEmpty) 'ownConfigDigest': ownConfigDigest,
+    if (ownConfigScope.isNotEmpty) 'ownConfigScope': ownConfigScope,
     if (ownBooksDigest.isNotEmpty) 'ownBooksDigest': ownBooksDigest,
     'lastSyncAtMs': lastSyncAtMs,
   };
@@ -211,6 +217,7 @@ class GoogleDriveConfig {
       ),
       resolvedConflictHash: (json['resolvedConflictHash'] ?? '').toString(),
       ownConfigDigest: json['ownConfigDigest']?.toString() ?? '',
+      ownConfigScope: json['ownConfigScope']?.toString() ?? '',
       ownBooksDigest: json['ownBooksDigest']?.toString() ?? '',
       syncBaseline: {
         if (json['syncBaseline'] is Map)

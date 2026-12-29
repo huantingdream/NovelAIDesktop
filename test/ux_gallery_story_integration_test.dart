@@ -70,7 +70,9 @@ void main() {
       expect(find.byType(Draggable<DraggedSnippetBundle>), findsNothing);
 
       // Dragging vertically scrolls the snippet list smoothly instead of dragging a card.
-      final listFinder = find.byType(ListView).first;
+      final listFinder = find.byWidgetPredicate(
+        (w) => w is ListView && w.scrollDirection == Axis.vertical,
+      );
       final beforeTop = tester.getTopLeft(find.text('移动端词块 #15')).dy;
       await tester.drag(listFinder, const Offset(0, -320));
       await tester.pumpAndSettle();

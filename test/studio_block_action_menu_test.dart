@@ -509,7 +509,12 @@ void main() {
     // Wide cards have a gap between the collapse button and title. On a phone the
     // weight controls move to their own row with empty space on the left.
     final point = DesktopPlatform.isMobile
-        ? Offset(title.left, tester.getCenter(find.byIcon(Icons.add).first).dy)
+        ? Offset(
+            (tester.getRect(find.byIcon(Icons.chevron_right_rounded)).right +
+                    tester.getRect(find.byIcon(Icons.remove).first).left) /
+                2,
+            tester.getCenter(find.byIcon(Icons.add).first).dy,
+          )
         : title.centerLeft - const Offset(1, 0);
     await _openAt(tester, point);
     await _choose(tester, '静音');

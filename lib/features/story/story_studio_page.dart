@@ -84,6 +84,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   int _inspectorTab = 0; // 0: Context, 1: Lorebook, 2: Model & Params
   String _shelfCategoryFilter = ''; // '' = all, '__pinned__' = starred
   bool? _showBeginnerGuideOverride;
+  bool _dismissedRecapNotice = false;
   bool _showIllustrationsStrip = true;
   bool _syncingControllers = false;
   bool _hasUncommittedEdits = false;
@@ -185,6 +186,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       if (switchedScope) {
         _boundChapterId = selected;
         _editDebounceTimer?.cancel();
+        _editCheckpoint?.cancel();
+        _editCheckpoint = null;
         _hasUncommittedEdits = false;
         _selectedPreviewText = '';
         _boundStoryId = doc.id;
@@ -2221,6 +2224,56 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                   ),
                 ],
                 if (compact || collapseActions) ...[
+                  if (!compact) ...[
+                    Tooltip(
+                      message: zh
+                          ? '版本快照 (${doc.snapshots.length})'
+                          : 'Snapshots',
+                      child: IconButton(
+                        icon: const Icon(Icons.history_rounded, size: 17),
+                        onPressed: () => _showSnapshotsDialog(context, zh),
+                      ),
+                    ),
+                    Tooltip(
+                      message: zh ? '字体、字号与行距排版设置' : 'Typography Settings',
+                      child: OutlinedButton(
+                        onPressed: () => _showTypographyDialog(context, c, zh),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: const Size(0, 28),
+                        ),
+                        child: Text(
+                          'Aa',
+                          style: StudioFonts.storyStyle(
+                            preset: cfg.fontPreset,
+                            size: 12.5,
+                            height: 1.1,
+                            weight: FontWeight.w700,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: zh ? '查看发给 AI 的完整上下文' : 'Preview Context',
+                      child: IconButton(
+                        icon: const Icon(Icons.visibility_outlined, size: 17),
+                        onPressed: () => _showContextPreviewDialog(context, zh),
+                      ),
+                    ),
+                    Tooltip(
+                      message: zh
+                          ? '导入导出图书 / 与官网交换故事文件'
+                          : 'Import or export books / NovelAI story files',
+                      child: IconButton(
+                        icon: const Icon(Icons.download_outlined, size: 17),
+                        onPressed: _openStoryFiles,
+                      ),
+                    ),
+                  ],
                   PopupMenuButton<String>(
                     icon: const Icon(Icons.more_vert_rounded, size: 19),
                     padding: EdgeInsets.zero,
@@ -2270,66 +2323,73 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         value: 'outline',
                         child: Text(zh ? '文内标题与跳转' : 'Headings'),
                       ),
-                      PopupMenuItem(
-                        value: 'snapshots',
-                        child: Text(
-                          zh
-                              ? '版本快照 (${doc.snapshots.length})'
-                              : 'Snapshots (${doc.snapshots.length})',
+                      if (compact) ...[
+                        PopupMenuItem(
+                          value: 'snapshots',
+                          child: Text(
+                            zh
+                                ? '版本快照 (${doc.snapshots.length})'
+                                : 'Snapshots (${doc.snapshots.length})',
+                          ),
                         ),
-                      ),
-                      PopupMenuItem(
-                        value: 'rewrite',
-                        enabled: !c.isGeneratingStory,
-                        child: Text(zh ? 'AI 润色 / 改写段落' : 'AI Rewrite Excerpt'),
-                      ),
-                      PopupMenuItem(
-                        value: 'local_art',
-                        enabled: !c.isGeneratingStory,
-                        child: Text(zh ? '从本地插入图片' : 'Insert local images'),
-                      ),
-                      PopupMenuItem(
-                        value: 'paste_art',
-                        enabled: !c.isGeneratingStory,
-                        child: Text(zh ? '粘贴图片' : 'Paste image'),
-                      ),
-                      PopupMenuItem(
-                        value: 'gallery',
-                        child: Text(zh ? '从画廊关联插图' : 'Attach Gallery Image'),
-                      ),
-                      const PopupMenuDivider(),
-                      PopupMenuItem(
-                        value: 'aa',
-                        child: Text(zh ? 'Aa 字体与排版' : 'Typography'),
-                      ),
+                        PopupMenuItem(
+                          value: 'rewrite',
+                          enabled: !c.isGeneratingStory,
+                          child: Text(
+                            zh ? 'AI 润色 / 改写段落' : 'AI Rewrite Excerpt',
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'local_art',
+                          enabled: !c.isGeneratingStory,
+                          child: Text(zh ? '从本地插入图片' : 'Insert local images'),
+                        ),
+                        PopupMenuItem(
+                          value: 'paste_art',
+                          enabled: !c.isGeneratingStory,
+                          child: Text(zh ? '粘贴图片' : 'Paste image'),
+                        ),
+                        PopupMenuItem(
+                          value: 'gallery',
+                          child: Text(zh ? '从画廊关联插图' : 'Attach Gallery Image'),
+                        ),
+                        const PopupMenuDivider(),
+                        PopupMenuItem(
+                          value: 'aa',
+                          child: Text(zh ? 'Aa 字体与排版' : 'Typography'),
+                        ),
+                      ],
                       PopupMenuItem(
                         value: 'copy',
                         child: Text(zh ? '复制全文 Markdown' : 'Copy Story'),
                       ),
-                      PopupMenuItem(
-                        value: 'ctx',
-                        child: Text(zh ? '查看上下文预览' : 'Preview Context'),
-                      ),
+                      if (compact)
+                        PopupMenuItem(
+                          value: 'ctx',
+                          child: Text(zh ? '查看上下文预览' : 'Preview Context'),
+                        ),
                       PopupMenuItem(
                         value: 'speech',
                         child: Text(zh ? '语音朗读' : 'Text to speech'),
                       ),
-                      PopupMenuItem(
-                        value: 'paste_import',
-                        child: Text(zh ? '粘贴文本导入新故事' : 'Paste Text Import'),
-                      ),
-                      PopupMenuItem(
-                        value: 'export',
-                        child: Text(
-                          c.activeChapterId.isNotEmpty
-                              ? (zh ? '导出整本或单章' : 'Export book or chapter')
-                              : (zh ? '导出 Markdown' : 'Export'),
+                      if (compact) ...[
+                        PopupMenuItem(
+                          value: 'paste_import',
+                          child: Text(zh ? '粘贴文本导入新故事' : 'Paste Text Import'),
                         ),
-                      ),
-                      PopupMenuItem(
-                        value: 'story_files',
-                        child: Text(zh ? '与官网交换故事文件' : 'NovelAI story files'),
-                      ),
+                        PopupMenuItem(
+                          value: 'export',
+                          child: Text(
+                            c.activeChapterId.isNotEmpty
+                                ? (zh ? '导出整本或单章' : 'Export book or chapter')
+                                : (zh ? '导出 Markdown' : 'Export'),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'story_files',
+                          child: Text(zh ? '与官网交换故事文件' : 'NovelAI story files'),
+                        ),
+                      ],
                       PopupMenuItem(
                         value: 'guide',
                         child: Text(zh ? '切换新手提示' : 'Toggle Tips'),
@@ -2597,9 +2657,13 @@ class StoryStudioPageState extends State<StoryStudioPage> {
             ),
 
           if (!c.isGeneratingStory &&
+              !_dismissedRecapNotice &&
               c.storyGenerationNote == null &&
               cfg.compressContext &&
               c.activeAiProfile != null &&
+              c.activeAiProfile!.baseUrl.trim().isNotEmpty &&
+              c.activeAiProfile!.model.trim().isNotEmpty &&
+              (cfg.backend != StoryEngineBackend.novelAi || c.isLoggedIn) &&
               (assembled.trimmedPrefix ||
                   (cfg.backend == StoryEngineBackend.novelAi &&
                       cfg.model.usesOpenAiEndpoint &&
@@ -2628,6 +2692,22 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                       cfg.copyWith(compressContext: false),
                     ),
                     child: Text(zh ? '关闭精简' : 'Disable recaps'),
+                  ),
+                  IconButton(
+                    tooltip: zh ? '本次隐藏提示' : 'Dismiss',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 26,
+                      minHeight: 26,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 15,
+                      color: palette.mutedText,
+                    ),
+                    onPressed: () =>
+                        setState(() => _dismissedRecapNotice = true),
                   ),
                 ],
               ),

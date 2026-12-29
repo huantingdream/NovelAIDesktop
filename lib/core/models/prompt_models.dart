@@ -34,21 +34,150 @@ enum BranchMode {
       raw == 'multi' ? BranchMode.multi : BranchMode.single;
 }
 
+enum CategorySelectionMode {
+  append,
+  toggle,
+  single;
+
+  String label(bool zh) => switch (this) {
+    CategorySelectionMode.append => zh ? '自由追加' : 'Append (allow duplicates)',
+    CategorySelectionMode.toggle => zh ? '多选（再点取消）' : 'Multi (tap to toggle)',
+    CategorySelectionMode.single => zh ? '单选（自动替换）' : 'Single (auto-replace)',
+  };
+
+  String shortLabel(bool zh) => switch (this) {
+    CategorySelectionMode.append => zh ? '追加' : 'Append',
+    CategorySelectionMode.toggle => zh ? '多选' : 'Multi',
+    CategorySelectionMode.single => zh ? '单选' : 'Single',
+  };
+
+  String description(bool zh) => switch (this) {
+    CategorySelectionMode.append =>
+      zh
+          ? '每次点击都会新增一份，允许重复添加'
+          : 'Every tap adds a new copy, allowing duplicates',
+    CategorySelectionMode.toggle => zh ? '可多选叠加，已选词块会高亮，再点一次直接取消' : 'Multi-select without duplicates; tap an active item again to remove it',
+    CategorySelectionMode.single => zh ? '同分类只留 1 个，点新词块自动替换旧的，再点已选取消' : 'Keep 1 item per category; picking another replaces it, tap again to remove',
+  };
+
+  static CategorySelectionMode? tryParse(Object? raw) => switch (raw) {
+    'append' => CategorySelectionMode.append,
+    'toggle' => CategorySelectionMode.toggle,
+    'single' => CategorySelectionMode.single,
+    _ => null,
+  };
+}
+
 class SnippetCategory {
   const SnippetCategory({
     required this.name,
     required this.target,
     this.subgroups = const [],
     this._singleCharacter,
+    this._selectionMode,
+    this._dedicatedCharacterSlot,
   });
 
   final String name;
   final SnippetTarget target;
   final List<String> subgroups;
   final bool? _singleCharacter;
+  final CategorySelectionMode? _selectionMode;
+  final bool? _dedicatedCharacterSlot;
 
   static const roleName = '角色';
   static const fixedCharacterName = '角色词';
+
+  static const _dedicatedSlotKeywords = [
+    '单独角色框',
+    '独立角色框',
+    '独立角色槽',
+    '独立槽位',
+    'separate slot',
+    'dedicated slot',
+  ];
+
+  static const _defaultPositiveSingleNames = {
+    '画风',
+    'style',
+    'art style',
+    '质量词',
+    '质量',
+    'quality',
+    '场景',
+    '背景',
+    'scene',
+    'background',
+    '露骨度',
+    '尺度',
+    '时刻进程（base）',
+    '时刻进程(base)',
+    '时刻进程',
+    '多人（base）',
+    '多人(base)',
+    '多人',
+  };
+
+  static const _defaultPositiveToggleNames = {
+    '光影',
+    '氛围',
+    '镜头构图',
+    '镜头',
+    '构图',
+    '细节',
+    'lighting',
+    'atmosphere',
+    'composition',
+    'camera',
+    'details',
+  };
+
+  static const _defaultNegativeToggleNames = {
+    '反向词',
+    '负面词',
+    '负向词',
+    'negative',
+    'negatives',
+    'undesired',
+  };
+
+  static const _defaultCharacterSingleNames = {
+    '体型',
+    '身材',
+    'body',
+    'body type',
+    '姿势',
+    '动作',
+    'pose',
+    'poses',
+  };
+
+  static const _defaultCharacterToggleNames = {
+    '服装',
+    '服饰',
+    'outfit',
+    'outfits',
+    'clothing',
+    '发型',
+    'hair',
+    'hairstyle',
+    '表情',
+    'expression',
+    'expressions',
+    '状态',
+    'state',
+    'status',
+    '属性',
+    'traits',
+    'attributes',
+    '道具玩法',
+    '道具',
+    'props',
+    '题材玩法',
+    '题材',
+    '玩法',
+    'theme',
+  };
 
   /// Existing libraries can use 角色 in place of the starter category 角色词.
   /// Only one category is fixed, independently of the single-selection flag.
@@ -71,29 +200,84 @@ class SnippetCategory {
       subgroups.isEmpty &&
       !snippets.any((s) => s.category.trim() == fixedCharacterName);
 
+  bool get _defaultDedicatedCharacterSlot {
+    if (target != SnippetTarget.character) return false;
+    final clean = name.trim().toLowerCase();
+    return _dedicatedSlotKeywords.any(clean.contains);
+  }
+
   // Legacy libraries have no flag. Limit automatic selection to known
   // character categories so standalone outfits and poses still stack.
   bool get _defaultSingleCharacter =>
       target == SnippetTarget.character &&
-      const {
-        roleName,
-        fixedCharacterName,
-        'characters',
-      }.contains(name.trim().toLowerCase());
+      (const {
+            roleName,
+            fixedCharacterName,
+            'characters',
+          }.contains(name.trim().toLowerCase()) ||
+          _defaultDedicatedCharacterSlot);
 
   bool get singleCharacter => _singleCharacter ?? _defaultSingleCharacter;
+
+  bool get dedicatedCharacterSlot =>
+      singleCharacter &&
+      (_dedicatedCharacterSlot ?? _defaultDedicatedCharacterSlot);
+
+  CategorySelectionMode get _defaultSelectionMode {
+    if (singleCharacter) return CategorySelectionMode.single;
+    final clean = name.trim().toLowerCase();
+    return switch (target) {
+      SnippetTarget.positive =>
+        _defaultPositiveSingleNames.contains(clean)
+            ? CategorySelectionMode.single
+            : _defaultPositiveToggleNames.contains(clean)
+            ? CategorySelectionMode.toggle
+            : CategorySelectionMode.append,
+      SnippetTarget.negative =>
+        _defaultNegativeToggleNames.contains(clean)
+            ? CategorySelectionMode.toggle
+            : CategorySelectionMode.append,
+      SnippetTarget.character =>
+        _defaultCharacterSingleNames.contains(clean)
+            ? CategorySelectionMode.single
+            : _defaultCharacterToggleNames.contains(clean)
+            ? CategorySelectionMode.toggle
+            : CategorySelectionMode.append,
+      SnippetTarget.characterNegative => CategorySelectionMode.toggle,
+    };
+  }
+
+  CategorySelectionMode get selectionMode => singleCharacter
+      ? CategorySelectionMode.single
+      : (_selectionMode ?? _defaultSelectionMode);
 
   SnippetCategory copyWith({
     String? name,
     SnippetTarget? target,
     List<String>? subgroups,
     bool? singleCharacter,
+    CategorySelectionMode? selectionMode,
+    bool? dedicatedCharacterSlot,
   }) {
+    final nextSingle = singleCharacter ?? this.singleCharacter;
+    final nextDedicated = nextSingle
+        ? (dedicatedCharacterSlot ?? this.dedicatedCharacterSlot)
+        : false;
+    final CategorySelectionMode? nextMode;
+    if (selectionMode != null) {
+      nextMode = selectionMode;
+    } else if (singleCharacter != null && _selectionMode == null) {
+      nextMode = null;
+    } else {
+      nextMode = this.selectionMode;
+    }
     return SnippetCategory(
       name: name ?? this.name,
       target: target ?? this.target,
       subgroups: subgroups ?? this.subgroups,
-      singleCharacter: singleCharacter ?? this.singleCharacter,
+      singleCharacter: nextSingle,
+      selectionMode: nextMode,
+      dedicatedCharacterSlot: nextDedicated,
     );
   }
 
@@ -103,6 +287,10 @@ class SnippetCategory {
     if (subgroups.isNotEmpty) 'subgroups': subgroups,
     if (singleCharacter != _defaultSingleCharacter)
       'singleCharacter': singleCharacter,
+    if (!singleCharacter && selectionMode != _defaultSelectionMode)
+      'selectionMode': selectionMode.name,
+    if (dedicatedCharacterSlot != _defaultDedicatedCharacterSlot)
+      'dedicatedCharacterSlot': dedicatedCharacterSlot,
   };
 
   factory SnippetCategory.fromJson(Map<String, dynamic> json) {
@@ -113,6 +301,10 @@ class SnippetCategory {
       ),
       singleCharacter: json['singleCharacter'] is bool
           ? json['singleCharacter'] as bool
+          : null,
+      selectionMode: CategorySelectionMode.tryParse(json['selectionMode']),
+      dedicatedCharacterSlot: json['dedicatedCharacterSlot'] is bool
+          ? json['dedicatedCharacterSlot'] as bool
           : null,
       subgroups: (json['subgroups'] as List<dynamic>? ?? const [])
           .map((e) => e.toString().trim())

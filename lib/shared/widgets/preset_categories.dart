@@ -4,6 +4,7 @@ import '../../app/app_controller.dart';
 import '../../core/models/prompt_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/theme/app_theme.dart';
+import '../../shared/widgets/category_browser_dialog.dart';
 import 'studio_controls.dart';
 
 // Keep level names separate. Existing categories may themselves contain '/'.
@@ -174,6 +175,101 @@ class PresetCategoryFilter extends StatelessWidget {
   final String? subgroup;
   final void Function(String? category, String? subgroup) onChanged;
 
+  static Future<void> openBrowser({
+    required BuildContext context,
+    required AppController controller,
+    required String? value,
+    String? subgroup,
+    required void Function(String? category, String? subgroup) onChanged,
+  }) async {
+    _hideMobileKeyboard();
+    final zh = controller.strings.zh;
+    final presets = controller.presets;
+    final counts = <String, int>{};
+    final direct = <String, Map<String, int>>{};
+    for (final preset in presets) {
+      final category = preset.group?.trim() ?? '';
+      final child = preset.subgroup ?? '';
+      counts[category] = (counts[category] ?? 0) + 1;
+      final nested = direct[category] ??= {};
+      nested[child] = (nested[child] ?? 0) + 1;
+    }
+    final categories = counts.keys.where((s) => s.isNotEmpty).toList()..sort();
+    final directLabel = zh ? '直属预设' : 'Direct presets';
+    final entries = <CategoryBrowserEntry<_CategoryChoice>>[
+      CategoryBrowserEntry<_CategoryChoice>(
+        value: (name: null, subgroup: null),
+        label: _label(null, zh),
+        count: presets.length,
+        icon: Icons.folder_copy_outlined,
+        selected: value == null && subgroup == null,
+      ),
+      CategoryBrowserEntry<_CategoryChoice>(
+        value: (name: '', subgroup: null),
+        label: _label('', zh),
+        count: counts[''] ?? 0,
+        icon: Icons.inbox_outlined,
+        selected: value == '' && subgroup == null,
+      ),
+    ];
+    for (final group in categories) {
+      final nested = direct[group] ?? const <String, int>{};
+      final children = nested.keys.where((s) => s.isNotEmpty).toList()..sort();
+      final directSelected = value == group && subgroup == '';
+      final childEntries = <CategoryBrowserEntry<_CategoryChoice>>[
+        if ((children.isNotEmpty || directSelected) && nested.containsKey(''))
+          CategoryBrowserEntry<_CategoryChoice>(
+            value: (name: group, subgroup: ''),
+            label: directLabel,
+            searchLabel: '$group / $directLabel',
+            searchText: '$group $directLabel',
+            count: nested[''] ?? 0,
+            indented: true,
+            selected: directSelected,
+          ),
+        for (final child in children)
+          CategoryBrowserEntry<_CategoryChoice>(
+            value: (name: group, subgroup: child),
+            label: child,
+            searchLabel: '$group / $child',
+            searchText: '$group $child $group / $child',
+            count: nested[child] ?? 0,
+            indented: true,
+            selected: value == group && subgroup == child,
+          ),
+      ];
+      entries.add(
+        CategoryBrowserEntry<_CategoryChoice>(
+          value: (name: group, subgroup: null),
+          label: group,
+          count: counts[group] ?? 0,
+          icon: Icons.folder_open_outlined,
+          selected: value == group && subgroup == null,
+          children: childEntries,
+        ),
+      );
+    }
+    final choice = await showCategoryBrowserDialog<_CategoryChoice>(
+      context: context,
+      title: zh
+          ? '选择预设分类 (${categories.length})'
+          : 'Preset categories (${categories.length})',
+      searchHint: zh ? '搜索预设分类或子分类' : 'Find preset category or subcategory',
+      emptyLabel: zh ? '没有匹配的预设分类' : 'No matching preset categories',
+      zh: zh,
+      entries: entries,
+    );
+    if (choice != null) onChanged(choice.name, choice.subgroup);
+  }
+
+  Future<void> _openBrowser(BuildContext context) => openBrowser(
+    context: context,
+    controller: controller,
+    value: value,
+    subgroup: subgroup,
+    onChanged: onChanged,
+  );
+
   @override
   Widget build(BuildContext context) {
     final zh = controller.strings.zh;
@@ -191,51 +287,65 @@ class PresetCategoryFilter extends StatelessWidget {
               .length;
     final active = value != null;
     final fg = active ? primary : palette.mutedText;
-    return PopupMenuButton<_CategoryChoice>(
-      tooltip: zh ? '筛选预设分类' : 'Filter by preset category',
-      onOpened: _hideMobileKeyboard,
-      position: PopupMenuPosition.under,
-      constraints: const BoxConstraints(minWidth: 210, maxWidth: 320),
-      itemBuilder: (ctx) => _choices(
-        ctx,
-        controller,
-        value,
-        currentSubgroup: subgroup,
-        showAll: true,
-        tree: true,
-      ),
-      onSelected: (choice) => onChanged(choice.name, choice.subgroup),
-      child: Container(
-        height: DesktopPlatform.isMobile ? 40 : 32,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: active ? palette.accentSoft : palette.inputBg,
-          border: Border.all(
-            color: active ? primary.withValues(alpha: 0.43) : palette.hairline,
-          ),
+    return Tooltip(
+      message: zh ? '筛选预设分类' : 'Filter by preset category',
+      child: Material(
+        color: active ? palette.accentSoft : palette.inputBg,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
           borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          children: [
-            Icon(_icon(value), size: 16, color: fg),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                _label(value, zh, subgroup),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: active ? primary : null,
-                ),
+          hoverColor: palette.hoverBg,
+          splashFactory: NoSplash.splashFactory,
+          onTap: () => _openBrowser(context),
+          child: Container(
+            height: DesktopPlatform.isMobile ? 40 : 32,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: active
+                    ? primary.withValues(alpha: 0.43)
+                    : palette.hairline,
               ),
+              borderRadius: BorderRadius.circular(8),
             ),
-            const SizedBox(width: 6),
-            Text('$count', style: StudioFonts.monoStyle(size: 11, color: fg)),
-            const SizedBox(width: 6),
-            Icon(Icons.expand_more_rounded, color: fg, size: 17),
-          ],
+            child: Row(
+              children: [
+                Icon(_icon(value), size: 15, color: fg),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    _label(value, zh, subgroup),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: active ? primary : null,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '$count',
+                  style: StudioFonts.monoStyle(size: 11, color: fg),
+                ),
+                if (active) ...[
+                  const SizedBox(width: 4),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onChanged(null, null),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(Icons.close_rounded, color: fg, size: 14),
+                    ),
+                  ),
+                ] else ...[
+                  const SizedBox(width: 4),
+                  Icon(Icons.expand_more_rounded, color: fg, size: 17),
+                ],
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -378,35 +488,41 @@ class PresetSubgroupField extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = controller.strings.t;
     final size = DesktopPlatform.isMobile ? 44.0 : 34.0;
+    final hasParent = parent.trim().isNotEmpty;
     return TextField(
       controller: textController,
+      enabled: hasParent,
       onChanged: onChanged,
       decoration: InputDecoration(
         labelText: t('预设子分类', 'Subcategory'),
         floatingLabelBehavior: FloatingLabelBehavior.always,
-        hintText: t('留空归入主分类', 'Leave blank for direct presets'),
+        hintText: hasParent
+            ? t('留空归入主分类', 'Leave blank for direct presets')
+            : t('先填写主分类', 'Enter a category first'),
         suffixIconConstraints: BoxConstraints.tightFor(
           width: size,
           height: size,
         ),
-        suffixIcon: PresetCategoryMenuButton(
-          controller: controller,
-          parent: parent,
-          tooltip: t('选择预设子分类', 'Choose preset subcategory'),
-          current: () => textController.text.trim(),
-          onSelected: (group, child) {
-            if (parent != group ||
-                child == null ||
-                child == textController.text) {
-              return;
-            }
-            textController.value = TextEditingValue(
-              text: child,
-              selection: TextSelection.collapsed(offset: child.length),
-            );
-            onChanged?.call(child);
-          },
-        ),
+        suffixIcon: hasParent
+            ? PresetCategoryMenuButton(
+                controller: controller,
+                parent: parent,
+                tooltip: t('选择预设子分类', 'Choose preset subcategory'),
+                current: () => textController.text.trim(),
+                onSelected: (group, child) {
+                  if (parent != group ||
+                      child == null ||
+                      child == textController.text) {
+                    return;
+                  }
+                  textController.value = TextEditingValue(
+                    text: child,
+                    selection: TextSelection.collapsed(offset: child.length),
+                  );
+                  onChanged?.call(child);
+                },
+              )
+            : null,
       ),
     );
   }
@@ -446,7 +562,6 @@ class PresetCategoryFields extends StatelessWidget {
             if (parent.isNotEmpty) ...[
               const SizedBox(height: 14),
               PresetSubgroupField(
-                key: ValueKey(parent),
                 controller: controller,
                 parent: parent,
                 textController: subgroupController,

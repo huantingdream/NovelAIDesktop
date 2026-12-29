@@ -121,6 +121,16 @@ class _StorageCardState extends State<StorageCard> {
       if (preview != null) setState(() => _step = _Step.confirming);
       final cache = preview == null ? false : await _confirm(preview);
       if (!mounted || cache == null) return;
+      if (preview != null && _isBusy(c)) {
+        showStudioFeedback(
+          context,
+          c.strings.t(
+            '正在生图、写文或同步 Drive，请完成后再清理。',
+            'Wait for image generation, writing, or Drive sync to finish.',
+          ),
+        );
+        return;
+      }
       setState(() {
         _step = _Step.working;
         _failed = false;
@@ -156,6 +166,9 @@ class _StorageCardState extends State<StorageCard> {
       if (mounted) setState(() => _step = null);
     }
   }
+
+  bool _isBusy(AppController c) =>
+      c.isGenerating || c.isGeneratingStory || c.isSyncingDrive;
 
   @override
   Widget build(BuildContext context) {
@@ -254,15 +267,27 @@ class _StorageCardState extends State<StorageCard> {
                 ),
               ),
               if (space != null)
-                FilledButton.icon(
-                  onPressed:
-                      _step != null ||
-                          c.isGenerating ||
-                          (space.reclaimableBytes == 0 && space.cacheBytes == 0)
-                      ? null
-                      : () => _run(space),
-                  icon: const Icon(Icons.cleaning_services_outlined, size: 17),
-                  label: Text(t('安全清理', 'Safe cleanup')),
+                Tooltip(
+                  message: _isBusy(c)
+                      ? t(
+                          '生图、写文或 Drive 同步进行中，暂不可清理',
+                          'Disabled while generating, writing, or syncing Drive',
+                        )
+                      : '',
+                  child: FilledButton.icon(
+                    onPressed:
+                        _step != null ||
+                            _isBusy(c) ||
+                            (space.reclaimableBytes == 0 &&
+                                space.cacheBytes == 0)
+                        ? null
+                        : () => _run(space),
+                    icon: const Icon(
+                      Icons.cleaning_services_outlined,
+                      size: 17,
+                    ),
+                    label: Text(t('安全清理', 'Safe cleanup')),
+                  ),
                 ),
             ],
           ),

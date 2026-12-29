@@ -560,4 +560,49 @@ void main() {
       expect(doc.continuity, isNull);
     },
   );
+
+  test(
+    'clipped current chapter recap preserves triggered lorebook keywords',
+    () async {
+      final h = _Harness();
+      final doc = StoryDocument(
+        id: 'tower',
+        title: '白潮',
+        lorebook: const [
+          LorebookEntry(
+            id: 'lin',
+            name: '林岚',
+            keys: ['林岚'],
+            content: '灯塔守夜人',
+            enabled: true,
+          ),
+        ],
+        book: StoryBook(
+          chapters: [
+            StoryChapter(
+              id: 'now',
+              title: '归航',
+              text: '林岚站在港口。${'潮水缓慢退去。' * 500}远方传来钟声。',
+            ),
+          ],
+        ),
+        updatedAtMs: 200,
+      );
+      h.respond = (_) async => '守夜人留在港口等待退潮。';
+      final result = await h.run(
+        doc,
+        config: const StoryGenerationConfig(
+          optionsByModel: {
+            NaiTextModel.kayra: StoryModelOptions(
+              contextTokens: 2048,
+              scanChars: 10000,
+            ),
+          },
+        ),
+      );
+      final recap = result.continuity!.previous.single.summary;
+      expect(recap, startsWith('林岚\n'));
+      expect(recap, contains('守夜人留在港口等待退潮。'));
+    },
+  );
 }

@@ -73,6 +73,17 @@ class _PromptBlocksListState extends State<PromptBlocksList> {
   final _editorKey = GlobalKey();
   String? _expandedId;
   bool _adding = false;
+  bool _cardsMode = false;
+
+  void _stepEditor(int delta) {
+    final blocks = widget.blocks;
+    if (blocks.length <= 1) return;
+    final idx = blocks.indexWhere((b) => b.id == _expandedId);
+    if (idx < 0) return;
+    final nextIdx = (idx + delta + blocks.length) % blocks.length;
+    setState(() => _expandedId = blocks[nextIdx].id);
+    _revealEditor();
+  }
 
   @override
   void didUpdateWidget(PromptBlocksList oldWidget) {
@@ -205,6 +216,9 @@ class _PromptBlocksListState extends State<PromptBlocksList> {
     final zh = widget.zh;
     final compact = widget.compact;
     final editing = blocks.where((b) => b.id == _expandedId).firstOrNull;
+    final editingIdx = editing == null
+        ? -1
+        : blocks.indexWhere((b) => b.id == editing.id);
     final compiled = PromptTools.compileBlocks(blocks);
     final lint = PromptTools.lintPrompt(compiled);
 
@@ -240,43 +254,77 @@ class _PromptBlocksListState extends State<PromptBlocksList> {
             ),
           )
         else ...[
-          Wrap(
-            spacing: 6,
-            runSpacing: 5,
-            children: [
-              for (final block in blocks)
-                _BlockChip(
-                  key: ValueKey(block.id),
-                  owner: this,
-                  block: block,
-                  accent: _accent(block),
-                  expanded: block.id == _expandedId,
-                  zh: zh,
-                  onTap: () => _toggleEditor(block.id),
-                  onMenu: (point) => _showBlockMenu(block, point),
-                  onDrop: (id) => _reorder(id, block.id),
-                ),
-            ],
-          ),
-          if (editing != null)
-            Padding(
-              key: _editorKey,
-              padding: const EdgeInsets.only(top: 6),
-              child: _PromptBlockCard(
-                key: ValueKey(editing.id),
-                app: widget.app,
-                block: editing,
-                accent: _accent(editing),
-                zh: zh,
-                compact: compact,
-                onChanged: (updated) => widget.onUpdate(editing.id, updated),
-                onDelete: () => widget.onDelete(editing.id),
-                onMute: () => _toggleMute(editing),
-                onCopy: () => _copyWeighted(editing),
-                onMenu: (point) => _showBlockMenu(editing, point),
-                onCollapse: () => _toggleEditor(editing.id),
-              ),
+          if (_cardsMode)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < blocks.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 6),
+                  _PromptBlockCard(
+                    key: ValueKey('card-${blocks[i].id}'),
+                    app: widget.app,
+                    block: blocks[i],
+                    accent: _accent(blocks[i]),
+                    zh: zh,
+                    compact: compact,
+                    onChanged: (updated) =>
+                        widget.onUpdate(blocks[i].id, updated),
+                    onDelete: () => widget.onDelete(blocks[i].id),
+                    onMute: () => _toggleMute(blocks[i]),
+                    onCopy: () => _copyWeighted(blocks[i]),
+                    onMenu: (point) => _showBlockMenu(blocks[i], point),
+                    onCollapse: () => setState(() {
+                      _cardsMode = false;
+                      _expandedId = null;
+                    }),
+                  ),
+                ],
+              ],
+            )
+          else ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 5,
+              children: [
+                for (final block in blocks)
+                  _BlockChip(
+                    key: ValueKey(block.id),
+                    owner: this,
+                    block: block,
+                    accent: _accent(block),
+                    expanded: block.id == _expandedId,
+                    zh: zh,
+                    onTap: () => _toggleEditor(block.id),
+                    onMenu: (point) => _showBlockMenu(block, point),
+                    onDrop: (id) => _reorder(id, block.id),
+                  ),
+              ],
             ),
+            if (editing != null)
+              Padding(
+                key: _editorKey,
+                padding: const EdgeInsets.only(top: 6),
+                child: _PromptBlockCard(
+                  key: ValueKey(editing.id),
+                  app: widget.app,
+                  block: editing,
+                  accent: _accent(editing),
+                  zh: zh,
+                  compact: compact,
+                  positionLabel: blocks.length > 1
+                      ? '${editingIdx + 1}/${blocks.length}'
+                      : null,
+                  onPrev: blocks.length > 1 ? () => _stepEditor(-1) : null,
+                  onNext: blocks.length > 1 ? () => _stepEditor(1) : null,
+                  onChanged: (updated) => widget.onUpdate(editing.id, updated),
+                  onDelete: () => widget.onDelete(editing.id),
+                  onMute: () => _toggleMute(editing),
+                  onCopy: () => _copyWeighted(editing),
+                  onMenu: (point) => _showBlockMenu(editing, point),
+                  onCollapse: () => _toggleEditor(editing.id),
+                ),
+              ),
+          ],
           const SizedBox(height: 4),
           Wrap(
             spacing: 7,
@@ -287,6 +335,21 @@ class _PromptBlocksListState extends State<PromptBlocksList> {
                 onPressed: _addBlock,
                 icon: const Icon(Icons.add_rounded, size: 14),
                 label: Text(zh ? '添加积木块' : 'Add Block'),
+              ),
+              TextButton.icon(
+                key: const ValueKey('blocks-view-toggle'),
+                onPressed: () => setState(() => _cardsMode = !_cardsMode),
+                icon: Icon(
+                  _cardsMode
+                      ? Icons.view_module_outlined
+                      : Icons.view_agenda_outlined,
+                  size: 14,
+                ),
+                label: Text(
+                  _cardsMode
+                      ? (zh ? '收为胶囊' : 'Chips')
+                      : (zh ? '展开全部' : 'Cards'),
+                ),
               ),
               TextButton.icon(
                 onPressed: compiled.isEmpty
@@ -626,6 +689,9 @@ class _PromptBlockCard extends StatefulWidget {
     required this.accent,
     required this.zh,
     required this.compact,
+    this.positionLabel,
+    this.onPrev,
+    this.onNext,
     required this.onChanged,
     required this.onDelete,
     required this.onMute,
@@ -639,6 +705,9 @@ class _PromptBlockCard extends StatefulWidget {
   final Color accent;
   final bool zh;
   final bool compact;
+  final String? positionLabel;
+  final VoidCallback? onPrev;
+  final VoidCallback? onNext;
   final ValueChanged<PromptBlock> onChanged;
   final VoidCallback onDelete;
   final VoidCallback onMute;
@@ -951,6 +1020,52 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                             ),
                           );
 
+                          final stepper =
+                              (widget.onPrev != null &&
+                                  widget.onNext != null &&
+                                  widget.positionLabel != null)
+                              ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 22,
+                                        minHeight: 24,
+                                      ),
+                                      iconSize: 15,
+                                      tooltip: zh ? '上一个积木块' : 'Previous block',
+                                      onPressed: widget.onPrev,
+                                      icon: const Icon(
+                                        Icons.chevron_left_rounded,
+                                      ),
+                                    ),
+                                    Text(
+                                      widget.positionLabel!,
+                                      style: StudioFonts.monoStyle(
+                                        size: 10,
+                                        color: palette.mutedText,
+                                      ),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 22,
+                                        minHeight: 24,
+                                      ),
+                                      iconSize: 15,
+                                      tooltip: zh ? '下一个积木块' : 'Next block',
+                                      onPressed: widget.onNext,
+                                      icon: const Icon(
+                                        Icons.chevron_right_rounded,
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : null;
+
                           final collapse = IconButton(
                             tooltip: zh ? '收起编辑器' : 'Collapse editor',
                             visualDensity: VisualDensity.compact,
@@ -975,11 +1090,14 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                                     actionButtons,
                                   ],
                                 ),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Padding(
-                                    padding: const EdgeInsets.only(bottom: 2),
-                                    child: weightStepper,
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Row(
+                                    children: [
+                                      ?stepper,
+                                      const Spacer(),
+                                      weightStepper,
+                                    ],
                                   ),
                                 ),
                               ],
@@ -991,6 +1109,10 @@ class _PromptBlockCardState extends State<_PromptBlockCard> {
                               collapse,
                               const SizedBox(width: 2),
                               Expanded(child: _editableTitle(titleField)),
+                              if (stepper != null) ...[
+                                stepper,
+                                const SizedBox(width: 4),
+                              ],
                               weightStepper,
                               const SizedBox(width: 3),
                               actionButtons,

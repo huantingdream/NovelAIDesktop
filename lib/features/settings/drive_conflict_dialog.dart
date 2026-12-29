@@ -83,10 +83,19 @@ class _DriveConflictDialogState extends State<DriveConflictDialog> {
     final theme = Theme.of(context);
     Map<String, String> displayFields(Map<String, dynamic>? data) {
       if (item.kind == 'category' && data != null) {
-        // Show the effective value even when a legacy category omits the flag.
+        final cat = SnippetCategory.fromJson(data);
+        final showDedicated =
+            cat.dedicatedCharacterSlot ||
+            (item.local?.containsKey('dedicatedCharacterSlot') ?? false) ||
+            (item.remote?.containsKey('dedicatedCharacterSlot') ?? false);
+        // Show effective values even when a legacy category omits the flags.
         data = {
           ...data,
-          'singleCharacter': SnippetCategory.fromJson(data).singleCharacter,
+          'singleCharacter': cat.singleCharacter,
+          if (!cat.singleCharacter)
+            'selectionMode': cat.selectionMode.label(zh),
+          if (showDedicated)
+            'dedicatedCharacterSlot': cat.dedicatedCharacterSlot,
         };
       }
       return _fields(data, zh);
@@ -467,6 +476,8 @@ const _labels = {
   'subgroup': ('子分组', 'Subgroup'),
   'target': ('插入位置', 'Target'),
   'singleCharacter': ('角色单选', 'One character per slot'),
+  'selectionMode': ('插入模式', 'Selection mode'),
+  'dedicatedCharacterSlot': ('独立角色槽位', 'Dedicated character slot'),
   'content': ('内容', 'Content'),
   'book': ('书籍', 'Book'),
   'chapters': ('章节', 'Chapters'),

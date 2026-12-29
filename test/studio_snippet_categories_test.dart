@@ -112,33 +112,88 @@ void main() {
         ['全部', '角色', '分类8', '分类1'],
       );
       expect(find.text('分类22'), findsNothing);
-      final more = find.widgetWithText(FilledButton, '更多子组');
+      final more = find.byTooltip('搜索「角色」的全部 20 个子组');
       expect(more, findsNothing);
       await tap(find.text('角色'));
-      for (final label in ['全部子组', '子组1', '子组2', '子组3', '未分组']) {
+      for (final label in ['全部子组', '子组1', '子组2']) {
         expect(find.text(label).hitTestable(), findsOneWidget);
       }
-      for (final icon in [
-        Icons.search_rounded,
-        Icons.keyboard_arrow_down_rounded,
-      ]) {
+      expect(more, findsOneWidget);
+      expect(find.text('子组20'), findsNothing);
+
+      // Inline expand/collapse is mobile-only; desktop uses the 2-pane menu.
+      if (phone) {
+        await tap(find.byKey(const ValueKey('expand-subgroups-inline')));
         expect(
-          find.descendant(of: more, matching: find.byIcon(icon)),
+          find.byKey(const ValueKey('collapse-subgroups-inline')),
+          findsOneWidget,
+        );
+        await tap(find.byKey(const ValueKey('collapse-subgroups-inline')));
+        expect(
+          find.byKey(const ValueKey('expand-subgroups-inline')),
           findsOneWidget,
         );
       }
-      expect(find.byTooltip('搜索「角色」的全部 20 个子组'), findsOneWidget);
-      expect(find.text('子组20'), findsNothing);
+
       await search(more, '20', '子组20');
       expect(find.text('Bob').hitTestable(), findsOneWidget);
       expect(find.text('Alice'), findsNothing);
 
+      if (phone) {
+        await tap(find.byKey(const ValueKey('expand-categories-inline')));
+        expect(
+          find.byKey(const ValueKey('collapse-categories-inline')),
+          findsOneWidget,
+        );
+        await tap(find.byKey(const ValueKey('collapse-categories-inline')));
+      }
+
       final quick = find.byTooltip('按分类快速筛选');
+      await tap(find.byIcon(Icons.close_rounded));
+      await tap(quick);
+      final browserDialog = find.byType(Dialog);
+      if (phone) {
+        // Mobile keeps the collapsible accordion tree collapsed when > 6.
+        expect(
+          find.descendant(of: browserDialog, matching: find.text('子组1')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: browserDialog, matching: find.text('子组20')),
+          findsNothing,
+        );
+        await tap(find.byKey(const ValueKey('category-toggle-1')));
+        expect(
+          find.descendant(of: browserDialog, matching: find.text('子组1')),
+          findsOneWidget,
+        );
+      } else {
+        // Desktop renders a 2-pane cascading menu: left parents, right submenu.
+        final rightPane = find.byKey(
+          const ValueKey('category-browser-right-pane'),
+        );
+        expect(rightPane, findsOneWidget);
+        expect(
+          find.descendant(of: rightPane, matching: find.text('子组1')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: browserDialog, matching: find.text('分类8')),
+          findsOneWidget,
+        );
+      }
+      await tap(
+        find.descendant(
+          of: browserDialog,
+          matching: find.byIcon(Icons.close_rounded),
+        ),
+      );
+
       await search(quick, '22', '分类22');
       expect(more, findsNothing);
       expect(find.text('Sky').hitTestable(), findsOneWidget);
       expect(find.text('Bob'), findsNothing);
-      await search(find.textContaining('更多 +'), '子组20', '角色 / 子组20');
+      await search(quick, '子组20', '角色 / 子组20');
       expect(find.text('Bob').hitTestable(), findsOneWidget);
       expect(find.text('Alice'), findsNothing);
       expect(find.text('Sky'), findsNothing);
@@ -146,13 +201,10 @@ void main() {
 
       c.toggleLanguage();
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Search all 20 subgroups in 角色'), findsOneWidget);
-      expect(find.text('子组20').hitTestable(), findsOneWidget);
-      await search(
-        find.widgetWithText(FilledButton, 'More groups'),
-        '1',
-        '子组1',
-      );
+      final moreEn = find.byTooltip('Search all 20 subgroups in 角色');
+      expect(moreEn, findsOneWidget);
+      expect(find.text('角色 / 子组20').hitTestable(), findsOneWidget);
+      await search(moreEn, '1', '子组1');
       expect(find.text('Alice').hitTestable(), findsOneWidget);
       expect(find.text('Bob'), findsNothing);
     },

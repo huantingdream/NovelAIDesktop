@@ -625,7 +625,9 @@ class DriveSyncPlan {
           } else if (a is SnippetCategory &&
               b is SnippetCategory &&
               a.target == b.target &&
-              a.singleCharacter == b.singleCharacter) {
+              a.singleCharacter == b.singleCharacter &&
+              a.selectionMode == b.selectionMode &&
+              a.dedicatedCharacterSlot == b.dedicatedCharacterSlot) {
             // Different new subgroups can be combined when the intersection
             // exactly matches the last shared version. Never infer a removal.
             final shared = a.copyWith(
