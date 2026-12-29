@@ -668,10 +668,12 @@ class StorageService {
           {'id': e.key, 'deleted': true, 'updatedAt': e.value},
     ];
     if (storiesOnly) {
+      final now = DateTime.now().millisecondsSinceEpoch;
       return const JsonEncoder.withIndent('  ').convert({
         'kind': 'novelai-stories',
         'version': 1,
-        'exportedAt': DateTime.now().millisecondsSinceEpoch,
+        'exportedAt': now,
+        'updatedAt': now,
         'stories': storyPayload,
         if (state.storyEvents.isNotEmpty)
           'storyEvents': state.storyEvents.map((e) => e.toJson()).toList(),
@@ -719,11 +721,13 @@ class StorageService {
         if (activeCatNames.contains(e.key) && e.value > 0) e.key: e.value,
     };
 
+    final now = DateTime.now().millisecondsSinceEpoch;
     final payload = <String, dynamic>{
       'kind': 'novelai-assistant',
       'source': 'novelai-desktop',
       'version': 1,
-      'exportedAt': DateTime.now().millisecondsSinceEpoch,
+      'exportedAt': now,
+      'updatedAt': now,
       'presets': presetPayload,
       'snippets': snippetPayload,
       'prefs': {
@@ -770,7 +774,7 @@ class StorageService {
     required String? previousPayloadJson,
     required bool syncConfig,
   }) {
-    const metadata = ['kind', 'source', 'version', 'exportedAt'];
+    const metadata = ['kind', 'source', 'version', 'exportedAt', 'updatedAt'];
     const statistics = ['events', 'usageEvents', 'storyEvents'];
     const collections = [
       'deletedSnippetCategories',
@@ -921,7 +925,8 @@ class StorageService {
       throw const FormatException('备份文件格式无效：根节点必须是 JSON 对象');
     }
 
-    final exportedAt = _stamp(decoded['exportedAt']) ?? 1;
+    final exportedAt =
+        _stamp(decoded['updatedAt']) ?? _stamp(decoded['exportedAt']) ?? 1;
     final kind =
         (decoded['kind'] ??
                 (decoded['schema'] == 1

@@ -29,6 +29,7 @@ class _SnapshotDrive {
   Future<http.Response> _respond(http.Request request) async {
     final url = request.url;
     if (request.method == 'GET' && url.path == '/drive/v3/files') {
+      expect(url.queryParameters['spaces'], 'appDataFolder');
       final q = url.queryParameters['q']!;
       return _ok({
         'files': [
@@ -54,7 +55,9 @@ class _SnapshotDrive {
       expect(url.path, '/upload/drive/v3/files/self');
     } else {
       expect(request.method, 'POST');
-      expect(jsonDecode(request.body)['name'], 'nai-desktop-sync-desktop.json');
+      final meta = jsonDecode(request.body) as Map;
+      expect(meta['parents'], ['appDataFolder']);
+      expect(meta['name'], 'nai-desktop-sync-desktop.json');
     }
     return http.Response(
       '{}',
@@ -194,7 +197,14 @@ void main() {
       expect(drive.calls, ['POST', 'PUT']);
       expect(
         drive.uploaded!.keys,
-        unorderedEquals(['kind', 'source', 'version', 'exportedAt', 'events']),
+        unorderedEquals([
+          'kind',
+          'source',
+          'version',
+          'exportedAt',
+          'updatedAt',
+          'events',
+        ]),
       );
     },
   );

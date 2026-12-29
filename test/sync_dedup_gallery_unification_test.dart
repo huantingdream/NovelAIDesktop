@@ -62,6 +62,7 @@ class FakeSharedDriveService extends GoogleDriveService {
     required GoogleDriveConfig config,
     required String? fileId,
     required String localPayloadJson,
+    bool verifyRemote = true,
   }) async {
     final key = fileId ?? 'nai-desktop-sync-${config.deviceId}.json';
     snapshotsByFileName[key] = localPayloadJson;

@@ -44,6 +44,10 @@ class GoogleDriveConfig {
     this.ownConfigDigest = '',
     this.ownConfigScope = '',
     this.ownBooksDigest = '',
+    this.configFileId = '',
+    this.booksFileId = '',
+    this.lastSyncedContentHash = '',
+    this.lastSyncedUpdatedAtMs = 0,
     this.lastSyncAtMs = 0,
   });
 
@@ -77,17 +81,37 @@ class GoogleDriveConfig {
   final String ownConfigDigest;
   final String ownConfigScope;
   final String ownBooksDigest;
+
+  /// Cached Drive `fileId`s inside `appDataFolder` so incremental updates can
+  /// call `files.update` directly without listing the folder first.
+  final String configFileId;
+  final String booksFileId;
+
+  /// Local-only SHA-256 hash and logical timestamp of the last synced payload.
+  final String lastSyncedContentHash;
+  final int lastSyncedUpdatedAtMs;
   final int lastSyncAtMs;
 
   bool get hasGrant => accessToken.isNotEmpty || refreshToken.isNotEmpty;
   bool get isConnected => hasGrant && rootFolderId.isNotEmpty;
 
+  Set<String> get _grantedScopes =>
+      grantedScope.split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toSet();
+
+  bool get hasAppDataScope =>
+      _grantedScopes.contains('https://www.googleapis.com/auth/drive.appdata');
+
+  bool get hasDriveFileScope =>
+      _grantedScopes.contains('https://www.googleapis.com/auth/drive.file') ||
+      _grantedScopes.contains('https://www.googleapis.com/auth/drive');
+
+  bool get hasRequiredScopes => hasDriveFileScope && hasAppDataScope;
+
   /// Full `drive` scope allows reading existing Chrome extension folders,
   /// `nai-sync-v1-*.json` snapshots, and previously uploaded PNG images across
   /// different OAuth Client IDs.
-  bool get hasFullDriveScope => grantedScope
-      .split(RegExp(r'\s+'))
-      .contains('https://www.googleapis.com/auth/drive');
+  bool get hasFullDriveScope =>
+      _grantedScopes.contains('https://www.googleapis.com/auth/drive');
 
   String get folderWebUrl => rootFolderId.isNotEmpty
       ? 'https://drive.google.com/drive/folders/$rootFolderId'
@@ -116,6 +140,10 @@ class GoogleDriveConfig {
     String? ownConfigDigest,
     String? ownConfigScope,
     String? ownBooksDigest,
+    String? configFileId,
+    String? booksFileId,
+    String? lastSyncedContentHash,
+    int? lastSyncedUpdatedAtMs,
     int? lastSyncAtMs,
   }) {
     return GoogleDriveConfig(
@@ -141,6 +169,12 @@ class GoogleDriveConfig {
       ownConfigDigest: ownConfigDigest ?? this.ownConfigDigest,
       ownConfigScope: ownConfigScope ?? this.ownConfigScope,
       ownBooksDigest: ownBooksDigest ?? this.ownBooksDigest,
+      configFileId: configFileId ?? this.configFileId,
+      booksFileId: booksFileId ?? this.booksFileId,
+      lastSyncedContentHash:
+          lastSyncedContentHash ?? this.lastSyncedContentHash,
+      lastSyncedUpdatedAtMs:
+          lastSyncedUpdatedAtMs ?? this.lastSyncedUpdatedAtMs,
       lastSyncAtMs: lastSyncAtMs ?? this.lastSyncAtMs,
     );
   }
@@ -161,6 +195,10 @@ class GoogleDriveConfig {
       ownConfigDigest: '',
       ownConfigScope: '',
       ownBooksDigest: '',
+      configFileId: '',
+      booksFileId: '',
+      lastSyncedContentHash: '',
+      lastSyncedUpdatedAtMs: 0,
       uploadImages: false,
       syncConfig: false,
       syncStats: false,
@@ -190,6 +228,12 @@ class GoogleDriveConfig {
     if (ownConfigDigest.isNotEmpty) 'ownConfigDigest': ownConfigDigest,
     if (ownConfigScope.isNotEmpty) 'ownConfigScope': ownConfigScope,
     if (ownBooksDigest.isNotEmpty) 'ownBooksDigest': ownBooksDigest,
+    if (configFileId.isNotEmpty) 'configFileId': configFileId,
+    if (booksFileId.isNotEmpty) 'booksFileId': booksFileId,
+    if (lastSyncedContentHash.isNotEmpty)
+      'lastSyncedContentHash': lastSyncedContentHash,
+    if (lastSyncedUpdatedAtMs > 0)
+      'lastSyncedUpdatedAtMs': lastSyncedUpdatedAtMs,
     'lastSyncAtMs': lastSyncAtMs,
   };
 
@@ -219,6 +263,11 @@ class GoogleDriveConfig {
       ownConfigDigest: json['ownConfigDigest']?.toString() ?? '',
       ownConfigScope: json['ownConfigScope']?.toString() ?? '',
       ownBooksDigest: json['ownBooksDigest']?.toString() ?? '',
+      configFileId: json['configFileId']?.toString() ?? '',
+      booksFileId: json['booksFileId']?.toString() ?? '',
+      lastSyncedContentHash: json['lastSyncedContentHash']?.toString() ?? '',
+      lastSyncedUpdatedAtMs:
+          (json['lastSyncedUpdatedAtMs'] as num?)?.toInt() ?? 0,
       syncBaseline: {
         if (json['syncBaseline'] is Map)
           for (final e in (json['syncBaseline'] as Map).entries)

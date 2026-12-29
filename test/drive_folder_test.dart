@@ -27,8 +27,13 @@ void main() {
           http.Response ok(Object data) => http.Response(jsonEncode(data), 200);
           if (r.method == 'POST') {
             final body = jsonDecode(r.body);
-            expect(body['parents'], ['root-populated']);
-            uploads.add(body['name']);
+            final name = body['name'] as String;
+            if (name.endsWith('.json')) {
+              expect(body['parents'], ['appDataFolder']);
+            } else {
+              expect(body['parents'], ['root-populated']);
+            }
+            uploads.add(name);
             return http.Response(
               '{}',
               200,
@@ -96,26 +101,14 @@ void main() {
           return ok({'schema': 1, 'items': []});
         }
         final q = r.url.queryParameters['q'] ?? '';
-        if (q.contains("mimeType = 'application/vnd.google-apps.folder'")) {
-          return ok({
-            'files': [
-              {'id': 'legacy-1', 'name': 'd7a3e7b502b7'},
-              {'id': 'date-1', 'name': '2026-12-25'},
-            ],
-          });
-        }
-        if (q.contains("'root-novelai' in parents")) {
+        final spaces = r.url.queryParameters['spaces'];
+        if (q.contains("'appDataFolder' in parents")) {
+          expect(spaces, 'appDataFolder');
           return ok({
             'files': [
               {'id': 'self', 'name': 'nai-desktop-sync-desktop.json'},
-              if (corrupt) {'id': 'corrupt', 'name': 'nai-sync-v1-bad.json'},
-            ],
-          });
-        }
-        if (q.contains("'legacy-1' in parents")) {
-          return ok({
-            'files': [
               {'id': 'chrome', 'name': 'nai-sync-v1-chrome.json'},
+              if (corrupt) {'id': 'corrupt', 'name': 'nai-sync-v1-bad.json'},
             ],
           });
         }

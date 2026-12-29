@@ -65,9 +65,17 @@ mkdir -p "$OUT_DIR"
 echo "==> Installing Flutter dependencies"
 flutter pub get
 
+DART_DEFINES=()
+if [[ -n "${GOOGLE_DRIVE_CLIENT_ID:-}" ]]; then
+  DART_DEFINES+=("--dart-define=GOOGLE_DRIVE_CLIENT_ID=${GOOGLE_DRIVE_CLIENT_ID}")
+fi
+if [[ -n "${GOOGLE_DRIVE_CLIENT_SECRET:-}" ]]; then
+  DART_DEFINES+=("--dart-define=GOOGLE_DRIVE_CLIENT_SECRET=${GOOGLE_DRIVE_CLIENT_SECRET}")
+fi
+
 echo "==> Building macOS release (arm64)"
 flutter config --enable-macos-arm64-only
-flutter build macos --release
+flutter build macos --release ${DART_DEFINES[@]+"${DART_DEFINES[@]}"}
 
 CONTENTS="build/macos/Build/Products/Release/novel_ai_desktop.app/Contents"
 for binary in "$CONTENTS/MacOS/novel_ai_desktop" "$CONTENTS/Frameworks/App.framework/App"; do
@@ -108,7 +116,7 @@ SPARKLE_TOOLS="build/macos/SourcePackages/artifacts/sparkle/Sparkle/bin"
 python3 -B scripts/sparkle_feed.py "$TAG" "$SPARKLE_APP" "$ZIP_FILE" "$SPARKLE_TOOLS"
 
 echo "==> Building iOS release (arm64 unsigned IPA)"
-flutter build ios --release --no-codesign
+flutter build ios --release --no-codesign ${DART_DEFINES[@]+"${DART_DEFINES[@]}"}
 IOS_ARCHS="$(lipo -archs build/ios/iphoneos/Runner.app/Runner)"
 echo "    iOS Runner: $IOS_ARCHS"
 test "$IOS_ARCHS" = "arm64"

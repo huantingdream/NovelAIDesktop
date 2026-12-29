@@ -10,6 +10,7 @@ import '../../core/models/ai_models.dart';
 import '../../core/models/drive_models.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
+import '../../core/services/google_drive_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/network_proxy.dart';
 import '../../core/services/platform_opener.dart';
@@ -1143,52 +1144,114 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                 ],
-                Container(
-                  padding: const EdgeInsets.all(11),
-                  decoration: BoxDecoration(
-                    color: palette.accentSoft,
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                  child: Text(
-                    zh
-                        ? '配置方法：在 Google Cloud 控制台启用 Google Drive API → 创建类型为「桌面应用 (Desktop app)」的 OAuth 2.0 客户端 → 填入客户端 ID（与密钥）后点击连接即可，使用本机 127.0.0.1 回调，无需配置重定向 URI，授权后自动续期。${DesktopPlatform.isMobile ? "（手机端在浏览器点击同意后若未自动跳转，请切回本应用；也可点「复制授权链接」在常用浏览器打开。）" : ""}'
-                        : 'Setup: Enable Google Drive API in Google Cloud Console → Create a Desktop app OAuth 2.0 Client → Paste Client ID (& Secret) and click Connect.${DesktopPlatform.isMobile ? " (On mobile, switch back to this app after approving in the browser, or tap Copy Auth Link.)" : ""}',
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(height: 1.45),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _driveClientIdCtrl,
-                  decoration: InputDecoration(
-                    labelText: zh ? 'Google OAuth 客户端 ID' : 'OAuth Client ID',
-                    hintText: 'xxxxxxxx.apps.googleusercontent.com',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                ResponsivePair(
-                  minRowWidth: 440,
-                  spacing: 10,
-                  firstFlex: 2,
-                  secondFlex: 1,
-                  first: TextField(
-                    controller: _driveClientSecretCtrl,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: zh
-                          ? '客户端密钥 Client Secret（桌面应用必填）'
-                          : 'Client Secret (Desktop OAuth)',
-                      hintText: 'GOCSPX-...',
+                if (GoogleDriveService.hasBuiltInOAuthClient) ...[
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      zh
+                          ? '点击下方「登录 Google Drive」完成授权即可使用：生成图片存入可见目录 ${drive.folderPath}/，配置/预设/故事 JSON 自动同步至隐藏目录 appDataFolder，无需额外配置。${DesktopPlatform.isMobile ? "（手机端在浏览器点击同意后若未自动跳转，请切回本应用；也可点「复制授权链接」在常用浏览器打开。）" : ""}'
+                          : 'Sign in with Google Drive to get started: images save to ${drive.folderPath}/, while config/presets/stories sync silently in appDataFolder.${DesktopPlatform.isMobile ? " (On mobile, switch back to this app after approving in the browser, or tap Copy Auth Link.)" : ""}',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(height: 1.45),
                     ),
                   ),
-                  second: TextField(
-                    controller: _driveFolderCtrl,
-                    decoration: InputDecoration(
-                      labelText: zh ? '云端根目录名' : 'Drive Folder',
-                      hintText: 'NovelAI',
+                  const SizedBox(height: 10),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(
+                      zh ? '高级：自定义 OAuth 客户端' : 'Advanced: Custom OAuth Client',
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
+                    children: [
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _driveClientIdCtrl,
+                        decoration: InputDecoration(
+                          labelText: zh
+                              ? 'Google OAuth 客户端 ID（留空使用内置）'
+                              : 'OAuth Client ID (optional)',
+                          hintText: 'xxxxxxxx.apps.googleusercontent.com',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      ResponsivePair(
+                        minRowWidth: 440,
+                        spacing: 10,
+                        firstFlex: 2,
+                        secondFlex: 1,
+                        first: TextField(
+                          controller: _driveClientSecretCtrl,
+                          obscureText: true,
+                          decoration: InputDecoration(
+                            labelText: zh
+                                ? '客户端密钥 Client Secret（可选）'
+                                : 'Client Secret (optional)',
+                            hintText: 'GOCSPX-...',
+                          ),
+                        ),
+                        second: TextField(
+                          controller: _driveFolderCtrl,
+                          decoration: InputDecoration(
+                            labelText: zh ? '云端根目录名' : 'Drive Folder',
+                            hintText: 'NovelAI',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                ] else ...[
+                  Container(
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: palette.accentSoft,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Text(
+                      zh
+                          ? '配置方法：在 Google Cloud 控制台启用 Google Drive API → 创建类型为「桌面应用 (Desktop app)」的 OAuth 2.0 客户端 → 填入客户端 ID（与密钥）后点击连接即可，使用本机 127.0.0.1 回调，无需配置重定向 URI，授权后自动续期。图片存入 ${drive.folderPath}/，配置同步至隐藏目录 appDataFolder。${DesktopPlatform.isMobile ? "（手机端在浏览器点击同意后若未自动跳转，请切回本应用；也可点「复制授权链接」在常用浏览器打开。）" : ""}'
+                          : 'Setup: Enable Google Drive API in Google Cloud Console → Create a Desktop app OAuth 2.0 Client → Paste Client ID (& Secret) and click Connect. Images save to ${drive.folderPath}/ and config syncs in hidden appDataFolder.${DesktopPlatform.isMobile ? " (On mobile, switch back to this app after approving in the browser, or tap Copy Auth Link.)" : ""}',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(height: 1.45),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _driveClientIdCtrl,
+                    decoration: InputDecoration(
+                      labelText: zh ? 'Google OAuth 客户端 ID' : 'OAuth Client ID',
+                      hintText: 'xxxxxxxx.apps.googleusercontent.com',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  ResponsivePair(
+                    minRowWidth: 440,
+                    spacing: 10,
+                    firstFlex: 2,
+                    secondFlex: 1,
+                    first: TextField(
+                      controller: _driveClientSecretCtrl,
+                      obscureText: true,
+                      decoration: InputDecoration(
+                        labelText: zh
+                            ? '客户端密钥 Client Secret（桌面应用必填）'
+                            : 'Client Secret (Desktop OAuth)',
+                        hintText: 'GOCSPX-...',
+                      ),
+                    ),
+                    second: TextField(
+                      controller: _driveFolderCtrl,
+                      decoration: InputDecoration(
+                        labelText: zh ? '云端根目录名' : 'Drive Folder',
+                        hintText: 'NovelAI',
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerRight,
@@ -1285,7 +1348,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                 ),
               ] else ...[
-                if (!drive.hasFullDriveScope) ...[
+                if (!drive.hasAppDataScope) ...[
                   Container(
                     padding: const EdgeInsets.all(11),
                     margin: const EdgeInsets.only(bottom: 10),
@@ -1307,8 +1370,8 @@ class _SettingsPageState extends State<SettingsPage> {
                           Expanded(
                             child: Text(
                               zh
-                                  ? '当前连接使用的是旧版受限权限（仅可见本应用新建文件），无法读取 Chrome 插件历史预设、词块与云端旧图。点击「升级授权」重新授权一次即可完整读取！'
-                                  : 'Connected with limited drive.file scope. Re-authorize once to read Chrome extension history & cloud images.',
+                                  ? '当前授权缺少 drive.appdata 权限，无法读写隐藏配置目录（appDataFolder）。点击「重新授权」一次即可启用无感配置同步。'
+                                  : 'Current authorization is missing drive.appdata scope required for hidden appDataFolder config sync. Re-authorize once to enable it.',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),
@@ -1332,9 +1395,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                           .showSnackBar(
                                             SnackBar(
                                               content: Text(
-                                                zh
-                                                    ? '权限已升级，正在同步 Chrome 插件数据与云端图片...'
-                                                    : 'Upgraded scope & syncing Drive...',
+                                                zh ? '权限已更新，正在同步隐藏配置目录...' : 'Scope updated & syncing appDataFolder...',
                                               ),
                                             ),
                                           );
@@ -1353,7 +1414,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       );
                                     }
                                   },
-                            child: Text(zh ? '升级授权' : 'Upgrade'),
+                            child: Text(zh ? '重新授权' : 'Re-authorize'),
                           ),
                         ],
                       ),
@@ -1663,7 +1724,10 @@ class _SettingsPageState extends State<SettingsPage> {
                       c.updateDriveConfig(drive.copyWith(syncStats: v)),
                 ),
                 StudioSwitchRow(
-                  label: zh ? '每 5 分钟自动后台同步' : 'Auto-sync every 5 minutes',
+                  label: zh ? '修改后自动同步配置' : 'Auto-sync changes',
+                  subtitle: zh
+                      ? '启动或登录时自动拉取，本地修改约 3 秒防抖合并后同步至隐藏目录 appDataFolder'
+                      : 'Pulls on launch/sign-in and debounces local changes (~3s) to appDataFolder',
                   value: drive.autoSync,
                   onChanged: (v) =>
                       c.updateDriveConfig(drive.copyWith(autoSync: v)),

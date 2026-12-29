@@ -2142,7 +2142,7 @@ class _GalleryPageState extends State<GalleryPage> {
       );
     }
 
-    if (!c.drive.hasFullDriveScope && c.cloudImages.isEmpty) {
+    if (!c.drive.hasDriveFileScope && c.cloudImages.isEmpty) {
       return Center(
         child: SingleChildScrollView(
           primary: false,
@@ -2157,14 +2157,14 @@ class _GalleryPageState extends State<GalleryPage> {
               ),
               const SizedBox(height: 10),
               Text(
-                zh ? '需要升级 Google Drive 权限以读取历史图片' : 'Upgrade Google Drive permission to view historical images',
+                zh
+                    ? '需要授权 Google Drive 文件权限以访问云端图片'
+                    : 'Authorize Google Drive file scope to view cloud images',
                 style: Theme.of(context).textTheme.titleSmall,
               ),
               const SizedBox(height: 6),
               Text(
-                zh
-                    ? '你之前使用的是受限权限（drive.file），只能看见本软件新上传的图。点击下方重新授权一次即可读取 Chrome 插件之前保存的所有图片与词库！'
-                    : 'Re-authorize once with full Drive scope to read Chrome extension history & images.',
+                zh ? '当前授权缺少 drive.file 权限。点击下方重新授权一次即可在专用目录中上传与浏览生成图片！' : 'Re-authorize once with drive.file and drive.appdata scopes to upload and browse cloud images.',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.bodySmall,
               ),
@@ -2180,7 +2180,7 @@ class _GalleryPageState extends State<GalleryPage> {
                           showStudioFeedback(context, e.toString());
                         }
                       },
-                child: Text(zh ? '立即升级授权并扫描云图' : 'Upgrade & Scan Drive'),
+                child: Text(zh ? '立即授权并扫描云图' : 'Authorize & Scan Drive'),
               ),
             ],
           ),

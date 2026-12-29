@@ -2,7 +2,7 @@
 ; Built automatically in GitHub Actions on windows-latest.
 
 #ifndef AppVersion
-  #define AppVersion "1.3.5"
+  #define AppVersion "1.3.11"
 #endif
 
 [Setup]

@@ -339,6 +339,7 @@ _Snapshot _configuration(String raw) {
     count(config['stories']),
   ].join('-');
   config.remove('exportedAt');
+  config.remove('updatedAt');
   final digest = sha256.convert(utf8.encode(jsonEncode(config))).toString();
   return (
     json: json,

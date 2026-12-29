@@ -100,14 +100,13 @@ void main() {
   );
 
   test(
-    'an inaccessible legacy folder page aborts snapshot discovery',
+    'an inaccessible appDataFolder page aborts snapshot discovery',
     () async {
       final service = GoogleDriveService(
         client: MockClient((r) async {
           final params = r.url.queryParameters;
-          if (!params['q']!.contains('google-apps.folder')) {
-            return _ok({'files': []});
-          }
+          expect(params['spaces'], 'appDataFolder');
+          expect(params['q'], contains("'appDataFolder' in parents"));
           if (params['pageToken'] == 'more') return http.Response('', 503);
           return _ok({'files': [], 'nextPageToken': 'more'});
         }),

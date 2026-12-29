@@ -55,7 +55,8 @@ class _Drive {
     final names = files.keys.toList();
     if (request.method == 'GET' && url.path == '/drive/v3/files') {
       final query = url.queryParameters['q']!;
-      expect(query, contains("'root' in parents"));
+      expect(url.queryParameters['spaces'], 'appDataFolder');
+      expect(query, contains("'appDataFolder' in parents"));
       return ok({
         'files': [
           for (final (index, name) in names.indexed)
@@ -72,7 +73,14 @@ class _Drive {
     String existing() => names[int.parse(last.substring(2))];
     if (request.method == 'GET') {
       expect(url.queryParameters['alt'], 'media');
-      final name = existing();
+      final idx = int.parse(last.substring(2));
+      if (idx < 0 || idx >= names.length) {
+        return http.Response('{"error":{"message":"not found"}}', 404);
+      }
+      final name = names[idx];
+      if (!files.containsKey(name)) {
+        return http.Response('{"error":{"message":"not found"}}', 404);
+      }
       downloads.add(name);
       return http.Response.bytes(utf8.encode(files[name]!), 200);
     }
@@ -88,7 +96,7 @@ class _Drive {
     } else {
       expect(request.method, 'POST');
       final meta = jsonDecode(request.body);
-      expect(meta['parents'], ['root']);
+      expect(meta['parents'], ['appDataFolder']);
       name = meta['name'];
       expect(files, isNot(contains(name)));
     }
@@ -179,7 +187,14 @@ void main() {
     final local = jsonDecode(backup);
     final books = jsonDecode(drive.files[_books]!);
     expect(books, {
-      for (final key in ['kind', 'source', 'version', 'exportedAt', 'stories'])
+      for (final key in [
+        'kind',
+        'source',
+        'version',
+        'exportedAt',
+        'updatedAt',
+        'stories',
+      ])
         key: local[key],
     });
     expect(drive.files[_books], isNot(contains(_story.coverImagePath)));

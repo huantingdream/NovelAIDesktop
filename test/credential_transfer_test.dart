@@ -68,8 +68,9 @@ class _Drive {
     expect(req.headers['authorization'], 'Bearer ${_config.accessToken}');
     final path = req.url.path;
     if (req.method == 'GET' && path == '/drive/v3/files') {
+      expect(req.url.queryParameters['spaces'], 'appDataFolder');
       final query = req.url.queryParameters['q']!;
-      expect(query, contains("'root-folder' in parents"));
+      expect(query, contains("'appDataFolder' in parents"));
       final found =
           query.contains("name = '$_privateName'") && credentials != null;
       return http.Response(
@@ -106,7 +107,7 @@ class _Drive {
       expect(req.method, 'POST');
       expect(path, '/upload/drive/v3/files');
       final meta = jsonDecode(req.body) as Map;
-      expect(meta['parents'], ['root-folder']);
+      expect(meta['parents'], ['appDataFolder']);
       name = meta['name'] as String;
     }
     uploads.add('${req.method} $name');

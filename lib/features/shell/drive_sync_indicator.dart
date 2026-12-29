@@ -309,10 +309,7 @@ Future<void> _showDriveStatus(BuildContext context, AppController c) async {
                                 !sync || c.driveSyncIssue != null
                                     ? _status(c).label
                                     : drive.autoSync
-                                    ? t(
-                                        '每 5 分钟自动同步',
-                                        'Auto-sync every 5 minutes',
-                                      )
+                                    ? t('变更自动同步', 'Auto-sync on changes')
                                     : t('手动同步', 'Manual sync'),
                                 style: theme.textTheme.titleSmall,
                               ),

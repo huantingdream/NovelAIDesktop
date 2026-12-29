@@ -89,7 +89,20 @@ jobs:
         run: flutter pub get
 
       - name: Build windows release
-        run: flutter build windows --release
+        shell: pwsh
+        env:
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+        run: |
+          $defines = @()
+          if ($env:GOOGLE_DRIVE_CLIENT_ID) {
+            $defines += "--dart-define=GOOGLE_DRIVE_CLIENT_ID=$($env:GOOGLE_DRIVE_CLIENT_ID)"
+          }
+          if ($env:GOOGLE_DRIVE_CLIENT_SECRET) {
+            $defines += "--dart-define=GOOGLE_DRIVE_CLIENT_SECRET=$($env:GOOGLE_DRIVE_CLIENT_SECRET)"
+          }
+          flutter build windows --release @defines
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Exercise Windows user key storage in a temporary directory
         shell: pwsh
@@ -166,7 +179,18 @@ jobs:
         run: flutter config --enable-macos-arm64-only
 
       - name: Build macos release
-        run: flutter build macos --release
+        env:
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+        run: |
+          defines=()
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_ID:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_ID=${GOOGLE_DRIVE_CLIENT_ID}")
+          fi
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_SECRET:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_SECRET=${GOOGLE_DRIVE_CLIENT_SECRET}")
+          fi
+          flutter build macos --release ${defines[@]+"${defines[@]}"}
 
       - name: Verify Apple silicon release binaries
         run: |
@@ -178,8 +202,18 @@ jobs:
           done
 
       - name: Build iOS release (iOS 16+ arm64 unsigned IPA for sideloading / AltStore / TrollStore)
+        env:
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
         run: |
-          flutter build ios --release --no-codesign
+          defines=()
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_ID:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_ID=${GOOGLE_DRIVE_CLIENT_ID}")
+          fi
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_SECRET:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_SECRET=${GOOGLE_DRIVE_CLIENT_SECRET}")
+          fi
+          flutter build ios --release --no-codesign ${defines[@]+"${defines[@]}"}
           archs=$(lipo -archs build/ios/iphoneos/Runner.app/Runner)
           echo "iOS Runner: $archs"
           test "$archs" = arm64
@@ -235,7 +269,18 @@ jobs:
         run: flutter pub get
 
       - name: Build unsigned Android 64-bit (arm64-v8a) release
-        run: flutter build apk --release --target-platform android-arm64
+        env:
+          GOOGLE_DRIVE_CLIENT_ID: ${{ secrets.GOOGLE_DRIVE_CLIENT_ID }}
+          GOOGLE_DRIVE_CLIENT_SECRET: ${{ secrets.GOOGLE_DRIVE_CLIENT_SECRET }}
+        run: |
+          defines=()
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_ID:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_ID=${GOOGLE_DRIVE_CLIENT_ID}")
+          fi
+          if [[ -n "${GOOGLE_DRIVE_CLIENT_SECRET:-}" ]]; then
+            defines+=("--dart-define=GOOGLE_DRIVE_CLIENT_SECRET=${GOOGLE_DRIVE_CLIENT_SECRET}")
+          fi
+          flutter build apk --release --target-platform android-arm64 ${defines[@]+"${defines[@]}"}
 
       - name: Verify Android 64-bit (arm64-v8a) APK
         run: |

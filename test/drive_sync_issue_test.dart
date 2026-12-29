@@ -98,6 +98,7 @@ class _Drive extends GoogleDriveService {
     required GoogleDriveConfig config,
     required String? fileId,
     required String localPayloadJson,
+    bool verifyRemote = true,
   }) async {
     writes++;
     onWrite?.call();

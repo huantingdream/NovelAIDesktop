@@ -122,6 +122,7 @@ class FakeDrive extends GoogleDriveService {
     required GoogleDriveConfig config,
     required String? fileId,
     required String localPayloadJson,
+    bool verifyRemote = true,
   }) async {
     writes++;
     if (fail) throw const GoogleDriveException('offline');

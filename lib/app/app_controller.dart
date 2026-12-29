@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' show max;
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, compute, listEquals, setEquals;
 import 'package:material_ui/material_ui.dart';
@@ -124,6 +125,7 @@ class AppController extends ChangeNotifier {
     NovelAiImageService? imageService,
     TagSuggestionService? tagService,
     NovelAiTextService? textService,
+    this._driveUploadDebounce = const Duration(seconds: 3),
   }) : _storage = storage ?? StorageService(),
        _archiveService = archiveService ?? ImageArchiveService(),
        _aiService = aiService ?? AiPromptService(),
@@ -148,8 +150,17 @@ class AppController extends ChangeNotifier {
   final NovelAiImageService? _customImageService;
   final TagSuggestionService _tagService;
   final NovelAiTextService? _customTextService;
-  Timer? _driveAutoSyncTimer;
+  final Duration _driveUploadDebounce;
+  Timer? _driveUploadDebounceTimer;
+  bool _driveConfigDirty = false;
+  String _lastKnownLocalContentHash = '';
+  int _localConfigUpdatedAtMs = 0;
+  bool _suppressDirtyTracking = false;
+  Future<DriveSyncResult>? _inFlightDriveSync;
+  bool _pendingDebouncedUploadAfterSync = false;
   bool _disposed = false;
+
+  bool get isDriveConfigDirty => _driveConfigDirty;
 
   // Navigation & UI preferences
   AppDestination _destination = AppDestination.studio;
@@ -909,13 +920,20 @@ class AppController extends ChangeNotifier {
       if (_disposed) return;
     }
     _initialized = true;
+    _lastKnownLocalContentHash = _computeSyncContentHash();
     notifyListeners();
     if (startupCleaned > 0 ||
         movedImages ||
         state.archive.saveRootDir != _archive.saveRootDir ||
         !state.favoriteImagePaths.containsAll(_favoriteImagePaths)) {
-      await _persist();
+      _suppressDirtyTracking = true;
+      try {
+        await _persist();
+      } finally {
+        _suppressDirtyTracking = false;
+      }
       if (_disposed) return;
+      _lastKnownLocalContentHash = _computeSyncContentHash();
     }
 
     if (effectiveSaveRootDir.isNotEmpty) {
@@ -929,6 +947,11 @@ class AppController extends ChangeNotifier {
     } else if (_drive.isConnected) {
       unawaited(refreshCloudImages(silent: true));
       unawaited(scanLegacyDriveFolders(silent: true));
+      if (_drive.autoSync && (_drive.syncConfig || _drive.syncStats)) {
+        unawaited(
+          syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: true),
+        );
+      }
     }
     _restartDriveSyncTimer();
   }
@@ -945,7 +968,7 @@ class AppController extends ChangeNotifier {
     _cacheTimer?.cancel();
     vibeCache.onWrite = null;
     _subscriptionTimer?.cancel();
-    _driveAutoSyncTimer?.cancel();
+    _driveUploadDebounceTimer?.cancel();
     for (final n in _cloudThumbNotifiers.values) {
       n.dispose();
     }
@@ -1064,6 +1087,9 @@ class AppController extends ChangeNotifier {
       if (_saveFailed) {
         _stateConflict = _saveFailed = false;
         if (!_disposed) notifyListeners();
+      }
+      if (!_suppressDirtyTracking && !_disposed) {
+        _checkLocalSyncDirty();
       }
     } catch (e) {
       final conflict = e is StateConflict;
@@ -5182,7 +5208,11 @@ class AppController extends ChangeNotifier {
       if (_drive != previous) return;
       updateDriveConfig(bound);
       unawaited(scanLegacyDriveFolders(silent: true));
-      unawaited(syncGoogleDriveNow(silent: true));
+      if (bound.autoSync && (bound.syncConfig || bound.syncStats)) {
+        unawaited(
+          syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: true),
+        );
+      }
       await refreshCloudImages(silent: true);
     } catch (e) {
       if (_drive != previous) return;
@@ -5207,8 +5237,10 @@ class AppController extends ChangeNotifier {
       await _persist();
       notifyListeners();
       unawaited(scanLegacyDriveFolders(silent: true));
-      if (autoSyncAfter) {
-        unawaited(syncGoogleDriveNow(silent: true));
+      if (autoSyncAfter && (bound.syncConfig || bound.syncStats)) {
+        unawaited(
+          syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: true),
+        );
       }
       unawaited(refreshCloudImages(silent: true));
       return true;
@@ -5318,32 +5350,229 @@ class AppController extends ChangeNotifier {
             ownConfigDigest: '',
             ownConfigScope: '',
             ownBooksDigest: '',
+            configFileId: '',
+            booksFileId: '',
+            lastSyncedContentHash: '',
+            lastSyncedUpdatedAtMs: 0,
             resolvedConflictHash: '',
             lastSyncAtMs: 0,
           );
     if (owner != _uploadOwner || !_drive.isConnected) _resetCloudGallery();
     if (!sameFolder || owner != _uploadOwner || !_drive.isConnected) {
+      _driveUploadDebounceTimer?.cancel();
+      _driveConfigDirty = false;
+      _pendingDebouncedUploadAfterSync = false;
+      _lastKnownLocalContentHash = _computeSyncContentHash();
       _invalidateDriveSyncStatus();
     } else if (previous.syncConfig != next.syncConfig ||
         previous.syncStats != next.syncStats) {
+      _lastKnownLocalContentHash = _computeSyncContentHash();
       _invalidateDriveSyncStatus(remaining: next);
     }
     _restartDriveSyncTimer();
     notifyListeners();
-    unawaited(_persist());
-  }
-
-  void _restartDriveSyncTimer() {
-    _driveAutoSyncTimer?.cancel();
-    if (_drive.isConnected &&
-        _drive.autoSync &&
-        (_drive.syncConfig || _drive.syncStats)) {
-      _driveAutoSyncTimer = Timer.periodic(
-        const Duration(minutes: 5),
-        (_) => unawaited(syncGoogleDriveNow(silent: true)),
-      );
+    _suppressDirtyTracking = true;
+    try {
+      unawaited(_persist());
+    } finally {
+      _suppressDirtyTracking = false;
     }
   }
+
+  /// Replaces the legacy 5-minute periodic polling timer with event-driven
+  /// debounced syncing: cancel pending uploads when auto-sync is off, or
+  /// schedule one when local dirty edits are waiting.
+  void _restartDriveSyncTimer() {
+    final enabled =
+        _drive.isConnected &&
+        _drive.autoSync &&
+        (_drive.syncConfig || _drive.syncStats);
+    if (!enabled) {
+      _driveUploadDebounceTimer?.cancel();
+      _driveUploadDebounceTimer = null;
+      return;
+    }
+    if (_driveConfigDirty &&
+        _driveConfigIssue != DriveSyncIssue.conflict &&
+        _driveStatsIssue != DriveSyncIssue.conflict) {
+      _scheduleDebouncedDriveUpload();
+    }
+  }
+
+  void _checkLocalSyncDirty() {
+    final currentHash = _computeSyncContentHash();
+    if (currentHash == _lastKnownLocalContentHash) return;
+    _lastKnownLocalContentHash = currentHash;
+    _localConfigUpdatedAtMs = DateTime.now().millisecondsSinceEpoch;
+    if (!_drive.isConnected || (!_drive.syncConfig && !_drive.syncStats)) {
+      return;
+    }
+    if (currentHash == _drive.lastSyncedContentHash &&
+        _drive.configFileId.isNotEmpty) {
+      _driveConfigDirty = false;
+      _driveUploadDebounceTimer?.cancel();
+      _driveUploadDebounceTimer = null;
+      return;
+    }
+    _driveConfigDirty = true;
+    if (_drive.autoSync) {
+      _scheduleDebouncedDriveUpload();
+    }
+  }
+
+  void _scheduleDebouncedDriveUpload() {
+    _driveUploadDebounceTimer?.cancel();
+    if (_disposed ||
+        !_drive.isConnected ||
+        !_drive.autoSync ||
+        (!_drive.syncConfig && !_drive.syncStats)) {
+      return;
+    }
+    _driveUploadDebounceTimer = Timer(_driveUploadDebounce, () {
+      _driveUploadDebounceTimer = null;
+      unawaited(_runDebouncedDriveUpload());
+    });
+  }
+
+  Future<void> _runDebouncedDriveUpload() async {
+    if (_disposed ||
+        !_drive.isConnected ||
+        !_drive.autoSync ||
+        _isMigratingDrive ||
+        (!_drive.syncConfig && !_drive.syncStats)) {
+      return;
+    }
+    if (_driveConfigIssue == DriveSyncIssue.conflict ||
+        _driveStatsIssue == DriveSyncIssue.conflict) {
+      return;
+    }
+    if (_inFlightDriveSync != null || _isSyncingDrive) {
+      _pendingDebouncedUploadAfterSync = true;
+      return;
+    }
+    if (!_driveConfigDirty) return;
+    final start = _drive;
+    final epoch = _driveSyncEpoch;
+    final startHash = _computeSyncContentHash();
+    if (startHash == start.lastSyncedContentHash &&
+        start.configFileId.isNotEmpty) {
+      _driveConfigDirty = false;
+      return;
+    }
+    // Without a known `fileId` in `appDataFolder`, run a full pull-and-merge
+    // sync first so we never overwrite another device's snapshot blindly.
+    if (start.configFileId.isEmpty) {
+      await syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: false);
+      return;
+    }
+
+    final completer = Completer<DriveSyncResult>();
+    _inFlightDriveSync = completer.future;
+    _isSyncingDrive = true;
+    _reportDriveProgress(phase: DriveSyncPhase.writing);
+    if (!_disposed) notifyListeners();
+
+    bool canReport() => !_disposed && epoch == _driveSyncEpoch;
+    bool sameSession() => canReport() && _sameSyncSession(start);
+    const skipped = DriveSyncResult(
+      pulledPresets: 0,
+      pulledSnippets: 0,
+      pulledEvents: 0,
+      uploadedSnapshot: false,
+      remoteFileCount: 0,
+    );
+    var result = skipped;
+    try {
+      if (start.syncConfig) {
+        _reconcileGalleryImageCollectionKeys();
+        flushStoryEdits?.call();
+      }
+      final local = _syncState();
+      final currentHash = _computeSyncContentHash(local);
+      if (currentHash == start.lastSyncedContentHash &&
+          start.configFileId.isNotEmpty) {
+        _driveConfigDirty = false;
+        return;
+      }
+      final missingImages = start.syncConfig
+          ? await _syncStoryPictures(local.stories, start)
+          : 0;
+      if (!sameSession()) return;
+      final payload = _storage.buildPortableBackupJson(local);
+      final saved = await _driveService.writeSyncSnapshot(
+        config: _drive,
+        fileId: _drive.configFileId,
+        localPayloadJson: payload,
+        verifyRemote: false,
+      );
+      if (!sameSession() || !_acceptDriveToken(saved)) return;
+      final uploadedUpdatedAt = _maxInt(
+        _localConfigUpdatedAtMs,
+        saved.lastSyncAtMs,
+      );
+      _drive = _drive.copyWith(
+        deviceId: saved.deviceId,
+        configFileId: saved.configFileId,
+        booksFileId: saved.booksFileId,
+        ownConfigDigest: saved.ownConfigDigest,
+        ownConfigScope: saved.ownConfigScope,
+        ownBooksDigest: saved.ownBooksDigest,
+        lastSyncAtMs: saved.lastSyncAtMs,
+        lastSyncedContentHash: currentHash,
+        lastSyncedUpdatedAtMs: uploadedUpdatedAt,
+      );
+      _lastKnownLocalContentHash = currentHash;
+      final changedDuringUpload = _computeSyncContentHash() != currentHash;
+      _driveConfigDirty = changedDuringUpload;
+      _suppressDirtyTracking = true;
+      try {
+        await _persist();
+      } finally {
+        _suppressDirtyTracking = false;
+      }
+      if (canReport()) {
+        if (missingImages > 0) {
+          _recordDriveSyncIssue(DriveSyncIssue.missingImages, stats: false);
+        } else {
+          _recordDriveSyncIssue(null);
+        }
+        _driveStatusMessage = strings.zh
+            ? '已同步配置至 Google Drive（appDataFolder）'
+            : 'Synced configuration to Google Drive (appDataFolder)';
+      }
+      result = const DriveSyncResult(
+        pulledPresets: 0,
+        pulledSnippets: 0,
+        pulledEvents: 0,
+        uploadedSnapshot: true,
+        remoteFileCount: 1,
+      );
+    } catch (e) {
+      if (canReport()) {
+        _recordDriveSyncIssue(DriveSyncIssue.failed);
+        _driveStatusMessage = e.toString();
+      }
+    } finally {
+      _isSyncingDrive = false;
+      _inFlightDriveSync = null;
+      _reportDriveProgress();
+      if (!_disposed) notifyListeners();
+      completer.complete(result);
+      final followUp =
+          _pendingDebouncedUploadAfterSync ||
+          (_driveConfigDirty &&
+              _driveConfigIssue != DriveSyncIssue.conflict &&
+              _driveStatsIssue != DriveSyncIssue.conflict &&
+              _driveConfigIssue != DriveSyncIssue.failed &&
+              _driveStatsIssue != DriveSyncIssue.failed);
+      _pendingDebouncedUploadAfterSync = false;
+      if (followUp && !_disposed && _drive.autoSync) {
+        _scheduleDebouncedDriveUpload();
+      }
+    }
+  }
+
+  static int _maxInt(int a, int b) => a >= b ? a : b;
 
   Future<bool> connectGoogleDrive({bool autoSyncAfter = true}) async {
     if (_isConnectingDrive) return false;
@@ -5392,8 +5621,10 @@ class AppController extends ChangeNotifier {
       await _persist();
       notifyListeners();
       unawaited(scanLegacyDriveFolders(silent: true));
-      if (autoSyncAfter) {
-        unawaited(syncGoogleDriveNow(silent: true));
+      if (autoSyncAfter && (connected.syncConfig || connected.syncStats)) {
+        unawaited(
+          syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: true),
+        );
       }
       unawaited(refreshCloudImages(silent: true));
       return true;
@@ -5410,7 +5641,10 @@ class AppController extends ChangeNotifier {
   void _clearDrive() {
     _invalidateDriveSyncStatus();
     _anonymousGrant = Object();
-    _driveAutoSyncTimer?.cancel();
+    _driveUploadDebounceTimer?.cancel();
+    _driveUploadDebounceTimer = null;
+    _driveConfigDirty = false;
+    _pendingDebouncedUploadAfterSync = false;
     _drive = _drive.disconnected();
     _resetCloudGallery();
   }
@@ -6338,6 +6572,52 @@ class AppController extends ChangeNotifier {
       start.syncStats == _drive.syncStats &&
       start.conflictPolicy == _drive.conflictPolicy;
 
+  static const _volatileTimestampKeys = {
+    'updatedAt',
+    'updatedAtMs',
+    'orderUpdatedAtMs',
+    'metadataUpdatedAtMs',
+    'coverUpdatedAtMs',
+  };
+
+  static Object? _stripVolatileTimestamps(Object? node) {
+    if (node is Map) {
+      return {
+        for (final entry in node.entries)
+          if (!_volatileTimestampKeys.contains(entry.key))
+            entry.key: _stripVolatileTimestamps(entry.value),
+      };
+    }
+    if (node is List) {
+      return [for (final item in node) _stripVolatileTimestamps(item)];
+    }
+    return node;
+  }
+
+  String _computeSyncContentHash([AppPersistedState? state]) {
+    final normalized = _stripVolatileTimestamps(
+      jsonDecode(_syncContents(state ?? _syncState())),
+    );
+    return sha256.convert(utf8.encode(jsonEncode(normalized))).toString();
+  }
+
+  static int _maxRemoteUpdatedAt(List<String> payloads) {
+    var maxTs = 0;
+    for (final raw in payloads) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          final ts = decoded['updatedAt'] ?? decoded['exportedAt'];
+          final value = ts is int
+              ? ts
+              : int.tryParse(ts?.toString() ?? '') ?? 0;
+          if (value > maxTs) maxTs = value;
+        }
+      } catch (_) {}
+    }
+    return maxTs;
+  }
+
   static String _syncContents(AppPersistedState state) => jsonEncode([
     state.workflow.toJson(),
     state.generationDefaults.toJson(),
@@ -6465,9 +6745,16 @@ class AppController extends ChangeNotifier {
         autoSync: false,
         conflictPolicy: DriveConflictPolicy.ask,
       );
+      _driveConfigDirty = true;
       _restartDriveSyncTimer();
       _applyDriveConfiguration(restored);
-      await _persist(reportFailure: true);
+      _suppressDirtyTracking = true;
+      try {
+        await _persist(reportFailure: true);
+      } finally {
+        _suppressDirtyTracking = false;
+      }
+      _lastKnownLocalContentHash = _computeSyncContentHash();
       if (_disposed || epoch != _driveSyncEpoch) return;
       _recordDriveSyncIssue(null);
       _driveStatusMessage = strings.zh
@@ -6482,6 +6769,7 @@ class AppController extends ChangeNotifier {
 
   Future<DriveSyncResult> syncGoogleDriveNow({
     bool silent = false,
+    bool skipUploadIfUnchanged = false,
     Future<DriveConflictPolicy?> Function(int count)? resolveConflicts,
     Future<Map<String, DriveConflictPolicy>?> Function(
       List<DriveConflict> details,
@@ -6500,13 +6788,17 @@ class AppController extends ChangeNotifier {
     }
     if (_disposed ||
         _isSyncingDrive ||
+        _inFlightDriveSync != null ||
         _isMigratingDrive ||
         (!_drive.syncConfig && !_drive.syncStats)) {
       return skipped;
     }
     final start = _drive;
     final epoch = _driveSyncEpoch;
+    final lockCompleter = Completer<DriveSyncResult>();
+    _inFlightDriveSync = lockCompleter.future;
     _isSyncingDrive = true;
+    var finalResult = skipped;
     if (!silent) _driveStatusMessage = null;
     _reportDriveProgress(phase: DriveSyncPhase.reading);
     if (!_disposed) notifyListeners();
@@ -6525,6 +6817,7 @@ class AppController extends ChangeNotifier {
         flushStoryEdits?.call();
       }
       final local = _syncState();
+      final remoteUpdatedAt = _maxRemoteUpdatedAt(batch.remotePayloads);
       final plan = DriveSyncPlan(
         _storage,
         batch.remotePayloads,
@@ -6596,6 +6889,7 @@ class AppController extends ChangeNotifier {
       }
       // Do not overwrite edits made while the dialog or upload was in flight.
       final baseline = _syncContents(local);
+      final baselineHash = _computeSyncContentHash(local);
       bool unchanged() {
         if (!sameSession()) return false;
         if (start.syncConfig) flushStoryEdits?.call();
@@ -6609,8 +6903,50 @@ class AppController extends ChangeNotifier {
 
       if (!unchanged()) return skipped;
       final next = result.state;
+      final nextContents = _syncContents(next);
+      final nextHash = _computeSyncContentHash(next);
+      final remoteChangedLocal = nextContents != baseline;
+      final count = batch.remotePayloads.length;
+
+      // On startup / silent pull: when merged state matches local state and
+      // local content hash equals the last synced snapshot, skip uploading.
+      if (skipUploadIfUnchanged &&
+          !remoteChangedLocal &&
+          batch.fileId != null &&
+          baselineHash == start.lastSyncedContentHash &&
+          remoteUpdatedAt <= start.lastSyncedUpdatedAtMs &&
+          driveSyncIssue == null) {
+        _drive = _drive.copyWith(
+          deviceId: batch.updatedConfig.deviceId,
+          configFileId: batch.updatedConfig.configFileId.isNotEmpty
+              ? batch.updatedConfig.configFileId
+              : batch.fileId!,
+          booksFileId: batch.updatedConfig.booksFileId,
+          ownConfigDigest: batch.updatedConfig.ownConfigDigest,
+          ownBooksDigest: batch.updatedConfig.ownBooksDigest,
+        );
+        _lastKnownLocalContentHash = baselineHash;
+        _driveConfigDirty = false;
+        _suppressDirtyTracking = true;
+        try {
+          await _persist();
+        } finally {
+          _suppressDirtyTracking = false;
+        }
+        finalResult = DriveSyncResult(
+          pulledPresets: result.presets,
+          pulledSnippets: result.snippets,
+          pulledEvents: result.events,
+          pulledStories: result.stories,
+          pulledGalleryCollections: result.galleryCollections,
+          uploadedSnapshot: false,
+          remoteFileCount: count,
+        );
+        return finalResult;
+      }
+
       var historyAvailable = true;
-      if (start.syncConfig && _syncContents(next) != baseline) {
+      if (start.syncConfig && remoteChangedLocal) {
         _reportDriveProgress(phase: DriveSyncPhase.backingUp);
         try {
           await _driveHistory.record(
@@ -6625,7 +6961,12 @@ class AppController extends ChangeNotifier {
       }
       // A restored or stale instance must not publish over a newer
       // generation. Flush pending edits and verify the file revision first.
-      await _persist(reportFailure: true);
+      _suppressDirtyTracking = true;
+      try {
+        await _persist(reportFailure: true);
+      } finally {
+        _suppressDirtyTracking = false;
+      }
       if (!unchanged()) return skipped;
       final missingImages = start.syncConfig
           ? await _syncStoryPictures(next.stories, start)
@@ -6636,6 +6977,8 @@ class AppController extends ChangeNotifier {
       final saved = await _driveService.writeSyncSnapshot(
         config: _drive.copyWith(
           deviceId: batch.updatedConfig.deviceId,
+          configFileId: batch.updatedConfig.configFileId,
+          booksFileId: batch.updatedConfig.booksFileId,
           ownConfigDigest: batch.updatedConfig.ownConfigDigest,
           ownBooksDigest: batch.updatedConfig.ownBooksDigest,
         ),
@@ -6649,9 +6992,17 @@ class AppController extends ChangeNotifier {
         _usageEvents = next.usageEvents;
         _storyEvents = next.storyEvents;
       }
+      final syncedUpdatedAt = _maxInt(
+        _maxInt(remoteUpdatedAt, _localConfigUpdatedAtMs),
+        saved.lastSyncAtMs,
+      );
       _drive = _drive.copyWith(
         deviceId: saved.deviceId,
+        configFileId: saved.configFileId,
+        booksFileId: saved.booksFileId,
         lastSyncAtMs: saved.lastSyncAtMs,
+        lastSyncedContentHash: nextHash,
+        lastSyncedUpdatedAtMs: syncedUpdatedAt,
         ownConfigDigest: saved.ownConfigDigest,
         ownConfigScope: saved.ownConfigScope,
         ownBooksDigest: saved.ownBooksDigest,
@@ -6666,20 +7017,26 @@ class AppController extends ChangeNotifier {
         },
         resolvedConflictHash: '',
       );
-      final count = batch.remotePayloads.length;
+      _lastKnownLocalContentHash = nextHash;
+      _driveConfigDirty = false;
       final dedupNote = result.deduplicatedCount > 0
           ? (strings.zh
                 ? ' · 已自动清理 ${result.deduplicatedCount} 条重复项'
                 : ' · Cleaned ${result.deduplicatedCount} duplicate(s)')
           : '';
-      _driveStatusMessage = count == 0 && !_drive.hasFullDriveScope
+      _driveStatusMessage = count == 0 && !_drive.hasAppDataScope
           ? (strings.zh
-                ? '未读取到历史同步文件，请升级授权以读取 Chrome 插件目录'
-                : 'Upgrade authorization to read Chrome snapshots.')
+                ? '未读取到历史同步文件，请重新授权以启用隐藏配置目录（appDataFolder）'
+                : 'Re-authorize to enable hidden appDataFolder sync.')
           : (strings.zh
                 ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}$dedupNote）'
                 : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events$dedupNote)');
-      await _persist(reportFailure: true);
+      _suppressDirtyTracking = true;
+      try {
+        await _persist(reportFailure: true);
+      } finally {
+        _suppressDirtyTracking = false;
+      }
       if (start.syncConfig) {
         try {
           await _driveHistory.record(start, payload, beforeSync: false);
@@ -6702,7 +7059,7 @@ class AppController extends ChangeNotifier {
           _recordDriveSyncIssue(null);
         }
       }
-      return DriveSyncResult(
+      finalResult = DriveSyncResult(
         pulledPresets: result.presets,
         pulledSnippets: result.snippets,
         pulledEvents: result.events,
@@ -6711,6 +7068,7 @@ class AppController extends ChangeNotifier {
         uploadedSnapshot: true,
         remoteFileCount: count,
       );
+      return finalResult;
     } catch (e) {
       if (canReport()) {
         _recordDriveSyncIssue(DriveSyncIssue.failed);
@@ -6720,8 +7078,23 @@ class AppController extends ChangeNotifier {
       return skipped;
     } finally {
       _isSyncingDrive = false;
+      _inFlightDriveSync = null;
       _reportDriveProgress();
       if (!_disposed) notifyListeners();
+      lockCompleter.complete(finalResult);
+      final followUp =
+          _pendingDebouncedUploadAfterSync ||
+          (_driveConfigDirty &&
+              _driveConfigIssue != DriveSyncIssue.conflict &&
+              _driveStatsIssue != DriveSyncIssue.conflict &&
+              _driveConfigIssue != DriveSyncIssue.failed &&
+              _driveStatsIssue != DriveSyncIssue.failed &&
+              _driveConfigIssue != DriveSyncIssue.retry &&
+              _driveStatsIssue != DriveSyncIssue.retry);
+      _pendingDebouncedUploadAfterSync = false;
+      if (followUp && !_disposed && _drive.autoSync) {
+        _scheduleDebouncedDriveUpload();
+      }
     }
   }
 

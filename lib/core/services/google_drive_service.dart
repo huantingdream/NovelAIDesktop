@@ -23,17 +23,54 @@ class GoogleDriveException implements Exception {
 }
 
 class GoogleDriveService {
-  GoogleDriveService({http.Client? client}) : _client = client ?? http.Client();
+  GoogleDriveService({
+    http.Client? client,
+    Future<void> Function(Duration)? sleep,
+    this.maxRateLimitRetries = 3,
+    Random? random,
+  }) : _client = client ?? http.Client(),
+       _sleep = sleep ?? Future<void>.delayed,
+       _random = random ?? Random();
 
-  /// Full Drive scope so the Desktop app can read & merge existing folders,
-  /// `nai-sync-v1-*.json` snapshots, and generated PNG images created earlier
-  /// by `novelai-chrome-assistant` (even under a different OAuth Client ID).
-  static const String driveScope = 'https://www.googleapis.com/auth/drive';
+  /// Least-privilege scopes: visible `NovelAI/` images live under `drive.file`,
+  /// while hidden app configuration, presets, stories and wildcards JSON live
+  /// inside `appDataFolder` via `drive.appdata`.
+  static const String driveFileScope =
+      'https://www.googleapis.com/auth/drive.file';
+  static const String appDataScope =
+      'https://www.googleapis.com/auth/drive.appdata';
+  static const String driveScope = '$driveFileScope $appDataScope';
+  static const String appDataFolder = 'appDataFolder';
+
+  /// Optional build-time OAuth client for zero-config sign-in
+  /// (`--dart-define=GOOGLE_DRIVE_CLIENT_ID=...`).
+  static const String defaultClientId = String.fromEnvironment(
+    'GOOGLE_DRIVE_CLIENT_ID',
+  );
+  static const String defaultClientSecret = String.fromEnvironment(
+    'GOOGLE_DRIVE_CLIENT_SECRET',
+  );
+
+  static bool get hasBuiltInOAuthClient => defaultClientId.trim().isNotEmpty;
+
+  static String resolveClientId(GoogleDriveConfig config) {
+    final custom = config.clientId.trim();
+    return custom.isNotEmpty ? custom : defaultClientId.trim();
+  }
+
+  static String resolveClientSecret(GoogleDriveConfig config) {
+    final custom = config.clientSecret.trim();
+    return custom.isNotEmpty ? custom : defaultClientSecret.trim();
+  }
+
   static const String _apiBase = 'https://www.googleapis.com';
   static const String _folderMime = 'application/vnd.google-apps.folder';
   static const Uuid _uuid = Uuid();
 
   final http.Client _client;
+  final Future<void> Function(Duration) _sleep;
+  final int maxRateLimitRetries;
+  final Random _random;
   static const _storyAssetsFolder = 'StoryAssets';
   static const maxStoryAssetBytes = 32 * 1024 * 1024;
   static final _storyFileId = RegExp(r'^[a-zA-Z0-9_-]{1,512}$');
@@ -42,6 +79,98 @@ class GoogleDriveService {
   Completer<String>? _pendingAuthCompleter;
   Map<String, String> _lastFolderPathsById = const {};
   String? _lastChangesStartPageToken;
+
+  /// Returns whether a Google Drive HTTP error response indicates rate limiting
+  /// or temporary quota throttling rather than a permanent permission failure.
+  static bool isRateLimitResponse(int statusCode, String body) {
+    if (statusCode == 429) return true;
+    if (statusCode != 403) return false;
+    final lower = body.toLowerCase();
+    const nonRetryableReasons = [
+      'insufficientpermissions',
+      'insufficientfilepermissions',
+      'accessnotconfigured',
+      'autherror',
+      'domainpolicy',
+      'cannotmodifyinheritedpermission',
+    ];
+    for (final reason in nonRetryableReasons) {
+      if (lower.contains(reason)) return false;
+    }
+    const rateLimitReasons = [
+      'ratelimitexceeded',
+      'userratelimitexceeded',
+      'sharingratelimitexceeded',
+      'quotaexceeded',
+      'rate limit',
+      'too many requests',
+    ];
+    for (final reason in rateLimitReasons) {
+      if (lower.contains(reason)) return true;
+    }
+    return lower.trim().isEmpty;
+  }
+
+  static Duration? _parseRetryAfter(String? header) {
+    if (header == null) return null;
+    final seconds = int.tryParse(header.trim());
+    if (seconds == null || seconds < 0) return null;
+    final ms = (seconds * 1000).clamp(200, 30000);
+    return Duration(milliseconds: ms);
+  }
+
+  Duration _backoffDelay(int attempt, String? retryAfterHeader) {
+    final baseMs = 500 * (1 << attempt.clamp(0, 5));
+    final jitterMs = _random.nextInt(250);
+    final computed = Duration(milliseconds: min(baseMs + jitterMs, 30000));
+    final retryAfter = _parseRetryAfter(retryAfterHeader);
+    if (retryAfter != null && retryAfter > computed) {
+      return retryAfter;
+    }
+    return computed;
+  }
+
+  Future<http.Response> _requestWithRetry(
+    Future<http.Response> Function() send,
+  ) async {
+    for (var attempt = 0; ; attempt++) {
+      final resp = await send();
+      if (attempt < maxRateLimitRetries &&
+          isRateLimitResponse(resp.statusCode, resp.body)) {
+        await _sleep(_backoffDelay(attempt, resp.headers['retry-after']));
+        continue;
+      }
+      return resp;
+    }
+  }
+
+  Future<http.StreamedResponse> _streamWithRetry(
+    http.Request Function() buildRequest, {
+    Duration timeout = const Duration(seconds: 25),
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      final resp = await _client.send(buildRequest()).timeout(timeout);
+      if (attempt < maxRateLimitRetries &&
+          (resp.statusCode == 429 || resp.statusCode == 403)) {
+        final body = await resp.stream.bytesToString().timeout(timeout);
+        if (isRateLimitResponse(resp.statusCode, body)) {
+          await _sleep(_backoffDelay(attempt, resp.headers['retry-after']));
+          continue;
+        }
+        return http.StreamedResponse(
+          Stream.value(utf8.encode(body)),
+          resp.statusCode,
+          headers: resp.headers,
+          contentLength: body.length,
+          isRedirect: resp.isRedirect,
+          persistentConnection: resp.persistentConnection,
+          reasonPhrase: resp.reasonPhrase,
+          request: resp.request,
+        );
+      }
+      return resp;
+    }
+  }
 
   /// Folder-ID -> relative path map captured on the most recent
   /// [listCloudImages] scan, used to resolve incremental Drive change events
@@ -79,7 +208,8 @@ class GoogleDriveService {
     void Function(String authUrl, bool browserOpened)? onAuthUrl,
     void Function(GoogleDriveConfig authorized)? onAuthorized,
   }) async {
-    final clientId = current.clientId.trim();
+    final clientId = resolveClientId(current);
+    final clientSecret = resolveClientSecret(current);
     if (clientId.isEmpty) {
       throw const GoogleDriveException(
         '请先填写 Google OAuth 客户端 ID（*.apps.googleusercontent.com）',
@@ -173,8 +303,7 @@ class GoogleDriveService {
         'code_verifier': verifier,
         'grant_type': 'authorization_code',
         'redirect_uri': redirectUri,
-        if (current.clientSecret.trim().isNotEmpty)
-          'client_secret': current.clientSecret.trim(),
+        if (clientSecret.isNotEmpty) 'client_secret': clientSecret,
       };
 
       final tokenResp = await _client
@@ -204,8 +333,8 @@ class GoogleDriveService {
       }
 
       final user = await _fetchAboutUser(accessToken);
-      // A Drive grant allows browsing. Never infer permission to publish this
-      // computer's library to a different account from the OAuth grant alone.
+      // A Drive grant allows browsing. Enable config sync by default for a
+      // fresh sign-in so users can sync immediately without extra setup.
       final sameAccount =
           current.hasGrant &&
           current.accountEmail.isNotEmpty &&
@@ -222,6 +351,8 @@ class GoogleDriveService {
         accountName: user.displayName,
         accountEmail: user.email,
         deviceId: current.deviceId.isEmpty ? _uuid.v4() : current.deviceId,
+        syncConfig: sameAccount ? previous.syncConfig : true,
+        autoSync: sameAccount ? previous.autoSync : true,
       );
       onAuthorized?.call(authorized);
       return await bindRootFolder(authorized);
@@ -242,16 +373,17 @@ class GoogleDriveService {
     if (config.accessToken.isNotEmpty && config.tokenExpiresAtMs > now) {
       return (accessToken: config.accessToken, updatedConfig: config);
     }
-    if (config.refreshToken.isEmpty || config.clientId.trim().isEmpty) {
+    final clientId = resolveClientId(config);
+    final clientSecret = resolveClientSecret(config);
+    if (config.refreshToken.isEmpty || clientId.isEmpty) {
       throw const GoogleDriveException('Google Drive 登录已过期，请在设置中重新连接');
     }
 
     final body = <String, String>{
-      'client_id': config.clientId.trim(),
+      'client_id': clientId,
       'refresh_token': config.refreshToken,
       'grant_type': 'refresh_token',
-      if (config.clientSecret.trim().isNotEmpty)
-        'client_secret': config.clientSecret.trim(),
+      if (clientSecret.isNotEmpty) 'client_secret': clientSecret,
     };
     final resp = await _client
         .post(
@@ -451,9 +583,11 @@ class GoogleDriveService {
       'fields': 'files(id,size,sha256Checksum)',
       'orderBy': 'createdTime asc',
     });
-    final response = await _client
-        .get(uri, headers: {'Authorization': 'Bearer $token'})
-        .timeout(const Duration(seconds: 20));
+    final response = await _requestWithRetry(
+      () => _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20)),
+    );
     if (response.statusCode != 200) {
       throw GoogleDriveException(
         '查询 Drive 故事插图失败 (${response.statusCode})',
@@ -502,13 +636,15 @@ class GoogleDriveService {
   }
 
   Future<Uint8List> _readStoryAsset(String token, String id) async {
-    final request = http.Request(
-      'GET',
-      Uri.https('www.googleapis.com', '/drive/v3/files/$id', {'alt': 'media'}),
-    )..headers['Authorization'] = 'Bearer $token';
-    final response = await _client
-        .send(request)
-        .timeout(const Duration(seconds: 25));
+    final response = await _streamWithRetry(
+      () => http.Request(
+        'GET',
+        Uri.https('www.googleapis.com', '/drive/v3/files/$id', {
+          'alt': 'media',
+        }),
+      )..headers['Authorization'] = 'Bearer $token',
+      timeout: const Duration(seconds: 25),
+    );
     const tooLarge = GoogleDriveException('故事插图超过 32 MiB');
     if (response.statusCode != 200 ||
         (response.contentLength ?? 0) > maxStoryAssetBytes) {
@@ -545,7 +681,13 @@ class GoogleDriveService {
   static const _booksNamespace = 'books-v1-';
   static const _booksPrefix = 'nai-desktop-sync-$_booksNamespace';
   static const _snapshotLimit = 24 * 1024 * 1024;
-  static const _metadata = {'kind', 'source', 'version', 'exportedAt'};
+  static const _metadata = {
+    'kind',
+    'source',
+    'version',
+    'exportedAt',
+    'updatedAt',
+  };
   // Two windows in one isolate can have separate service instances.
   static final _snapshotWrites = <(String, String)>{};
   static const _changedSnapshot = GoogleDriveException('云端设备快照已变更，请重新同步后再试');
@@ -560,10 +702,10 @@ class GoogleDriveService {
 
   static String _booksName(String deviceId) => '$_booksPrefix$deviceId.json';
 
-  /// Discovers sync snapshots inside `config.rootFolderId` (`NovelAI/`) and
-  /// any unmigrated legacy 12-hex subfolders. A restored backup may have the
-  /// same device ID as a newer snapshot. Skip only bytes that this installation
-  /// has already merged and persisted.
+  /// Discovers sync snapshots stored in the hidden `appDataFolder` space
+  /// (`spaces: 'appDataFolder'`). A restored backup may have the same device ID
+  /// as a newer snapshot; skip only bytes that this installation has already
+  /// merged and persisted.
   Future<
     ({
       List<String> remotePayloads,
@@ -581,21 +723,10 @@ class GoogleDriveService {
     final myFileName = _mainName(deviceId);
     final myBooksName = _booksName(deviceId);
 
-    final rootFiles = await _discoverSyncFiles(
-      accessToken,
-      config.rootFolderId,
-    );
-    final legacyChildren = (await _listChildFolders(accessToken, [
-      config.rootFolderId,
-    ])).where((f) => _legacyAccountFolderPattern.hasMatch(f.name)).toList();
+    final appDataFiles = await _discoverAppDataSyncFiles(accessToken);
 
-    final legacyFiles = <({String id, String name})>[];
-    for (final child in legacyChildren) {
-      legacyFiles.addAll(await _discoverSyncFiles(accessToken, child.id));
-    }
-
-    final mainFiles = rootFiles.where((f) => f.name == myFileName);
-    final booksFiles = rootFiles.where((f) => f.name == myBooksName);
+    final mainFiles = appDataFiles.where((f) => f.name == myFileName);
+    final booksFiles = appDataFiles.where((f) => f.name == myBooksName);
     if (mainFiles.length > 1 || booksFiles.length > 1) {
       throw const GoogleDriveException('存在同名设备快照，已暂停同步');
     }
@@ -607,7 +738,7 @@ class GoogleDriveService {
     var booksDigest = '';
     final payloads = <String>{};
     var total = 0;
-    for (final f in rootFiles.followedBy(legacyFiles)) {
+    for (final f in appDataFiles) {
       final bytes = await _readSnapshotBytes(accessToken, fileId: f.id);
       try {
         final raw = utf8.decode(bytes);
@@ -638,6 +769,8 @@ class GoogleDriveService {
       fileId: mainId,
       updatedConfig: tok.updatedConfig.copyWith(
         deviceId: deviceId,
+        configFileId: mainId ?? '',
+        booksFileId: booksId ?? '',
         ownConfigDigest: mainDigest,
         ownBooksDigest: booksDigest,
       ),
@@ -651,14 +784,16 @@ class GoogleDriveService {
     if (!_storyFileId.hasMatch(fileId)) {
       throw const GoogleDriveException('无法识别 Drive 快照文件标识');
     }
-    final request = http.Request(
-      'GET',
-      Uri.https('www.googleapis.com', '/drive/v3/files/$fileId', {
-        'alt': 'media',
-      }),
-    )..headers['Authorization'] = 'Bearer $accessToken';
     const timeout = Duration(seconds: 25);
-    final resp = await _client.send(request).timeout(timeout);
+    final resp = await _streamWithRetry(
+      () => http.Request(
+        'GET',
+        Uri.https('www.googleapis.com', '/drive/v3/files/$fileId', {
+          'alt': 'media',
+        }),
+      )..headers['Authorization'] = 'Bearer $accessToken',
+      timeout: timeout,
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       await resp.stream.listen(null).cancel();
       throw GoogleDriveException(
@@ -765,9 +900,8 @@ class GoogleDriveService {
     if (!config.isConnected || !stillCurrent()) throw const VaultUnavailable();
     final auth = await ensureValidToken(config);
     if (!stillCurrent()) throw const VaultUnavailable();
-    final id = await _findFile(
+    final id = await _findAppDataFile(
       auth.accessToken,
-      parentId: config.rootFolderId,
       name: privateFileName,
       requireUnique: true,
     );
@@ -775,15 +909,15 @@ class GoogleDriveService {
     String? previous;
     if (id != null) {
       if (!_storyFileId.hasMatch(id)) throw const VaultUnavailable();
-      final request = http.Request(
-        'GET',
-        Uri.https('www.googleapis.com', '/drive/v3/files/$id', {
-          'alt': 'media',
-        }),
-      )..headers['Authorization'] = 'Bearer ${auth.accessToken}';
-      final res = await _client
-          .send(request)
-          .timeout(const Duration(seconds: 25));
+      final res = await _streamWithRetry(
+        () => http.Request(
+          'GET',
+          Uri.https('www.googleapis.com', '/drive/v3/files/$id', {
+            'alt': 'media',
+          }),
+        )..headers['Authorization'] = 'Bearer ${auth.accessToken}',
+        timeout: const Duration(seconds: 25),
+      );
       if (res.statusCode != 200 ||
           (res.contentLength ?? 0) > CredentialVault.maxLength) {
         await res.stream.listen(null).cancel();
@@ -821,15 +955,14 @@ class GoogleDriveService {
       if (id == null) {
         await _uploadResumable(
           auth.accessToken,
-          parentId: config.rootFolderId,
+          parentId: appDataFolder,
           fileName: privateFileName,
           mimeType: 'application/json',
           bytes: bytes,
           stillCurrent: stillCurrent,
           beforeCommit: () async {
-            if (await _findFile(
+            if (await _findAppDataFile(
                   auth.accessToken,
-                  parentId: config.rootFolderId,
                   name: privateFileName,
                   requireUnique: true,
                 ) !=
@@ -861,14 +994,20 @@ class GoogleDriveService {
     required GoogleDriveConfig config,
     required String? fileId,
     required String localPayloadJson,
+    bool verifyRemote = true,
   }) async {
     if (!config.isConnected || config.deviceId.isEmpty) {
       throw const GoogleDriveException('尚未绑定云端目录');
     }
-    final key = (config.rootFolderId, config.deviceId);
+    final key = (appDataFolder, config.deviceId);
     if (!_snapshotWrites.add(key)) throw _changedSnapshot;
     try {
-      return await _writeSyncSnapshot(config, fileId, localPayloadJson);
+      return await _writeSyncSnapshot(
+        config,
+        fileId,
+        localPayloadJson,
+        verifyRemote: verifyRemote,
+      );
     } finally {
       _snapshotWrites.remove(key);
     }
@@ -877,36 +1016,90 @@ class GoogleDriveService {
   Future<GoogleDriveConfig> _writeSyncSnapshot(
     GoogleDriveConfig config,
     String? fileId,
-    String localPayloadJson,
-  ) async {
+    String localPayloadJson, {
+    required bool verifyRemote,
+  }) async {
     final mainName = _mainName(config.deviceId);
     final booksName = _booksName(config.deviceId);
     final tok = await ensureValidToken(config);
     final accessToken = tok.accessToken;
-    // Check the destination again after any review, local save or asset
-    // transfers. An empty digest means no such file existed at read time.
+    var mainId = (fileId != null && fileId.isNotEmpty)
+        ? fileId
+        : (config.configFileId.isNotEmpty ? config.configFileId : null);
+    var booksId = config.booksFileId.isNotEmpty ? config.booksFileId : null;
+
+    // Verify by direct `fileId` GET whenever known to avoid unnecessary
+    // `files.list` calls. Only fall back to listing `appDataFolder` when no
+    // `fileId` is cached yet.
     Future<({String? id, Uint8List? bytes})> verify({
       required bool books,
     }) async {
-      final id = await _findFile(
+      final knownId = books ? booksId : mainId;
+      final expected = books ? config.ownBooksDigest : config.ownConfigDigest;
+      if (knownId != null && knownId.isNotEmpty) {
+        if (books && knownId == mainId) throw _changedSnapshot;
+        if (expected.isEmpty) throw _changedSnapshot;
+        final Uint8List bytes;
+        try {
+          bytes = await _readSnapshotBytes(accessToken, fileId: knownId);
+        } on GoogleDriveException catch (e) {
+          if (e.statusCode == 404) throw _changedSnapshot;
+          rethrow;
+        }
+        if (sha256.convert(bytes).toString() != expected) {
+          throw _changedSnapshot;
+        }
+        return (id: knownId, bytes: bytes);
+      }
+      final found = await _findAppDataFile(
         accessToken,
-        parentId: config.rootFolderId,
         name: books ? booksName : mainName,
         requireUnique: true,
       );
-      final expected = books ? config.ownBooksDigest : config.ownConfigDigest;
-      if ((books ? id != null && id == fileId : id != fileId) ||
-          (id == null) != expected.isEmpty) {
+      if ((books ? found != null && found == mainId : found != mainId) ||
+          (found == null) != expected.isEmpty) {
         throw _changedSnapshot;
       }
-      if (id == null) return (id: null, bytes: null);
-      final bytes = await _readSnapshotBytes(accessToken, fileId: id);
+      if (found == null) return (id: null, bytes: null);
+      final bytes = await _readSnapshotBytes(accessToken, fileId: found);
       if (sha256.convert(bytes).toString() != expected) throw _changedSnapshot;
-      return (id: id, bytes: bytes);
+      return (id: found, bytes: bytes);
     }
 
     final partial = config.syncConfig != config.syncStats;
-    final previous = (await verify(books: false)).bytes;
+    Uint8List? previous;
+    if (verifyRemote) {
+      final verified = await verify(books: false);
+      mainId = verified.id;
+      previous = verified.bytes;
+    } else if (partial && mainId != null) {
+      try {
+        previous = await _readSnapshotBytes(accessToken, fileId: mainId);
+      } on GoogleDriveException catch (e) {
+        if (e.statusCode == 404) {
+          mainId = await _findAppDataFile(
+            accessToken,
+            name: mainName,
+            requireUnique: true,
+          );
+          if (mainId != null) {
+            previous = await _readSnapshotBytes(accessToken, fileId: mainId);
+          }
+        } else {
+          rethrow;
+        }
+      }
+    } else if (partial) {
+      mainId = await _findAppDataFile(
+        accessToken,
+        name: mainName,
+        requireUnique: true,
+      );
+      if (mainId != null) {
+        previous = await _readSnapshotBytes(accessToken, fileId: mainId);
+      }
+    }
+
     // A Drive update replaces the entire file, including disabled sections.
     var payload = localPayloadJson;
     if (partial) {
@@ -941,36 +1134,53 @@ class GoogleDriveService {
       }
     }
     final mainBytes = _snapshotBytes(payload);
-    var booksDigest = '';
+    // A stats-only write leaves the books file unconfirmed so re-enabling
+    // config sync later still pulls and merges it.
+    var booksDigest = config.syncConfig ? config.ownBooksDigest : '';
     if (books != null) {
-      final id = (await verify(books: true)).id;
+      final bytes = _snapshotBytes(jsonEncode(books));
+      final nextBooksDigest = sha256.convert(bytes).toString();
+      if (verifyRemote) {
+        booksId = (await verify(books: true)).id;
+      }
+      final skipBooksUpload =
+          !verifyRemote &&
+          booksId != null &&
+          booksDigest.isNotEmpty &&
+          nextBooksDigest == booksDigest;
       // Upload the complete story set first, including deletion markers. If
       // it fails, the combined snapshot is still intact for the next retry.
-      if (id != null || (books['stories'] as List).isNotEmpty) {
-        final bytes = _snapshotBytes(jsonEncode(books));
-        await _writeSnapshotFile(
+      if (!skipBooksUpload &&
+          (booksId != null || (books['stories'] as List).isNotEmpty)) {
+        booksId = await _writeAppDataSnapshotFile(
           accessToken,
-          config.rootFolderId,
           booksName,
-          id,
+          booksId,
           bytes,
+          allowRecreateOn404: !verifyRemote,
         );
-        booksDigest = sha256.convert(bytes).toString();
-        // The first upload can take a minute. Do not overwrite changes that
-        // arrived in the main file while the books were in flight.
-        await verify(books: false);
+        booksDigest = nextBooksDigest;
+        if (verifyRemote) {
+          // The first upload can take a minute. Do not overwrite changes that
+          // arrived in the main file while the books were in flight.
+          await verify(books: false);
+        }
+      } else if (booksId == null && (books['stories'] as List).isEmpty) {
+        booksDigest = '';
       }
     }
-    await _writeSnapshotFile(
+    final savedMainId = await _writeAppDataSnapshotFile(
       accessToken,
-      config.rootFolderId,
       mainName,
-      fileId,
+      mainId,
       mainBytes,
+      allowRecreateOn404: !verifyRemote,
     );
 
     return tok.updatedConfig.copyWith(
       lastSyncAtMs: DateTime.now().millisecondsSinceEpoch,
+      configFileId: savedMainId,
+      booksFileId: booksId ?? '',
       // Always track the exact digest we just wrote along with the scope it
       // covered so partial syncs skip our own snapshot while revisiting it if
       // the omitted section is later re-enabled.
@@ -997,41 +1207,53 @@ class GoogleDriveService {
     return bytes;
   }
 
-  Future<void> _writeSnapshotFile(
+  Future<String> _writeAppDataSnapshotFile(
     String token,
-    String parentId,
     String name,
     String? id,
-    Uint8List bytes,
-  ) async {
-    if (id == null) {
-      await _uploadResumable(
-        token,
-        parentId: parentId,
-        fileName: name,
-        mimeType: 'application/json',
-        bytes: bytes,
-        beforeCommit: () async {
-          // Drive allows duplicate names. A second device may have created
-          // this name while we were obtaining a resumable upload session.
-          if (await _findFile(
-                token,
-                parentId: parentId,
-                name: name,
-                requireUnique: true,
-              ) !=
-              null) {
-            throw _changedSnapshot;
-          }
-        },
-      );
-    } else {
+    Uint8List bytes, {
+    required bool allowRecreateOn404,
+  }) async {
+    Future<String> create() => _uploadResumable(
+      token,
+      parentId: appDataFolder,
+      fileName: name,
+      mimeType: 'application/json',
+      bytes: bytes,
+      beforeCommit: () async {
+        // Drive allows duplicate names. A second device may have created
+        // this name while we were obtaining a resumable upload session.
+        if (await _findAppDataFile(token, name: name, requireUnique: true) !=
+            null) {
+          throw _changedSnapshot;
+        }
+      },
+    );
+
+    if (id == null) return create();
+    try {
       await _updateResumable(
         token,
         fileId: id,
         mimeType: 'application/json',
         bytes: bytes,
       );
+      return id;
+    } on GoogleDriveException catch (e) {
+      if (!allowRecreateOn404 || e.statusCode != 404) rethrow;
+      final existing = await _findAppDataFile(
+        token,
+        name: name,
+        requireUnique: true,
+      );
+      if (existing == null) return create();
+      await _updateResumable(
+        token,
+        fileId: existing,
+        mimeType: 'application/json',
+        bytes: bytes,
+      );
+      return existing;
     }
   }
 
@@ -1131,14 +1353,18 @@ class GoogleDriveService {
       return (pageToken: null, updatedConfig: config);
     }
     final tok = await ensureValidToken(config);
-    final resp = await _client
-        .get(
-          Uri.https('www.googleapis.com', '/drive/v3/changes/startPageToken', {
-            'spaces': 'drive',
-          }),
-          headers: {'Authorization': 'Bearer ${tok.accessToken}'},
-        )
-        .timeout(const Duration(seconds: 15));
+    final resp = await _requestWithRetry(
+      () => _client
+          .get(
+            Uri.https(
+              'www.googleapis.com',
+              '/drive/v3/changes/startPageToken',
+              {'spaces': 'drive'},
+            ),
+            headers: {'Authorization': 'Bearer ${tok.accessToken}'},
+          )
+          .timeout(const Duration(seconds: 15)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       return (pageToken: null, updatedConfig: tok.updatedConfig);
     }
@@ -1179,9 +1405,11 @@ class GoogleDriveService {
         'pageSize': '100',
         'fields': 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,sha256Checksum,modifiedTime,parents,trashed,thumbnailLink,webViewLink))',
       });
-      final resp = await _client
-          .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
-          .timeout(const Duration(seconds: 20));
+      final resp = await _requestWithRetry(
+        () => _client
+            .get(uri, headers: {'Authorization': 'Bearer $accessToken'})
+            .timeout(const Duration(seconds: 20)),
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw GoogleDriveException(
           '检测 Google Drive 变更失败 (${resp.statusCode})',
@@ -1323,12 +1551,14 @@ class GoogleDriveService {
       throw const GoogleDriveException('尚未连接 Google Drive');
     }
     final tok = await ensureValidToken(config);
-    final resp = await _client
-        .get(
-          Uri.parse('$_apiBase/drive/v3/files/$fileId?alt=media'),
-          headers: {'Authorization': 'Bearer ${tok.accessToken}'},
-        )
-        .timeout(const Duration(seconds: 45));
+    final resp = await _requestWithRetry(
+      () => _client
+          .get(
+            Uri.parse('$_apiBase/drive/v3/files/$fileId?alt=media'),
+            headers: {'Authorization': 'Bearer ${tok.accessToken}'},
+          )
+          .timeout(const Duration(seconds: 45)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw GoogleDriveException(
         '下载 Google Drive 文件失败 (${resp.statusCode})',
@@ -1350,12 +1580,14 @@ class GoogleDriveService {
     }
     final tok = await ensureValidToken(config);
     if (permanent) {
-      final resp = await _client
-          .delete(
-            Uri.parse('$_apiBase/drive/v3/files/$fileId'),
-            headers: {'Authorization': 'Bearer ${tok.accessToken}'},
-          )
-          .timeout(const Duration(seconds: 25));
+      final resp = await _requestWithRetry(
+        () => _client
+            .delete(
+              Uri.parse('$_apiBase/drive/v3/files/$fileId'),
+              headers: {'Authorization': 'Bearer ${tok.accessToken}'},
+            )
+            .timeout(const Duration(seconds: 25)),
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw GoogleDriveException(
           '永久删除 Google Drive 文件失败 (${resp.statusCode})：${_extractErr(resp.body)}',
@@ -1371,14 +1603,16 @@ class GoogleDriveService {
   Future<({String displayName, String email})> _fetchAboutUser(
     String token,
   ) async {
-    final resp = await _client
-        .get(
-          Uri.parse(
-            '$_apiBase/drive/v3/about?fields=user(displayName,emailAddress)',
-          ),
-          headers: {'Authorization': 'Bearer $token'},
-        )
-        .timeout(const Duration(seconds: 20));
+    final resp = await _requestWithRetry(
+      () => _client
+          .get(
+            Uri.parse(
+              '$_apiBase/drive/v3/about?fields=user(displayName,emailAddress)',
+            ),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw GoogleDriveException(
         '获取 Google Drive 账号信息失败 (${resp.statusCode})',
@@ -1527,6 +1761,14 @@ class GoogleDriveService {
       ownConfigDigest: id == config.rootFolderId ? config.ownConfigDigest : '',
       ownConfigScope: id == config.rootFolderId ? config.ownConfigScope : '',
       ownBooksDigest: id == config.rootFolderId ? config.ownBooksDigest : '',
+      configFileId: id == config.rootFolderId ? config.configFileId : '',
+      booksFileId: id == config.rootFolderId ? config.booksFileId : '',
+      lastSyncedContentHash: id == config.rootFolderId
+          ? config.lastSyncedContentHash
+          : '',
+      lastSyncedUpdatedAtMs: id == config.rootFolderId
+          ? config.lastSyncedUpdatedAtMs
+          : 0,
       resolvedConflictHash: id == config.rootFolderId
           ? config.resolvedConflictHash
           : '',
@@ -1794,9 +2036,11 @@ class GoogleDriveService {
         'pageSize': '100',
         'pageToken': ?cursor,
       });
-      final resp = await _client
-          .get(uri, headers: {'Authorization': 'Bearer $token'})
-          .timeout(const Duration(seconds: 25));
+      final resp = await _requestWithRetry(
+        () => _client
+            .get(uri, headers: {'Authorization': 'Bearer $token'})
+            .timeout(const Duration(seconds: 25)),
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw GoogleDriveException(
           '列出 Drive 目录内容失败 (${resp.statusCode})',
@@ -1832,16 +2076,18 @@ class GoogleDriveService {
       'removeParents': oldParentId,
       'fields': 'id,parents',
     });
-    final resp = await _client
-        .patch(
-          uri,
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json; charset=UTF-8',
-          },
-          body: jsonEncode({'name': ?newName}),
-        )
-        .timeout(const Duration(seconds: 25));
+    final resp = await _requestWithRetry(
+      () => _client
+          .patch(
+            uri,
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+            },
+            body: jsonEncode({'name': ?newName}),
+          )
+          .timeout(const Duration(seconds: 25)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw GoogleDriveException(
         '移动 Drive 文件失败 (${resp.statusCode})：${_extractErr(resp.body)}',
@@ -1851,16 +2097,18 @@ class GoogleDriveService {
   }
 
   Future<void> _trashFile(String token, String fileId) async {
-    final resp = await _client
-        .patch(
-          Uri.parse('$_apiBase/drive/v3/files/$fileId'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json; charset=UTF-8',
-          },
-          body: jsonEncode({'trashed': true}),
-        )
-        .timeout(const Duration(seconds: 20));
+    final resp = await _requestWithRetry(
+      () => _client
+          .patch(
+            Uri.parse('$_apiBase/drive/v3/files/$fileId'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+            },
+            body: jsonEncode({'trashed': true}),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw GoogleDriveException(
         '清理空旧目录失败 (${resp.statusCode})',
@@ -1893,9 +2141,11 @@ class GoogleDriveService {
         'pageSize': '100',
         'pageToken': ?cursor,
       });
-      final resp = await _client
-          .get(uri, headers: {'Authorization': 'Bearer $token'})
-          .timeout(const Duration(seconds: 25));
+      final resp = await _requestWithRetry(
+        () => _client
+            .get(uri, headers: {'Authorization': 'Bearer $token'})
+            .timeout(const Duration(seconds: 25)),
+      );
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw GoogleDriveException(
           '读取 Google Drive ${folders ? '子目录' : '云端图片'}失败 (${resp.statusCode})',
@@ -1999,20 +2249,22 @@ class GoogleDriveService {
     );
     if (existing != null) return existing;
 
-    final resp = await _client
-        .post(
-          Uri.parse('$_apiBase/drive/v3/files?fields=id'),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json; charset=UTF-8',
-          },
-          body: jsonEncode({
-            'name': name,
-            'parents': [parentId],
-            'mimeType': _folderMime,
-          }),
-        )
-        .timeout(const Duration(seconds: 20));
+    final resp = await _requestWithRetry(
+      () => _client
+          .post(
+            Uri.parse('$_apiBase/drive/v3/files?fields=id'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+            },
+            body: jsonEncode({
+              'name': name,
+              'parents': [parentId],
+              'mimeType': _folderMime,
+            }),
+          )
+          .timeout(const Duration(seconds: 20)),
+    );
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
       throw GoogleDriveException(
         '创建 Google Drive 目录「$name」失败 (${resp.statusCode})',
@@ -2023,28 +2275,72 @@ class GoogleDriveService {
     return data['id'].toString();
   }
 
-  Future<List<({String id, String name})>> _discoverSyncFiles(
+  Future<String?> _findAppDataFile(
+    String token, {
+    required String name,
+    bool requireUnique = false,
+  }) async {
+    final q =
+        "'$appDataFolder' in parents and trashed = false "
+        "and name = '${_escapeQuery(name)}'";
+    final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
+      'q': q,
+      'spaces': appDataFolder,
+      'fields': requireUnique
+          ? 'nextPageToken,incompleteSearch,files(id)'
+          : 'files(id)',
+      'pageSize': requireUnique ? '2' : '1',
+    });
+    final resp = await _requestWithRetry(
+      () => _client
+          .get(uri, headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 20)),
+    );
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw GoogleDriveException(
+        '查询 appDataFolder 文件失败 (${resp.statusCode})',
+        statusCode: resp.statusCode,
+      );
+    }
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final files = (data['files'] as List<dynamic>?) ?? const [];
+    const ambiguous = GoogleDriveException('无法唯一确定设备快照，已暂停同步');
+    if (requireUnique &&
+        (data['incompleteSearch'] == true ||
+            data['files'] == null ||
+            data['nextPageToken'] != null ||
+            files.length > 1)) {
+      throw ambiguous;
+    }
+    if (files.isEmpty) return null;
+    final id = (files.first as Map)['id']?.toString();
+    if (requireUnique && !_storyFileId.hasMatch(id ?? '')) throw ambiguous;
+    return id;
+  }
+
+  Future<List<({String id, String name})>> _discoverAppDataSyncFiles(
     String token,
-    String parent,
   ) async {
     final files = <({String id, String name})>[];
     String? cursor;
     do {
       final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
         'q':
-            "'${_escapeQuery(parent)}' in parents and trashed = false and (name contains 'nai-desktop-sync-' or name contains 'nai-sync-v1-')",
-        'spaces': 'drive',
+            "'$appDataFolder' in parents and trashed = false and (name contains 'nai-desktop-sync-' or name contains 'nai-sync-v1-')",
+        'spaces': appDataFolder,
         'orderBy': 'modifiedTime desc',
         'fields': 'nextPageToken,incompleteSearch,files(id,name,size)',
         'pageSize': '100',
         'pageToken': ?cursor,
       });
-      final resp = await _client
-          .get(uri, headers: {'Authorization': 'Bearer $token'})
-          .timeout(const Duration(seconds: 20));
+      final resp = await _requestWithRetry(
+        () => _client
+            .get(uri, headers: {'Authorization': 'Bearer $token'})
+            .timeout(const Duration(seconds: 20)),
+      );
       if (resp.statusCode != 200) {
         throw GoogleDriveException(
-          '无法列出 Drive 同步快照',
+          '无法列出 appDataFolder 同步快照',
           statusCode: resp.statusCode,
         );
       }
@@ -2085,24 +2381,26 @@ class GoogleDriveService {
     bool Function()? stillCurrent,
     Future<void> Function()? beforeCommit,
   }) async {
-    final initResp = await _client
-        .post(
-          Uri.parse(
-            '$_apiBase/upload/drive/v3/files?uploadType=resumable&fields=id',
-          ),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json; charset=UTF-8',
-            'X-Upload-Content-Type': mimeType,
-            'X-Upload-Content-Length': bytes.length.toString(),
-          },
-          body: jsonEncode({
-            'name': fileName,
-            'parents': [parentId],
-            'mimeType': mimeType,
-          }),
-        )
-        .timeout(const Duration(seconds: 25));
+    final initResp = await _requestWithRetry(
+      () => _client
+          .post(
+            Uri.parse(
+              '$_apiBase/upload/drive/v3/files?uploadType=resumable&fields=id',
+            ),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+              'X-Upload-Content-Type': mimeType,
+              'X-Upload-Content-Length': bytes.length.toString(),
+            },
+            body: jsonEncode({
+              'name': fileName,
+              'parents': [parentId],
+              'mimeType': mimeType,
+            }),
+          )
+          .timeout(const Duration(seconds: 25)),
+    );
 
     if (initResp.statusCode < 200 || initResp.statusCode >= 300) {
       throw GoogleDriveException(
@@ -2117,13 +2415,18 @@ class GoogleDriveService {
 
     if (beforeCommit != null) await beforeCommit();
     if (stillCurrent?.call() == false) throw const VaultUnavailable();
-    final putResp = await _client
-        .put(
-          Uri.parse(uploadUrl),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': mimeType},
-          body: bytes,
-        )
-        .timeout(const Duration(seconds: 60));
+    final putResp = await _requestWithRetry(
+      () => _client
+          .put(
+            Uri.parse(uploadUrl),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': mimeType,
+            },
+            body: bytes,
+          )
+          .timeout(const Duration(seconds: 60)),
+    );
 
     if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
       throw GoogleDriveException(
@@ -2142,20 +2445,22 @@ class GoogleDriveService {
     required Uint8List bytes,
     bool Function()? stillCurrent,
   }) async {
-    final initResp = await _client
-        .patch(
-          Uri.parse(
-            '$_apiBase/upload/drive/v3/files/$fileId?uploadType=resumable&fields=id',
-          ),
-          headers: {
-            'Authorization': 'Bearer $token',
-            'Content-Type': 'application/json; charset=UTF-8',
-            'X-Upload-Content-Type': mimeType,
-            'X-Upload-Content-Length': bytes.length.toString(),
-          },
-          body: '{}',
-        )
-        .timeout(const Duration(seconds: 25));
+    final initResp = await _requestWithRetry(
+      () => _client
+          .patch(
+            Uri.parse(
+              '$_apiBase/upload/drive/v3/files/$fileId?uploadType=resumable&fields=id',
+            ),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json; charset=UTF-8',
+              'X-Upload-Content-Type': mimeType,
+              'X-Upload-Content-Length': bytes.length.toString(),
+            },
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 25)),
+    );
 
     if (initResp.statusCode < 200 || initResp.statusCode >= 300) {
       throw GoogleDriveException(
@@ -2169,13 +2474,18 @@ class GoogleDriveService {
     }
 
     if (stillCurrent?.call() == false) throw const VaultUnavailable();
-    final putResp = await _client
-        .put(
-          Uri.parse(uploadUrl),
-          headers: {'Authorization': 'Bearer $token', 'Content-Type': mimeType},
-          body: bytes,
-        )
-        .timeout(const Duration(seconds: 45));
+    final putResp = await _requestWithRetry(
+      () => _client
+          .put(
+            Uri.parse(uploadUrl),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Content-Type': mimeType,
+            },
+            body: bytes,
+          )
+          .timeout(const Duration(seconds: 45)),
+    );
 
     if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
       throw GoogleDriveException(
