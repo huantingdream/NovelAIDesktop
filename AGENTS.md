@@ -71,6 +71,7 @@
 
 - 推送 `main` 或向 `main` 提交 PR 时只运行 `Format, Analyze & Test`。构建、签名和发布任务应跳过，不再创建或移动 `latest` 预发布标签。
 - **本机编译三端时**，在 Mac 编译 Apple 和 Android ARM64，GitHub 只构建 Windows 和签名 Android。先按 [README](README.md#在本机构建-apple-和-android-包) 将本机未签名 APK 的 `Local-APK-SHA256` 写入发版提交并推送 main。获准发版后运行 `python3 -B scripts/release_android.py vX.Y.Z --push-tag`，脚本负责准备草稿、推标签、等待 CI、验签和替换中转包。无需提前推标签或取出私钥。补齐两个 Windows 包、四个 Apple 包、签名清单和版本说明后再公开。发布后核对 Sparkle 清单和 SideStore 源。
+- **发布后清理本机产物**：确认 GitHub Release 已正式公开且 Sparkle `appcast.xml` 与 SideStore `sidestore.json` 核对无误后，清理本机发版中转包和构建产物（`rm -rf dist-artifacts build/app/outputs/flutter-apk build/macos/Build/Products/Release build/ios/iphoneos`），释放磁盘空间并避免下次发版混入旧包。
 - 推送 `v主版本.次版本.修订号` 标签（如 `v1.2.11`）时：
   - **默认混合发版（推荐，免等 GitHub 苹果队列）**：CI 运行 `Format, Analyze & Test`、`Build (windows-latest)`、`Build (Android APK)`、`Sign and verify Android APK` 并创建包含 Windows + Android 的 **Draft Release**；本机 Apple Silicon Mac 并行执行 `./scripts/release_apple.sh v1.2.11`，编译校验 macOS（DMG / ZIP / PKG）和 iOS 未签名 IPA 后等待 CI 草稿就绪，一次性上传并原子发布正式版（`--draft=false --latest`），避免应用内更新检查命中缺少 `.pkg` 的半成品版本。可用 `--build-only` 仅本机试编。
   - **云端兜底**：在 GitHub 仓库变量中设置 `NOVELAI_CI_BUILD_APPLE=true` 后，标签推送会自动启用 `build-apple` 并在 CI 内直接发布包含全部 7 个产物的正式版。

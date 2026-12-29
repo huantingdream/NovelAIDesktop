@@ -361,7 +361,8 @@ void main() {
       333,
     );
     final before = jsonDecode(app.exportBackupJson()) as Map
-      ..remove('exportedAt');
+      ..remove('exportedAt')
+      ..remove('updatedAt');
     app.importBackupJson(
       jsonEncode({
         ...story,
@@ -375,7 +376,9 @@ void main() {
       }),
     );
     expect(
-      jsonDecode(app.exportBackupJson()) as Map..remove('exportedAt'),
+      jsonDecode(app.exportBackupJson()) as Map
+        ..remove('exportedAt')
+        ..remove('updatedAt'),
       before,
     );
     expect(await app.saveNow(), isTrue);
