@@ -2,7 +2,7 @@
   "name": "NovelAI Studio",
   "identifier": "com.huantingdream.novelaidesktop.source",
   "sourceURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/update-feeds/sidestore.json",
-  "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.9/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
+  "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.10/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
   "website": "https://github.com/huantingdream/NovelAIDesktop",
   "apps": [
     {
@@ -10,8 +10,16 @@
       "bundleIdentifier": "com.novelai.desktop.novelAiDesktop",
       "developerName": "huantingdream",
       "localizedDescription": "使用 NovelAI 创作图片、编写故事和管理提示词。需自备相关服务账号。",
-      "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.9/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
+      "iconURL": "https://raw.githubusercontent.com/huantingdream/NovelAIDesktop/v1.3.10/ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024%401x.png",
       "versions": [
+        {
+          "version": "1.3.10",
+          "date": "2026-12-29T03:18:36Z",
+          "downloadURL": "https://github.com/huantingdream/NovelAIDesktop/releases/download/v1.3.10/NovelAI-Studio-iOS-unsigned.ipa",
+          "size": 13246978,
+          "sha256": "4241c8673c311947902816ecb48a1049cce72bbb43252d8acded787b7376a811",
+          "minOSVersion": "16.0"
+        },
         {
           "version": "1.3.9",
           "date": "2026-12-28T11:26:11Z",
@@ -53,10 +61,10 @@
           "minOSVersion": "16.0"
         }
       ],
-      "version": "1.3.9",
-      "versionDate": "2026-12-28T11:26:11Z",
-      "downloadURL": "https://github.com/huantingdream/NovelAIDesktop/releases/download/v1.3.9/NovelAI-Studio-iOS-unsigned.ipa",
-      "size": 13186097,
+      "version": "1.3.10",
+      "versionDate": "2026-12-29T03:18:36Z",
+      "downloadURL": "https://github.com/huantingdream/NovelAIDesktop/releases/download/v1.3.10/NovelAI-Studio-iOS-unsigned.ipa",
+      "size": 13246978,
       "appPermissions": {
         "entitlements": [],
         "privacy": {
