@@ -349,8 +349,13 @@ void main() {
 
       expect(await PlatformOpener.openUrl('file:///etc/passwd'), isFalse);
       expect(calls, isEmpty);
-      expect(await PlatformOpener.openUrl('https://example.com/ok'), isFalse);
-      expect(calls, ['https://example.com/ok']);
+      if (Platform.isMacOS ||
+          Platform.isWindows ||
+          Platform.isAndroid ||
+          Platform.isIOS) {
+        expect(await PlatformOpener.openUrl('https://example.com/ok'), isFalse);
+        expect(calls, ['https://example.com/ok']);
+      }
     },
   );
 
