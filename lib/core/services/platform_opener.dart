@@ -49,9 +49,15 @@ abstract final class PlatformOpener {
     }
   }
 
+  static bool isAllowedWebUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return false;
+    return uri.scheme == 'https' || uri.scheme == 'http';
+  }
+
   static Future<void> revealFile(String filePath) async {
     final nativeOk = await _invokeNativeBool('revealFile', filePath);
-    if (nativeOk == true) return;
+    if (nativeOk != null) return;
     if (Platform.isAndroid || Platform.isIOS) {
       return;
     }
@@ -69,7 +75,7 @@ abstract final class PlatformOpener {
 
   static Future<bool> openPath(String filePath) async {
     final nativeOk = await _invokeNativeBool('openPath', filePath);
-    if (nativeOk == true) return true;
+    if (nativeOk != null) return nativeOk;
     if (Platform.isAndroid || Platform.isIOS) {
       return false;
     }
@@ -95,24 +101,26 @@ abstract final class PlatformOpener {
   }
 
   static Future<bool> openUrl(String url) async {
-    final nativeOk = await _invokeNativeBool('openUrl', url);
-    if (nativeOk == true) return true;
+    final trimmed = url.trim();
+    if (!isAllowedWebUrl(trimmed)) return false;
+    final nativeOk = await _invokeNativeBool('openUrl', trimmed);
+    if (nativeOk != null) return nativeOk;
     if (Platform.isAndroid || Platform.isIOS) {
       return false;
     }
     if (Platform.isMacOS) {
-      final res = await Process.run('/usr/bin/open', [url]);
+      final res = await Process.run('/usr/bin/open', [trimmed]);
       return res.exitCode == 0;
     } else if (Platform.isWindows) {
       // Fallback when running without native MethodChannel (e.g. headless):
       // avoid `cmd /c start`, which truncates OAuth URLs at `&` characters.
       final res = await Process.run('rundll32', [
         'url.dll,FileProtocolHandler',
-        url,
+        trimmed,
       ]);
       return res.exitCode == 0;
     } else {
-      final res = await Process.run('xdg-open', [url]);
+      final res = await Process.run('xdg-open', [trimmed]);
       return res.exitCode == 0;
     }
   }

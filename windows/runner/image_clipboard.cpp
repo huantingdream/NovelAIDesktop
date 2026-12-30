@@ -137,10 +137,44 @@ ComPtr<IWICBitmap> ReadSystemBitmap(IWICImagingFactory* factory) {
   }
   ComPtr<IWICBitmap> source;
   if (FAILED(factory->CreateBitmapFromHBITMAP(
-          bitmap, nullptr, WICBitmapIgnoreAlpha, source.GetAddressOf()))) {
+          bitmap, nullptr, WICBitmapUseAlpha, source.GetAddressOf()))) {
     return {};
   }
   return source;
+}
+
+bool HasNonZeroAlpha(IWICBitmap* bitmap) {
+  UINT width = 0;
+  UINT height = 0;
+  if (FAILED(bitmap->GetSize(&width, &height)) || width == 0 || height == 0) {
+    return false;
+  }
+  WICRect rect{0, 0, static_cast<INT>(width), static_cast<INT>(height)};
+  ComPtr<IWICBitmapLock> lock;
+  if (FAILED(bitmap->Lock(&rect, WICBitmapLockRead, lock.GetAddressOf()))) {
+    return false;
+  }
+  UINT stride = 0;
+  UINT buffer_size = 0;
+  BYTE* data = nullptr;
+  if (FAILED(lock->GetStride(&stride)) ||
+      FAILED(lock->GetDataPointer(&buffer_size, &data)) || data == nullptr) {
+    return false;
+  }
+  const size_t row_bytes = static_cast<size_t>(width) * 4u;
+  if (stride < row_bytes) return false;
+  for (UINT y = 0; y < height; ++y) {
+    const BYTE* row = data + static_cast<size_t>(y) * stride;
+    if (static_cast<size_t>(y) * stride + row_bytes > buffer_size) {
+      return false;
+    }
+    for (UINT x = 0; x < width; ++x) {
+      if (row[static_cast<size_t>(x) * 4u + 3u] != 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 Bytes EncodePng(IWICImagingFactory* factory, IWICBitmap* bitmap) {
@@ -148,7 +182,16 @@ Bytes EncodePng(IWICImagingFactory* factory, IWICBitmap* bitmap) {
   ComPtr<IWICBitmapEncoder> encoder;
   ComPtr<IWICBitmapFrameEncode> frame;
   ComPtr<IWICBitmapSource> converted;
+  WICPixelFormatGUID source_format{};
   WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+  if (SUCCEEDED(bitmap->GetPixelFormat(&source_format)) &&
+      (source_format == GUID_WICPixelFormat32bppBGRA ||
+       source_format == GUID_WICPixelFormat32bppPBGRA ||
+       source_format == GUID_WICPixelFormat32bppRGBA ||
+       source_format == GUID_WICPixelFormat32bppPRGBA) &&
+      HasNonZeroAlpha(bitmap)) {
+    format = GUID_WICPixelFormat32bppBGRA;
+  }
   UINT width = 0;
   UINT height = 0;
   // A fixed-capacity stream bounds even a poorly compressible bitmap.

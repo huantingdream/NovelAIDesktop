@@ -95,7 +95,12 @@ class _GalleryPageState extends State<GalleryPage> {
     _cloudAutoCheckTimer = null;
     if (_sourceTab == 1 && widget.controller.drive.isConnected) {
       _cloudAutoCheckTimer = Timer.periodic(const Duration(seconds: 35), (_) {
-        if (!mounted || _sourceTab != 1) return;
+        if (!mounted ||
+            _sourceTab != 1 ||
+            widget.controller.destination != AppDestination.gallery ||
+            widget.controller.isAppBackgrounded) {
+          return;
+        }
         if (widget.controller.drive.isConnected) {
           unawaited(widget.controller.checkCloudImagesForUpdates(silent: true));
         }
@@ -286,6 +291,7 @@ class _GalleryPageState extends State<GalleryPage> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(zh ? '删除分类' : 'Delete Album'),
@@ -599,6 +605,7 @@ class _GalleryPageState extends State<GalleryPage> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(zh ? '确认删除' : 'Delete'),
@@ -661,6 +668,7 @@ class _GalleryPageState extends State<GalleryPage> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(zh ? '确认删除' : 'Delete'),
@@ -718,6 +726,7 @@ class _GalleryPageState extends State<GalleryPage> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(zh ? '移入回收站' : 'Move to Trash'),
@@ -960,6 +969,8 @@ class _GalleryPageState extends State<GalleryPage> {
       return img.name.toLowerCase().contains(query) ||
           img.folderPath.toLowerCase().contains(query) ||
           (img.meta?.prompt.toLowerCase().contains(query) ?? false) ||
+          (img.meta?.negative.toLowerCase().contains(query) ?? false) ||
+          (img.meta?.modelLabel.toLowerCase().contains(query) ?? false) ||
           (img.meta?.seed?.toString().contains(query) ?? false);
     }).toList();
 
@@ -1048,386 +1059,408 @@ class _GalleryPageState extends State<GalleryPage> {
         col.id: galleryCollectionColor(col.colorIndex),
     };
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isWide = constraints.maxWidth >= 960;
-        final isCompact = constraints.maxWidth < 700;
+    return CallbackShortcuts(
+      bindings: {
+        if (_batchMode)
+          const SingleActivator(LogicalKeyboardKey.escape): () => setState(() {
+            _batchMode = false;
+            _batchSelectedIds.clear();
+          }),
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 960;
+          final isCompact = constraints.maxWidth < 700;
 
-        return Column(
-          children: [
-            // Top Toolbar
-            Container(
-              color: palette.panelBg,
-              padding: EdgeInsets.fromLTRB(
-                isCompact ? 10 : 14,
-                8,
-                isCompact ? 10 : 14,
-                8,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (isWide)
-                        StudioTopPill(
-                          icon: Icons.view_sidebar_outlined,
-                          tooltip: zh ? '显示/隐藏分类栏' : 'Toggle Albums Rail',
-                          active: _showSidebar,
-                          onTap: () =>
-                              setState(() => _showSidebar = !_showSidebar),
-                        ),
-                      StudioSegment<int>(
-                        compact: true,
-                        items: [
-                          (
-                            value: 0,
-                            icon: Icons.folder_outlined,
-                            label: zh
-                                ? '本地 (${c.galleryItems.length})'
-                                : 'Local (${c.galleryItems.length})',
-                          ),
-                          (
-                            value: 1,
-                            icon: Icons.cloud_outlined,
-                            label: zh
-                                ? 'Drive (${c.cloudImages.length})'
-                                : 'Drive (${c.cloudImages.length})',
-                          ),
-                        ],
-                        selected: _sourceTab,
-                        onChanged: (v) {
-                          setState(() {
-                            _sourceTab = v;
-                            _selectedFolder = '';
-                            _batchMode = false;
-                            _batchSelectedIds.clear();
-                            _visibleCount = 60;
-                          });
-                          _resetGalleryScroll();
-                          if (v == 1 && c.drive.isConnected) {
-                            if (c.cloudImages.isEmpty &&
-                                !c.isLoadingCloudImages) {
-                              unawaited(c.refreshCloudImages(silent: true));
-                            } else {
-                              unawaited(
-                                c.checkCloudImagesForUpdates(
-                                  silent: true,
-                                  force: true,
-                                ),
-                              );
-                            }
-                          }
-                          _syncCloudAutoCheckTimer();
-                        },
-                      ),
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minWidth: isCompact ? 140 : 180,
-                          maxWidth: isCompact ? 220 : 250,
-                        ),
-                        child: TextField(
-                          controller: _searchCtrl,
-                          decoration: InputDecoration(
-                            prefixIcon: const Icon(
-                              Icons.search_rounded,
-                              size: 15,
-                            ),
-                            hintText: zh
-                                ? '搜文件名 / 提示词 / Seed...'
-                                : 'Search prompt, seed...',
-                            suffixIcon: _searchCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 14,
-                                    ),
-                                    onPressed: () {
-                                      _searchCtrl.clear();
-                                      setState(() {});
-                                    },
-                                  )
-                                : null,
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      ),
-                      // Sort Menu
-                      PopupMenuButton<GallerySortMode>(
-                        tooltip: zh ? '排序方式' : 'Sort',
-                        initialValue: _sortMode,
-                        onSelected: (m) => setState(() => _sortMode = m),
-                        itemBuilder: (_) => GallerySortMode.values
-                            .map(
-                              (m) => PopupMenuItem(
-                                value: m,
-                                child: Text(m.label(zh)),
-                              ),
-                            )
-                            .toList(),
-                        child: Container(
-                          height: 28,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          decoration: BoxDecoration(
-                            color: palette.inputBg,
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(color: palette.hairline),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.sort_rounded,
-                                size: 14,
-                                color: palette.mutedText,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                _sortMode.label(zh),
-                                style: const TextStyle(fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      // Group toggle: Flat vs By Date
-                      StudioTopPill(
-                        icon: _groupMode == GalleryGroupMode.byDate
-                            ? Icons.calendar_view_day_rounded
-                            : Icons.grid_view_rounded,
-                        label: _groupMode.label(zh),
-                        active: _groupMode == GalleryGroupMode.byDate,
-                        onTap: () => setState(() {
-                          _groupMode = _groupMode == GalleryGroupMode.flat
-                              ? GalleryGroupMode.byDate
-                              : GalleryGroupMode.flat;
-                        }),
-                      ),
-                      // Multi-select Batch Mode
-                      StudioTopPill(
-                        icon: Icons.checklist_rounded,
-                        label: _batchMode
-                            ? (zh ? '退出多选' : 'Done')
-                            : (zh ? '多选整理' : 'Select'),
-                        active: _batchMode,
-                        onTap: () => setState(() {
-                          _batchMode = !_batchMode;
-                          _batchSelectedIds.clear();
-                        }),
-                      ),
-                      if (!isCompact)
-                        StudioTopPill(
-                          icon: switch (_gridDensity) {
-                            0 => Icons.grid_on_rounded,
-                            2 => Icons.crop_portrait_rounded,
-                            _ => Icons.apps_rounded,
-                          },
-                          tooltip: zh ? '切换缩略图密度' : 'Grid Density',
-                          onTap: () => setState(
-                            () => _gridDensity = (_gridDensity + 1) % 3,
-                          ),
-                        ),
-                      if (!isCloud) ...[
-                        StudioTopPill(
-                          icon: Icons.refresh_rounded,
-                          tooltip: zh ? '刷新本地画廊' : 'Refresh',
-                          onTap: () {
-                            if (!c.isScanningGallery) {
-                              unawaited(c.refreshGallery());
-                              showStudioFeedback(
-                                context,
-                                zh ? '正在刷新本地画廊…' : 'Refreshing gallery…',
-                              );
-                            }
-                          },
-                        ),
-                        if (!DesktopPlatform.isMobile)
+          return Column(
+            children: [
+              // Top Toolbar
+              Container(
+                color: palette.panelBg,
+                padding: EdgeInsets.fromLTRB(
+                  isCompact ? 10 : 14,
+                  8,
+                  isCompact ? 10 : 14,
+                  8,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (isWide)
                           StudioTopPill(
-                            icon: Icons.folder_open_rounded,
-                            label: isCompact ? null : (zh ? '打开目录' : 'Folder'),
-                            tooltip: zh ? '打开本地存图目录' : 'Open Folder',
-                            onTap: () {
-                              if (c.effectiveSaveRootDir.isNotEmpty) {
+                            icon: Icons.view_sidebar_outlined,
+                            tooltip: zh ? '显示/隐藏分类栏' : 'Toggle Albums Rail',
+                            active: _showSidebar,
+                            onTap: () =>
+                                setState(() => _showSidebar = !_showSidebar),
+                          ),
+                        StudioSegment<int>(
+                          compact: true,
+                          items: [
+                            (
+                              value: 0,
+                              icon: Icons.folder_outlined,
+                              label: zh
+                                  ? '本地 (${c.galleryItems.length})'
+                                  : 'Local (${c.galleryItems.length})',
+                            ),
+                            (
+                              value: 1,
+                              icon: Icons.cloud_outlined,
+                              label: zh
+                                  ? 'Drive (${c.cloudImages.length})'
+                                  : 'Drive (${c.cloudImages.length})',
+                            ),
+                          ],
+                          selected: _sourceTab,
+                          onChanged: (v) {
+                            setState(() {
+                              _sourceTab = v;
+                              _selectedFolder = '';
+                              _batchMode = false;
+                              _batchSelectedIds.clear();
+                              _visibleCount = 60;
+                            });
+                            _resetGalleryScroll();
+                            if (v == 1 && c.drive.isConnected) {
+                              if (c.cloudImages.isEmpty &&
+                                  !c.isLoadingCloudImages) {
+                                unawaited(c.refreshCloudImages(silent: true));
+                              } else {
                                 unawaited(
-                                  PlatformOpener.openDirectory(
-                                    c.effectiveSaveRootDir,
+                                  c.checkCloudImagesForUpdates(
+                                    silent: true,
+                                    force: true,
                                   ),
+                                );
+                              }
+                            }
+                            _syncCloudAutoCheckTimer();
+                          },
+                        ),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minWidth: isCompact ? 140 : 180,
+                            maxWidth: isCompact ? 220 : 250,
+                          ),
+                          child: TextField(
+                            controller: _searchCtrl,
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(
+                                Icons.search_rounded,
+                                size: 15,
+                              ),
+                              hintText: zh
+                                  ? '搜文件名 / 提示词 / Seed...'
+                                  : 'Search prompt, seed...',
+                              suffixIcon: _searchCtrl.text.isNotEmpty
+                                  ? IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 14,
+                                      ),
+                                      onPressed: () {
+                                        _searchCtrl.clear();
+                                        setState(() {});
+                                      },
+                                    )
+                                  : null,
+                            ),
+                            onChanged: (_) => setState(() {}),
+                          ),
+                        ),
+                        // Sort Menu
+                        PopupMenuButton<GallerySortMode>(
+                          tooltip: zh ? '排序方式' : 'Sort',
+                          initialValue: _sortMode,
+                          onSelected: (m) => setState(() => _sortMode = m),
+                          itemBuilder: (_) => GallerySortMode.values
+                              .map(
+                                (m) => PopupMenuItem(
+                                  value: m,
+                                  child: Text(m.label(zh)),
+                                ),
+                              )
+                              .toList(),
+                          child: Container(
+                            height: 28,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            decoration: BoxDecoration(
+                              color: palette.inputBg,
+                              borderRadius: BorderRadius.circular(7),
+                              border: Border.all(color: palette.hairline),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.sort_rounded,
+                                  size: 14,
+                                  color: palette.mutedText,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  _sortMode.label(zh),
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        // Group toggle: Flat vs By Date
+                        StudioTopPill(
+                          icon: _groupMode == GalleryGroupMode.byDate
+                              ? Icons.calendar_view_day_rounded
+                              : Icons.grid_view_rounded,
+                          label: _groupMode.label(zh),
+                          active: _groupMode == GalleryGroupMode.byDate,
+                          onTap: () => setState(() {
+                            _groupMode = _groupMode == GalleryGroupMode.flat
+                                ? GalleryGroupMode.byDate
+                                : GalleryGroupMode.flat;
+                          }),
+                        ),
+                        // Multi-select Batch Mode
+                        StudioTopPill(
+                          icon: Icons.checklist_rounded,
+                          label: _batchMode
+                              ? (zh ? '退出多选' : 'Done')
+                              : (zh ? '多选整理' : 'Select'),
+                          active: _batchMode,
+                          onTap: () => setState(() {
+                            _batchMode = !_batchMode;
+                            _batchSelectedIds.clear();
+                          }),
+                        ),
+                        if (!isCompact)
+                          StudioTopPill(
+                            icon: switch (_gridDensity) {
+                              0 => Icons.grid_on_rounded,
+                              2 => Icons.crop_portrait_rounded,
+                              _ => Icons.apps_rounded,
+                            },
+                            tooltip: zh ? '切换缩略图密度' : 'Grid Density',
+                            onTap: () => setState(
+                              () => _gridDensity = (_gridDensity + 1) % 3,
+                            ),
+                          ),
+                        if (!isCloud) ...[
+                          StudioTopPill(
+                            icon: Icons.refresh_rounded,
+                            tooltip: zh ? '刷新本地画廊' : 'Refresh',
+                            onTap: () {
+                              if (!c.isScanningGallery) {
+                                unawaited(c.refreshGallery());
+                                showStudioFeedback(
+                                  context,
+                                  zh ? '正在刷新本地画廊…' : 'Refreshing gallery…',
                                 );
                               }
                             },
                           ),
-                      ] else ...[
-                        StudioTopPill(
-                          icon: Icons.refresh_rounded,
-                          label:
-                              (c.isLoadingCloudImages ||
-                                  c.isCheckingCloudUpdates)
-                              ? (zh ? '检测中...' : 'Checking...')
-                              : (isCompact ? null : (zh ? '刷新云端' : 'Refresh')),
-                          tooltip: zh
-                              ? '增量检测并刷新 Google Drive（未变动图片不重载）'
-                              : 'Incremental Drive Refresh',
-                          onTap: () async {
-                            if (!c.drive.isConnected ||
-                                c.isLoadingCloudImages ||
-                                c.isCheckingCloudUpdates) {
-                              return;
-                            }
-                            try {
-                              final diff = await c.checkCloudImagesForUpdates(
-                                silent: false,
-                                force: true,
-                              );
-                              if (!context.mounted) return;
-                              if (!diff.hasChanges) {
-                                showStudioFeedback(
-                                  context,
-                                  zh
-                                      ? '云端图库已是最新（无变动）'
-                                      : 'Cloud gallery is already up to date',
-                                );
-                              } else {
-                                final parts = <String>[
-                                  if (diff.added > 0)
-                                    zh
-                                        ? '新增 ${diff.added} 张'
-                                        : '+${diff.added}',
-                                  if (diff.updated > 0)
-                                    zh
-                                        ? '更新 ${diff.updated} 张'
-                                        : '~${diff.updated}',
-                                  if (diff.removed > 0)
-                                    zh
-                                        ? '移除 ${diff.removed} 张'
-                                        : '-${diff.removed}',
-                                ];
-                                showStudioFeedback(
-                                  context,
-                                  zh
-                                      ? '云端图库已增量更新：${parts.join(" · ")}'
-                                      : 'Cloud updated: ${parts.join(", ")}',
-                                );
-                              }
-                            } catch (e) {
-                              if (!context.mounted) return;
-                              showStudioFeedback(context, e.toString());
-                            }
-                          },
-                        ),
-                        if (c.drive.isConnected)
-                          FilledButton.tonalIcon(
-                            onPressed: c.isSyncingCloudImages
-                                ? null
-                                : () async {
-                                    try {
-                                      final n = await c
-                                          .syncCloudImagesToLocal();
-                                      if (!context.mounted) return;
-                                      showStudioFeedback(
-                                        context,
-                                        n > 0
-                                            ? (zh
-                                                  ? '已下载 $n 张云端图片到本地画廊${n == 40 ? '，可再次点击下载下一批' : ''}'
-                                                  : 'Downloaded $n cloud image(s) locally${n == 40 ? '. Click again for the next batch.' : ''}')
-                                            : (zh
-                                                  ? '云端图片均已同步到本地'
-                                                  : 'Cloud images are already synced locally'),
-                                      );
-                                    } catch (e) {
-                                      if (!context.mounted) return;
-                                      showStudioFeedback(context, e.toString());
-                                    }
-                                  },
-                            icon: c.isSyncingCloudImages
-                                ? const SizedBox(
-                                    width: 13,
-                                    height: 13,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
+                          if (!DesktopPlatform.isMobile)
+                            StudioTopPill(
+                              icon: Icons.folder_open_rounded,
+                              label: isCompact
+                                  ? null
+                                  : (zh ? '打开目录' : 'Folder'),
+                              tooltip: zh ? '打开本地存图目录' : 'Open Folder',
+                              onTap: () {
+                                if (c.effectiveSaveRootDir.isNotEmpty) {
+                                  unawaited(
+                                    PlatformOpener.openDirectory(
+                                      c.effectiveSaveRootDir,
                                     ),
-                                  )
-                                : const Icon(Icons.download_rounded, size: 15),
-                            label: Text(
-                              isCompact
-                                  ? (zh ? '同步到本地' : 'Sync')
-                                  : (zh ? '批量下载到本地' : 'Sync to Local'),
+                                  );
+                                }
+                              },
                             ),
+                        ] else ...[
+                          StudioTopPill(
+                            icon: Icons.refresh_rounded,
+                            label:
+                                (c.isLoadingCloudImages ||
+                                    c.isCheckingCloudUpdates)
+                                ? (zh ? '检测中...' : 'Checking...')
+                                : (isCompact
+                                      ? null
+                                      : (zh ? '刷新云端' : 'Refresh')),
+                            tooltip: zh
+                                ? '增量检测并刷新 Google Drive（未变动图片不重载）'
+                                : 'Incremental Drive Refresh',
+                            onTap: () async {
+                              if (!c.drive.isConnected ||
+                                  c.isLoadingCloudImages ||
+                                  c.isCheckingCloudUpdates) {
+                                return;
+                              }
+                              try {
+                                final diff = await c.checkCloudImagesForUpdates(
+                                  silent: false,
+                                  force: true,
+                                );
+                                if (!context.mounted) return;
+                                if (!diff.hasChanges) {
+                                  showStudioFeedback(
+                                    context,
+                                    zh
+                                        ? '云端图库已是最新（无变动）'
+                                        : 'Cloud gallery is already up to date',
+                                  );
+                                } else {
+                                  final parts = <String>[
+                                    if (diff.added > 0)
+                                      zh
+                                          ? '新增 ${diff.added} 张'
+                                          : '+${diff.added}',
+                                    if (diff.updated > 0)
+                                      zh
+                                          ? '更新 ${diff.updated} 张'
+                                          : '~${diff.updated}',
+                                    if (diff.removed > 0)
+                                      zh
+                                          ? '移除 ${diff.removed} 张'
+                                          : '-${diff.removed}',
+                                  ];
+                                  showStudioFeedback(
+                                    context,
+                                    zh
+                                        ? '云端图库已增量更新：${parts.join(" · ")}'
+                                        : 'Cloud updated: ${parts.join(", ")}',
+                                  );
+                                }
+                              } catch (e) {
+                                if (!context.mounted) return;
+                                showStudioFeedback(context, e.toString());
+                              }
+                            },
                           ),
-                      ],
-                      FilledButton.tonalIcon(
-                        onPressed: _inspectExternalPng,
-                        icon: const Icon(Icons.image_search_outlined, size: 15),
-                        label: Text(
-                          isCompact
-                              ? (zh ? 'PNG 导参' : 'Import PNG')
-                              : (zh ? '外部 PNG 读图导参' : 'Import External PNG'),
-                          style: const TextStyle(fontSize: 12),
+                          if (c.drive.isConnected)
+                            FilledButton.tonalIcon(
+                              onPressed: c.isSyncingCloudImages
+                                  ? null
+                                  : () async {
+                                      try {
+                                        final n = await c
+                                            .syncCloudImagesToLocal();
+                                        if (!context.mounted) return;
+                                        showStudioFeedback(
+                                          context,
+                                          n > 0
+                                              ? (zh
+                                                    ? '已下载 $n 张云端图片到本地画廊${n == 40 ? '，可再次点击下载下一批' : ''}'
+                                                    : 'Downloaded $n cloud image(s) locally${n == 40 ? '. Click again for the next batch.' : ''}')
+                                              : (zh
+                                                    ? '云端图片均已同步到本地'
+                                                    : 'Cloud images are already synced locally'),
+                                        );
+                                      } catch (e) {
+                                        if (!context.mounted) return;
+                                        showStudioFeedback(
+                                          context,
+                                          e.toString(),
+                                        );
+                                      }
+                                    },
+                              icon: c.isSyncingCloudImages
+                                  ? const SizedBox(
+                                      width: 13,
+                                      height: 13,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.download_rounded,
+                                      size: 15,
+                                    ),
+                              label: Text(
+                                isCompact
+                                    ? (zh ? '同步到本地' : 'Sync')
+                                    : (zh ? '批量下载到本地' : 'Sync to Local'),
+                              ),
+                            ),
+                        ],
+                        FilledButton.tonalIcon(
+                          onPressed: _inspectExternalPng,
+                          icon: const Icon(
+                            Icons.image_search_outlined,
+                            size: 15,
+                          ),
+                          label: Text(
+                            isCompact
+                                ? (zh ? 'PNG 导参' : 'Import PNG')
+                                : (zh ? '外部 PNG 读图导参' : 'Import External PNG'),
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  // Compact / Mobile Horizontal Category & Folder Strip
-                  if (!isWide) ...[
-                    const SizedBox(height: 8),
-                    _buildCompactCategoryStrip(
-                      context,
-                      c,
-                      zh,
-                      activeFolders: activeFolders,
-                      counts: collectionCounts,
+                      ],
                     ),
-                  ],
-                ],
-              ),
-            ),
-            Container(height: 1, color: palette.hairline),
-            Expanded(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (isWide && _showSidebar) ...[
-                    SizedBox(
-                      width: 214,
-                      child: _buildCategorySidebar(
+                    // Compact / Mobile Horizontal Category & Folder Strip
+                    if (!isWide) ...[
+                      const SizedBox(height: 8),
+                      _buildCompactCategoryStrip(
                         context,
                         c,
                         zh,
-                        isCloud: isCloud,
                         activeFolders: activeFolders,
                         counts: collectionCounts,
                       ),
-                    ),
-                    Container(width: 1, color: palette.hairline),
+                    ],
                   ],
-                  Expanded(
-                    child: isCloud
-                        ? _buildCloudGalleryBody(
-                            context,
-                            c,
-                            zh,
-                            query,
-                            colColorById: colColorById,
-                            showSideInspector: constraints.maxWidth >= 1080,
-                          )
-                        : _buildLocalGalleryBody(
-                            context,
-                            c,
-                            zh,
-                            query,
-                            colColorById: colColorById,
-                            showSideInspector: constraints.maxWidth >= 1080,
-                          ),
-                  ),
-                ],
+                ),
               ),
-            ),
-          ],
-        );
-      },
+              Container(height: 1, color: palette.hairline),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isWide && _showSidebar) ...[
+                      SizedBox(
+                        width: 214,
+                        child: _buildCategorySidebar(
+                          context,
+                          c,
+                          zh,
+                          isCloud: isCloud,
+                          activeFolders: activeFolders,
+                          counts: collectionCounts,
+                        ),
+                      ),
+                      Container(width: 1, color: palette.hairline),
+                    ],
+                    Expanded(
+                      child: isCloud
+                          ? _buildCloudGalleryBody(
+                              context,
+                              c,
+                              zh,
+                              query,
+                              colColorById: colColorById,
+                              showSideInspector: constraints.maxWidth >= 1080,
+                            )
+                          : _buildLocalGalleryBody(
+                              context,
+                              c,
+                              zh,
+                              query,
+                              colColorById: colColorById,
+                              showSideInspector: constraints.maxWidth >= 1080,
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -2019,6 +2052,7 @@ class _GalleryPageState extends State<GalleryPage> {
                       (ctx, i) =>
                           buildTile(entry.value[i].item, entry.value[i].idx),
                       childCount: entry.value.length,
+                      addAutomaticKeepAlives: false,
                     ),
                   ),
                 ),
@@ -2175,6 +2209,7 @@ class _GalleryPageState extends State<GalleryPage> {
                     : () async {
                         try {
                           await c.connectGoogleDrive();
+                          if (mounted) _syncCloudAutoCheckTimer();
                         } catch (e) {
                           if (!context.mounted) return;
                           showStudioFeedback(context, e.toString());
@@ -2363,6 +2398,7 @@ class _GalleryPageState extends State<GalleryPage> {
                       (ctx, i) =>
                           buildTile(entry.value[i].item, entry.value[i].idx),
                       childCount: entry.value.length,
+                      addAutomaticKeepAlives: false,
                     ),
                   ),
                 ),
@@ -2674,11 +2710,16 @@ class _GalleryPageState extends State<GalleryPage> {
                   onSecondaryTapUp: (d) => showMenu(d.globalPosition),
                   onLongPressStart: (d) => showMenu(d.globalPosition),
                   child: InteractiveViewer(
+                    key: ValueKey(item.path),
                     maxScale: 4,
                     child: Image.file(
                       File(item.path),
                       fit: BoxFit.contain,
+                      cacheWidth: 1024,
                       filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => const Center(
+                        child: Icon(Icons.broken_image_outlined, size: 32),
+                      ),
                       frameBuilder: (ctx, child, frame, wasSync) {
                         if (wasSync) return child;
                         return AnimatedOpacity(
@@ -2817,6 +2858,7 @@ class _GalleryPageState extends State<GalleryPage> {
                     onSecondaryTapUp: (d) => showMenu(d.globalPosition),
                     onLongPressStart: (d) => showMenu(d.globalPosition),
                     child: InteractiveViewer(
+                      key: ValueKey('cloud-full-${item.id}'),
                       maxScale: 4,
                       child: Image.memory(
                         fullBytes,
@@ -2837,6 +2879,7 @@ class _GalleryPageState extends State<GalleryPage> {
                           onSecondaryTapUp: (d) => showMenu(d.globalPosition),
                           onLongPressStart: (d) => showMenu(d.globalPosition),
                           child: InteractiveViewer(
+                            key: ValueKey('cloud-thumb-${item.id}'),
                             maxScale: 4,
                             child: Image.memory(
                               preview,
@@ -3940,6 +3983,8 @@ class _ZoomableSlide extends StatefulWidget {
 class _ZoomableSlideState extends State<_ZoomableSlide> {
   final TransformationController _ctrl = TransformationController();
   double _scale = 1.0;
+  Size _viewport = Size.zero;
+  Offset? _lastTap;
 
   @override
   void dispose() {
@@ -3947,11 +3992,36 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
     super.dispose();
   }
 
-  void setScale(double next) {
+  void setScale(double next, {Offset? focalPoint}) {
     final clamped = next.clamp(1.0, 6.0);
-    _ctrl.value = clamped <= 1.01
-        ? Matrix4.identity()
-        : Matrix4.diagonal3Values(clamped, clamped, 1.0);
+    if (clamped <= 1.01) {
+      _ctrl.value = Matrix4.identity();
+      setState(() => _scale = 1.0);
+      widget.onScaleChanged(1.0);
+      return;
+    }
+    final focal =
+        focalPoint ??
+        (_viewport.isEmpty
+            ? Offset.zero
+            : Offset(_viewport.width / 2, _viewport.height / 2));
+    final current = _ctrl.value;
+    final curScale = current.getMaxScaleOnAxis().clamp(1.0, 6.0);
+    final curTx = current.getTranslation().x;
+    final curTy = current.getTranslation().y;
+    final sceneX = (focal.dx - curTx) / curScale;
+    final sceneY = (focal.dy - curTy) / curScale;
+    var tx = focal.dx - sceneX * clamped;
+    var ty = focal.dy - sceneY * clamped;
+    if (!_viewport.isEmpty) {
+      final minTx = _viewport.width * (1.0 - clamped);
+      final minTy = _viewport.height * (1.0 - clamped);
+      tx = tx.clamp(minTx, 0.0);
+      ty = ty.clamp(minTy, 0.0);
+    }
+    _ctrl.value = Matrix4.identity()
+      ..translateByDouble(tx, ty, 0.0, 1.0)
+      ..scaleByDouble(clamped, clamped, 1.0, 1.0);
     setState(() => _scale = clamped);
     widget.onScaleChanged(_scale);
   }
@@ -3962,36 +4032,42 @@ class _ZoomableSlideState extends State<_ZoomableSlide> {
     if (_scale > 1.2) {
       resetZoom();
     } else {
-      setScale(2.5);
+      setScale(2.5, focalPoint: _lastTap);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onDoubleTap: _toggleDoubleTap,
-      onSecondaryTapUp: (d) => widget.onMenu(d.globalPosition),
-      onLongPressStart: (d) => widget.onMenu(d.globalPosition),
-      child: InteractiveViewer(
-        transformationController: _ctrl,
-        minScale: 1.0,
-        maxScale: 6.0,
-        panEnabled: _scale > 1.02,
-        onInteractionUpdate: (_) {
-          final s = _ctrl.value.getMaxScaleOnAxis();
-          if ((s - _scale).abs() > 0.01) {
-            setState(() => _scale = s);
-            widget.onScaleChanged(s);
-          }
-        },
-        onInteractionEnd: (_) {
-          final s = _ctrl.value.getMaxScaleOnAxis();
-          if (s < 1.02) {
-            resetZoom();
-          }
-        },
-        child: Center(child: widget.child),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _viewport = constraints.biggest;
+        return GestureDetector(
+          onDoubleTapDown: (d) => _lastTap = d.localPosition,
+          onDoubleTap: _toggleDoubleTap,
+          onSecondaryTapUp: (d) => widget.onMenu(d.globalPosition),
+          onLongPressStart: (d) => widget.onMenu(d.globalPosition),
+          child: InteractiveViewer(
+            transformationController: _ctrl,
+            minScale: 1.0,
+            maxScale: 6.0,
+            panEnabled: _scale > 1.02,
+            onInteractionUpdate: (_) {
+              final s = _ctrl.value.getMaxScaleOnAxis();
+              if ((s - _scale).abs() > 0.01) {
+                setState(() => _scale = s);
+                widget.onScaleChanged(s);
+              }
+            },
+            onInteractionEnd: (_) {
+              final s = _ctrl.value.getMaxScaleOnAxis();
+              if (s < 1.02) {
+                resetZoom();
+              }
+            },
+            child: Center(child: widget.child),
+          ),
+        );
+      },
     );
   }
 }
@@ -4009,6 +4085,8 @@ class _SwipeableLightboxShell extends StatefulWidget {
     required this.bottomActionsFor,
     required this.onPageChanged,
     required this.onMenu,
+    this.onToggleFavorite,
+    this.onDelete,
   });
 
   final int itemCount;
@@ -4020,6 +4098,8 @@ class _SwipeableLightboxShell extends StatefulWidget {
   final List<Widget> Function(BuildContext context, int index) bottomActionsFor;
   final ValueChanged<int> onPageChanged;
   final void Function(int index, Offset position) onMenu;
+  final ValueChanged<int>? onToggleFavorite;
+  final ValueChanged<int>? onDelete;
 
   @override
   State<_SwipeableLightboxShell> createState() =>
@@ -4096,10 +4176,29 @@ class _SwipeableLightboxShellState extends State<_SwipeableLightboxShell> {
             _goTo(safeIdx + 1),
         const SingleActivator(LogicalKeyboardKey.equal): () =>
             _slideKeys[safeIdx]?.currentState?.setScale(_currentScale * 1.25),
+        const SingleActivator(LogicalKeyboardKey.equal, shift: true): () =>
+            _slideKeys[safeIdx]?.currentState?.setScale(_currentScale * 1.25),
+        const SingleActivator(LogicalKeyboardKey.numpadAdd): () =>
+            _slideKeys[safeIdx]?.currentState?.setScale(_currentScale * 1.25),
         const SingleActivator(LogicalKeyboardKey.minus): () =>
+            _slideKeys[safeIdx]?.currentState?.setScale(_currentScale / 1.25),
+        const SingleActivator(LogicalKeyboardKey.numpadSubtract): () =>
             _slideKeys[safeIdx]?.currentState?.setScale(_currentScale / 1.25),
         const SingleActivator(LogicalKeyboardKey.digit0): () =>
             _slideKeys[safeIdx]?.currentState?.resetZoom(),
+        const SingleActivator(LogicalKeyboardKey.numpad0): () =>
+            _slideKeys[safeIdx]?.currentState?.resetZoom(),
+        const SingleActivator(LogicalKeyboardKey.space): () =>
+            _slideKeys[safeIdx]?.currentState?.resetZoom(),
+        if (widget.onToggleFavorite != null)
+          const SingleActivator(LogicalKeyboardKey.keyF): () =>
+              widget.onToggleFavorite!(safeIdx),
+        if (widget.onDelete != null)
+          const SingleActivator(LogicalKeyboardKey.delete): () =>
+              widget.onDelete!(safeIdx),
+        if (widget.onDelete != null)
+          const SingleActivator(LogicalKeyboardKey.backspace): () =>
+              widget.onDelete!(safeIdx),
       },
       child: Focus(
         autofocus: true,
@@ -4571,6 +4670,23 @@ class _LocalImageLightboxState
           final item = _items[i];
           widget.onMenu(context, item, position, () => _delete(item));
         },
+        onToggleFavorite: (i) {
+          final item = _items[i];
+          final isFav =
+              c.galleryItems
+                  .where((e) => e.path == item.path)
+                  .firstOrNull
+                  ?.isFavorite ??
+              item.isFavorite;
+          c.toggleFavoriteImage(item.path);
+          showStudioFeedback(
+            context,
+            isFav
+                ? (zh ? '已取消收藏' : 'Unfavorited')
+                : (zh ? '已加入收藏' : 'Favorited'),
+          );
+        },
+        onDelete: (i) => _delete(_items[i]),
         subtitleFor: (i) =>
             '${_items[i].folderName} · ${(_items[i].fileSize / 1024).round()} KB',
         slideBuilder: (ctx, i) => Image.file(
@@ -4792,6 +4908,8 @@ class _CloudImageLightboxState
           final item = _items[i];
           widget.onMenu(context, item, position, () => _delete(item));
         },
+        onToggleFavorite: (i) => c.toggleCloudFavorite(_items[i]),
+        onDelete: (i) => _delete(_items[i]),
         subtitleFor: (i) {
           final item = _items[i];
           final hasBytes = c.cachedCloudImageBytes(item.id) != null;
@@ -4834,6 +4952,13 @@ class _CloudImageLightboxState
                     headers: c.drive.accessToken.isNotEmpty
                         ? {'Authorization': 'Bearer ${c.drive.accessToken}'}
                         : null,
+                    errorBuilder: (_, _, _) => const Center(
+                      child: Icon(
+                        Icons.broken_image_outlined,
+                        size: 36,
+                        color: Colors.white54,
+                      ),
+                    ),
                   ),
                 if (loading)
                   Positioned(
@@ -4887,7 +5012,7 @@ class _CloudImageLightboxState
                   ? Icons.favorite_rounded
                   : Icons.favorite_border_rounded,
               color: fav ? Colors.pinkAccent : Colors.white,
-              label: fav ? (zh ? '已收藏' : 'Favd') : (zh ? '收藏' : 'Fav'),
+              label: fav ? (zh ? '已收藏' : 'Favorited') : (zh ? '收藏' : 'Fav'),
               onTap: () => c.toggleCloudFavorite(item),
             ),
             _LightboxDockButton(

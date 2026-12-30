@@ -86,11 +86,10 @@ class StoryScriptRunner {
               : (lower.contains('unsupported')
                     ? (zh ? '使用了不支持的接口' : 'used an unsupported API')
                     : (zh ? '运行出错' : 'failed')));
-    final stageLabel = zh ? stage : stage;
     return NovelAiTextException(
       zh
-          ? '写作脚本「$name」$stageLabel$kind。请检查脚本，或停用后重试。'
-          : 'Script "$name" $kind during $stageLabel. Check or disable it and retry.',
+          ? '写作脚本「$name」$stage$kind。请检查脚本，或停用后重试。'
+          : 'Script "$name" $kind during $stage. Check or disable it and retry.',
     );
   }
 
@@ -129,7 +128,7 @@ class StoryScriptRunner {
             // hook and a more generous cold-start timeout on mobile devices.
             compiler = await JsRuntime.spawn(
               options: _runtimeOptions.copyWith(
-                maxStackSize: 640 * 1024,
+                maxStackSize: 512 * 1024,
                 timeout: _compileDeadline,
               ),
             );
@@ -175,29 +174,31 @@ class StoryScriptRunner {
     } finally {
       await compiler?.dispose();
     }
-    await _dispatch('onScriptsLoaded', {});
-    if (action != null) {
-      final result = await _dispatch('onTextAdventureInput', {
-        'inputText': action.trim(),
-        'rawInputText': action,
-        'mode': 'action',
-      });
-      if (result['inputText'] is! String ||
-          !const ['action', 'dialogue', 'story'].contains(result['mode'])) {
-        throw _error;
-      }
-      adventureInput = result['inputText'];
-      adventureMode = result['mode'];
-    }
-    await _dispatch('onGenerationRequested', {'scriptInitiated': false});
     try {
+      await _dispatch('onScriptsLoaded', {});
+      if (action != null) {
+        final result = await _dispatch('onTextAdventureInput', {
+          'inputText': action.trim(),
+          'rawInputText': action,
+          'mode': 'action',
+        });
+        if (result['inputText'] is! String ||
+            !const ['action', 'dialogue', 'story'].contains(result['mode'])) {
+          throw _error;
+        }
+        adventureInput = result['inputText'];
+        adventureMode = result['mode'];
+      }
+      await _dispatch('onGenerationRequested', {'scriptInitiated': false});
       for (final js in _workers) {
         final json = await js
             .evaluate('JSON.stringify(Array.from(callbacks.keys()))')
             .timeout(_deadline);
         _registered.addAll((jsonDecode(json as String) as List).cast<String>());
       }
-    } catch (_) {
+    } catch (e) {
+      await dispose();
+      if (e is NovelAiTextException) rethrow;
       throw _error;
     }
   }

@@ -405,7 +405,7 @@ void main() {
           await tester.pumpAndSettle();
           final centers = <double>[];
           for (var i = 0; i < 2; i++) {
-            final card = find.byKey(ValueKey('role-$i-2'));
+            final card = find.byKey(ValueKey('role-$i'));
             final remove = find.descendant(
               of: card,
               matching: find.widgetWithIcon(IconButton, Icons.close_rounded),

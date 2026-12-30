@@ -47,7 +47,12 @@ class _GltfReader {
         };
         if (!value.isFinite) throw const FormatException();
         if (a['normalized'] == true) {
-          return value / (type == 5121 ? 255 : 65535);
+          return switch (type) {
+            5120 => (value / 127.0).clamp(-1.0, 1.0),
+            5121 => value / 255.0,
+            5122 => (value / 32767.0).clamp(-1.0, 1.0),
+            _ => value / 65535.0,
+          };
         }
         return value;
       });
@@ -170,7 +175,9 @@ class _GltfReader {
             ? accessor(attr['WEIGHTS_0'], 4, limit: count)
             : null;
         for (int i = 0; i < count; i++) {
-          final v = m.transformed3(Vector3.array(pos(i)));
+          final rawPos = Vector3.array(pos(i));
+          // Per glTF 2.0 §3.7.3.2, a skinned mesh ignores its node transform.
+          final v = rigged ? rawPos : m.transformed3(rawPos);
           final js = joint?.call(i);
           final ws = weights?.call(i);
           model._vertex(v, [

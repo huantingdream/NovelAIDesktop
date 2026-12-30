@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -153,6 +154,47 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
   double _noise = 0;
   String? _error;
   static const _levels = [(.2, 0.0), (.4, 0.0), (.5, 0.0), (.6, 0.0), (.7, .1)];
+
+  bool get _hasUnsavedEdits =>
+      _paint.hasEdits ||
+      _expand.hasEdits ||
+      _prompt.text != _draft.prompt ||
+      _negative.text != _draft.negativePrompt;
+
+  Future<void> _requestClose() async {
+    if (_busy) return;
+    if (!_hasUnsavedEdits) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(c.strings.t('放弃本次编辑？', 'Discard edits?')),
+        content: Text(
+          c.strings.t(
+            '当前蒙版、扩图边距或提示词改动尚未应用。',
+            'Your painted mask, outpaint margins, or prompt edits have not been applied.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(c.strings.t('继续编辑', 'Keep editing')),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(c.strings.t('放弃并关闭', 'Discard')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) Navigator.of(context).pop();
+  }
 
   @override
   void dispose() {
@@ -594,7 +636,7 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
               IconButton(
                 tooltip: t('关闭', 'Close'),
                 icon: const Icon(Icons.close_rounded, size: 18),
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _requestClose,
               ),
             ],
           ),
@@ -650,7 +692,12 @@ class _ImageToolsDialogState extends State<ImageToolsDialog> {
     final p = StudioPalette.of(context);
     final keys = ShortcutBindings(c.workflow.shortcuts);
     return PopScope(
-      canPop: !_busy,
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_busy) {
+          unawaited(_requestClose());
+        }
+      },
       child: CallbackShortcuts(
         bindings: {keys.activator(ShortcutAction.submit): _run},
         child: Focus(

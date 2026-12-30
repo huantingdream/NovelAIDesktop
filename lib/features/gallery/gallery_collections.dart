@@ -91,28 +91,31 @@ Future<void> showCollectionEditor(
                     runSpacing: 8,
                     children: [
                       for (var i = 0; i < _kCollectionColors.length; i++)
-                        GestureDetector(
-                          onTap: () => setS(() => colorIndex = i),
-                          child: Container(
-                            width: 28,
-                            height: 28,
-                            decoration: BoxDecoration(
-                              color: _kCollectionColors[i],
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: colorIndex == i
-                                    ? Colors.white
-                                    : Colors.transparent,
-                                width: 2.5,
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => setS(() => colorIndex = i),
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              decoration: BoxDecoration(
+                                color: _kCollectionColors[i],
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: colorIndex == i
+                                      ? Colors.white
+                                      : Colors.transparent,
+                                  width: 2.5,
+                                ),
                               ),
+                              child: colorIndex == i
+                                  ? const Icon(
+                                      Icons.check_rounded,
+                                      size: 16,
+                                      color: Colors.white,
+                                    )
+                                  : null,
                             ),
-                            child: colorIndex == i
-                                ? const Icon(
-                                    Icons.check_rounded,
-                                    size: 16,
-                                    color: Colors.white,
-                                  )
-                                : null,
                           ),
                         ),
                     ],

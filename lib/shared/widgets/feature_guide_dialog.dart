@@ -456,8 +456,8 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       _Section.settings,
       '生图启动默认项',
       'Image generation defaults',
-      '在「外观与语言」选默认模型和画幅，展开「更多生成参数」调步数、CFG、采样器和张数等。可使用当前创作参数或恢复初始默认。自动保存后下次启动生效，点「应用到当前创作」可立即使用。不会保存提示词、角色、种子或图片。',
-      'In Appearance, choose the default model and size. Expand more settings for steps, CFG, sampler and batch size. Copy the current Studio settings or restore defaults. Changes apply at next launch, or apply them to Studio now. Prompts, characters, seeds and images are excluded.',
+      '在「操作与快捷键」选默认模型和画幅，展开「更多生成参数」调步数、CFG、采样器和张数等。可使用当前创作参数或恢复初始默认。自动保存后下次启动生效，点「应用到当前创作」可立即使用。不会保存提示词、角色、种子或图片。',
+      'In Workflow & Keys, choose the default model and size. Expand more settings for steps, CFG, sampler and batch size. Copy the current Studio settings or restore defaults. Changes apply at next launch, or apply them to Studio now. Prompts, characters, seeds and images are excluded.',
     ),
     const _Topic(
       _Section.settings,
@@ -478,7 +478,7 @@ List<_Topic> _topics(Map<String, String> shortcuts) {
       '启动与缓存',
       'Startup and cache',
       '在「外观与语言」控制登录系统后自动启动和最小化。缓存管理可调整解码图片内存和磁盘上限。清理缓存不影响原图、词库或草稿，重新编码风格图可能产生费用。这些设置只作用于本机。',
-      'Appearance controls launch at login and minimized startup. Set memory and disk limits in Workflow. Clearing the cache keeps original images, library and drafts. Vibes may need paid re-encoding. These preferences are local.',
+      'Appearance controls launch at login and minimized startup. Set memory and disk limits in Network & Backup. Clearing the cache keeps original images, library and drafts. Vibes may need paid re-encoding. These preferences are local.',
     ),
     const _Topic(
       _Section.settings,

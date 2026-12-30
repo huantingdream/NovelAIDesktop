@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import 'credential_vault.dart';
+import 'file_ops.dart';
 
 class StateReadFailure implements Exception {
   const StateReadFailure({
@@ -97,7 +98,7 @@ class StateJournal {
     try {
       await tmp.writeAsString(data, flush: true);
       await beforeRename?.call();
-      await tmp.rename(file.path);
+      await renameFileWithRetry(tmp, file.path);
     } finally {
       if (await tmp.exists()) await tmp.delete();
     }

@@ -83,10 +83,16 @@ extension CredentialTransfer on AppController {
     }
     final obj = await CredentialVault.decryptTransfer(file, password);
     final token = (obj['novelAiToken'] as String? ?? '').trim();
-    final profiles = (obj['aiProfiles'] as List)
-        .map((e) => AiProfile.fromJson(e as Map<String, dynamic>))
-        .toList();
-    for (final profile in profiles) {
+    final rawProfiles = obj['aiProfiles'];
+    if (rawProfiles is! List) throw const VaultUnavailable();
+    final profiles = <AiProfile>[];
+    for (final entry in rawProfiles) {
+      if (entry is! Map<String, dynamic>) throw const VaultUnavailable();
+      final parsed = AiProfile.fromJson(entry);
+      final normalizedBase = parsed.baseUrl.trim().isEmpty
+          ? AiPromptService.normalizeBaseUrl('', parsed.protocol)
+          : parsed.baseUrl.trim();
+      final profile = parsed.copyWith(baseUrl: normalizedBase);
       final url = Uri.tryParse(profile.baseUrl);
       if (profile.id.isEmpty ||
           profile.apiKey.isEmpty ||
@@ -96,6 +102,7 @@ extension CredentialTransfer on AppController {
           url.userInfo.isNotEmpty) {
         throw const VaultUnavailable();
       }
+      profiles.add(profile);
     }
     if (!current() || (profiles.isEmpty && token.isEmpty)) {
       throw const VaultUnavailable();

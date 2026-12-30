@@ -403,7 +403,7 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
                         Positioned(
                           left: 8,
                           right: 8,
-                          bottom: 8,
+                          bottom: 44,
                           child: Material(
                             color: Theme.of(context).colorScheme.inverseSurface,
                             borderRadius: BorderRadius.circular(8),
@@ -423,6 +423,7 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
                                   ),
                                 ),
                                 IconButton(
+                                  tooltip: t('关闭提示', 'Dismiss'),
                                   onPressed: () =>
                                       refresh(() => message = null),
                                   icon: Icon(

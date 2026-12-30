@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/services.dart';
 
 enum ProxyMode {
@@ -443,37 +445,48 @@ class _NovelAiHttpOverrides extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(context);
+    final attemptedProxyCreds = <String>{};
     client.findProxy = (Uri uri) {
       NetworkProxyManager._maybeRefreshSystemProxyInBackground();
       return NetworkProxyManager.resolveProxyDirective(uri);
     };
-    client.authenticateProxy =
-        (String host, int port, String scheme, String? realm) async {
-          final cfg = NetworkProxyManager.config;
-          final candidates = <ParsedProxyEndpoint?>[
-            if (cfg.mode == ProxyMode.custom)
-              NetworkProxyManager.tryParseProxyEndpoint(cfg.customUrl),
-            if (cfg.mode == ProxyMode.system)
-              NetworkProxyManager.systemSnapshot.httpsProxy,
-            if (cfg.mode == ProxyMode.system)
-              NetworkProxyManager.systemSnapshot.httpProxy,
-          ];
-          for (final ep in candidates) {
-            if (ep != null &&
-                ep.hasCredentials &&
-                ep.host.toLowerCase() == host.toLowerCase() &&
-                ep.port == port) {
-              client.addProxyCredentials(
-                host,
-                port,
-                realm ?? '',
-                HttpClientBasicCredentials(ep.username, ep.password),
-              );
-              return true;
-            }
+    client
+        .authenticateProxy = (String host, int port, String scheme, String? realm) async {
+      final cfg = NetworkProxyManager.config;
+      final candidates = <ParsedProxyEndpoint?>[
+        if (cfg.mode == ProxyMode.custom)
+          NetworkProxyManager.tryParseProxyEndpoint(cfg.customUrl),
+        if (cfg.mode == ProxyMode.system)
+          NetworkProxyManager.systemSnapshot.httpsProxy,
+        if (cfg.mode == ProxyMode.system)
+          NetworkProxyManager.systemSnapshot.httpProxy,
+      ];
+      for (final ep in candidates) {
+        if (ep != null &&
+            ep.hasCredentials &&
+            ep.host.toLowerCase() == host.toLowerCase() &&
+            ep.port == port) {
+          final attemptKey = sha256
+              .convert(
+                utf8.encode(
+                  '${host.toLowerCase()}:$port:${realm ?? ''}:${ep.username}:${ep.password}',
+                ),
+              )
+              .toString();
+          if (!attemptedProxyCreds.add(attemptKey)) {
+            return false;
           }
-          return false;
-        };
+          client.addProxyCredentials(
+            host,
+            port,
+            realm ?? '',
+            HttpClientBasicCredentials(ep.username, ep.password),
+          );
+          return true;
+        }
+      }
+      return false;
+    };
     return client;
   }
 }

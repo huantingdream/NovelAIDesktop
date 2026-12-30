@@ -28,7 +28,8 @@ class GoogleDriveService {
     Future<void> Function(Duration)? sleep,
     this.maxRateLimitRetries = 3,
     Random? random,
-  }) : _client = client ?? http.Client(),
+  }) : _ownsClient = client == null,
+       _client = client ?? http.Client(),
        _sleep = sleep ?? Future<void>.delayed,
        _random = random ?? Random();
 
@@ -67,6 +68,7 @@ class GoogleDriveService {
   static const String _folderMime = 'application/vnd.google-apps.folder';
   static const Uuid _uuid = Uuid();
 
+  final bool _ownsClient;
   final http.Client _client;
   final Future<void> Function(Duration) _sleep;
   final int maxRateLimitRetries;
@@ -76,9 +78,21 @@ class GoogleDriveService {
   static final _storyFileId = RegExp(r'^[a-zA-Z0-9_-]{1,512}$');
   final _storyFolders = <(String, String), Future<String>>{};
   final _storyUploads = <(String, String), Future<String>>{};
+  final _inFlightFolders = <(String, String), Future<String>>{};
+  final _inFlightTokenRefresh =
+      <
+        String,
+        Future<({String accessToken, GoogleDriveConfig updatedConfig})>
+      >{};
+  final _booksContentDigests =
+      <String, ({String rawDigest, String contentDigest})>{};
   Completer<String>? _pendingAuthCompleter;
   Map<String, String> _lastFolderPathsById = const {};
   String? _lastChangesStartPageToken;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   /// Returns whether a Google Drive HTTP error response indicates rate limiting
   /// or temporary quota throttling rather than a permanent permission failure.
@@ -157,11 +171,12 @@ class GoogleDriveService {
           await _sleep(_backoffDelay(attempt, resp.headers['retry-after']));
           continue;
         }
+        final encoded = utf8.encode(body);
         return http.StreamedResponse(
-          Stream.value(utf8.encode(body)),
+          Stream.value(encoded),
           resp.statusCode,
           headers: resp.headers,
-          contentLength: body.length,
+          contentLength: encoded.length,
           isRedirect: resp.isRedirect,
           persistentConnection: resp.persistentConnection,
           reasonPhrase: resp.reasonPhrase,
@@ -366,7 +381,8 @@ class GoogleDriveService {
   }
 
   /// Ensures a valid, non-expired Google Drive access token, refreshing silently
-  /// with `refresh_token` when expired.
+  /// with `refresh_token` when expired. Concurrent callers share one in-flight
+  /// refresh per `(clientId, refreshToken)`.
   Future<({String accessToken, GoogleDriveConfig updatedConfig})>
   ensureValidToken(GoogleDriveConfig config) async {
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -379,41 +395,76 @@ class GoogleDriveService {
       throw const GoogleDriveException('Google Drive 登录已过期，请在设置中重新连接');
     }
 
-    final body = <String, String>{
-      'client_id': clientId,
-      'refresh_token': config.refreshToken,
-      'grant_type': 'refresh_token',
-      if (clientSecret.isNotEmpty) 'client_secret': clientSecret,
-    };
-    final resp = await _client
-        .post(
-          Uri.parse('https://oauth2.googleapis.com/token'),
-          headers: const {'Content-Type': 'application/x-www-form-urlencoded'},
-          body: body,
-        )
-        .timeout(const Duration(seconds: 20));
-
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw GoogleDriveException(
-        '刷新 Google Drive 授权失败 (${resp.statusCode})，请重新连接',
-        statusCode: resp.statusCode,
+    final key = '$clientId\u0000${config.refreshToken}';
+    final existing = _inFlightTokenRefresh[key];
+    if (existing != null) {
+      final shared = await existing;
+      return (
+        accessToken: shared.accessToken,
+        updatedConfig: config.copyWith(
+          accessToken: shared.updatedConfig.accessToken,
+          refreshToken: shared.updatedConfig.refreshToken,
+          grantedScope: shared.updatedConfig.grantedScope,
+          tokenExpiresAtMs: shared.updatedConfig.tokenExpiresAtMs,
+        ),
       );
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final nextToken = (data['access_token'] ?? '').toString().trim();
-    final scope = (data['scope'] ?? config.grantedScope).toString().trim();
-    final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 3600;
-    if (nextToken.isEmpty) {
-      throw const GoogleDriveException('刷新 Google Token 返回空值');
+
+    Future<({String accessToken, GoogleDriveConfig updatedConfig})>
+    run() async {
+      final body = <String, String>{
+        'client_id': clientId,
+        'refresh_token': config.refreshToken,
+        'grant_type': 'refresh_token',
+        if (clientSecret.isNotEmpty) 'client_secret': clientSecret,
+      };
+      final resp = await _client
+          .post(
+            Uri.parse('https://oauth2.googleapis.com/token'),
+            headers: const {
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: body,
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '刷新 Google Drive 授权失败 (${resp.statusCode})，请重新连接',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      final nextToken = (data['access_token'] ?? '').toString().trim();
+      final rotatedRefresh = (data['refresh_token'] ?? '').toString().trim();
+      final scope = (data['scope'] ?? config.grantedScope).toString().trim();
+      final expiresIn = (data['expires_in'] as num?)?.toInt() ?? 3600;
+      if (nextToken.isEmpty) {
+        throw const GoogleDriveException('刷新 Google Token 返回空值');
+      }
+
+      final updated = config.copyWith(
+        accessToken: nextToken,
+        refreshToken: rotatedRefresh.isNotEmpty
+            ? rotatedRefresh
+            : config.refreshToken,
+        grantedScope: scope,
+        tokenExpiresAtMs:
+            DateTime.now().millisecondsSinceEpoch + (expiresIn - 60) * 1000,
+      );
+      return (accessToken: nextToken, updatedConfig: updated);
     }
 
-    final updated = config.copyWith(
-      accessToken: nextToken,
-      grantedScope: scope,
-      tokenExpiresAtMs:
-          DateTime.now().millisecondsSinceEpoch + (expiresIn - 60) * 1000,
-    );
-    return (accessToken: nextToken, updatedConfig: updated);
+    final future = run();
+    _inFlightTokenRefresh[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightTokenRefresh[key], future)) {
+        _inFlightTokenRefresh.remove(key);
+      }
+    }
   }
 
   /// Uploads an original PNG directly to Google Drive under `rootFolderId`,
@@ -688,6 +739,27 @@ class GoogleDriveService {
     'exportedAt',
     'updatedAt',
   };
+  // Keep all 5 _metadata keys in uploaded books files for backward
+  // compatibility, while hashing only stable keys + stories to skip redundant
+  // re-uploads when only volatile timestamps changed.
+  static const _booksMetadata = {'kind', 'source', 'version'};
+
+  static String? _booksContentDigest(Object? decoded) {
+    if (decoded is! Map<String, dynamic> || decoded['stories'] is! List) {
+      return null;
+    }
+    return sha256
+        .convert(
+          utf8.encode(
+            jsonEncode({
+              for (final key in _booksMetadata) key: ?decoded[key],
+              'stories': decoded['stories'],
+            }),
+          ),
+        )
+        .toString();
+  }
+
   // Two windows in one isolate can have separate service instances.
   static final _snapshotWrites = <(String, String)>{};
   static const _changedSnapshot = GoogleDriveException('云端设备快照已变更，请重新同步后再试');
@@ -751,6 +823,13 @@ class GoogleDriveService {
           }
         } else if (f.id == booksId) {
           booksDigest = sha256.convert(bytes).toString();
+          final contentDigest = _booksContentDigest(jsonDecode(raw));
+          if (contentDigest != null) {
+            _booksContentDigests[booksId!] = (
+              rawDigest: booksDigest,
+              contentDigest: contentDigest,
+            );
+          }
           if (booksDigest == config.ownBooksDigest) continue;
         }
         total += bytes.length;
@@ -1140,14 +1219,22 @@ class GoogleDriveService {
     if (books != null) {
       final bytes = _snapshotBytes(jsonEncode(books));
       final nextBooksDigest = sha256.convert(bytes).toString();
+      final nextContentDigest = _booksContentDigest(books);
       if (verifyRemote) {
         booksId = (await verify(books: true)).id;
       }
+      final cachedBooks = booksId == null
+          ? null
+          : _booksContentDigests[booksId];
       final skipBooksUpload =
           !verifyRemote &&
           booksId != null &&
           booksDigest.isNotEmpty &&
-          nextBooksDigest == booksDigest;
+          (nextBooksDigest == booksDigest ||
+              (nextContentDigest != null &&
+                  cachedBooks != null &&
+                  cachedBooks.rawDigest == booksDigest &&
+                  cachedBooks.contentDigest == nextContentDigest));
       // Upload the complete story set first, including deletion markers. If
       // it fails, the combined snapshot is still intact for the next retry.
       if (!skipBooksUpload &&
@@ -1160,6 +1247,12 @@ class GoogleDriveService {
           allowRecreateOn404: !verifyRemote,
         );
         booksDigest = nextBooksDigest;
+        if (nextContentDigest != null) {
+          _booksContentDigests[booksId] = (
+            rawDigest: booksDigest,
+            contentDigest: nextContentDigest,
+          );
+        }
         if (verifyRemote) {
           // The first upload can take a minute. Do not overwrite changes that
           // arrived in the main file while the books were in flight.
@@ -2028,11 +2121,12 @@ class GoogleDriveService {
     final items =
         <({String id, String name, bool isFolder, DateTime modifiedAt})>[];
     String? cursor;
+    final seenTokens = <String>{};
     do {
       final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
         'q': "'${_escapeQuery(parentId)}' in parents and trashed = false",
         'spaces': 'drive',
-        'fields': 'nextPageToken,files(id,name,mimeType,modifiedTime)',
+        'fields': 'nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime)',
         'pageSize': '100',
         'pageToken': ?cursor,
       });
@@ -2049,7 +2143,10 @@ class GoogleDriveService {
       }
       final data =
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-      for (final f in (data['files'] as List? ?? const []).whereType<Map>()) {
+      if (data['incompleteSearch'] == true || data['files'] is! List) {
+        throw const GoogleDriveException('Drive 目录列表不完整，请稍后再试');
+      }
+      for (final f in (data['files'] as List).whereType<Map>()) {
         final id = (f['id'] ?? '').toString();
         final name = (f['name'] ?? '').toString();
         if (id.isEmpty || name.isEmpty) continue;
@@ -2060,6 +2157,9 @@ class GoogleDriveService {
         items.add((id: id, name: name, isFolder: isFolder, modifiedAt: mod));
       }
       cursor = data['nextPageToken'] as String?;
+      if (cursor != null && cursor.isNotEmpty && !seenTokens.add(cursor)) {
+        break;
+      }
     } while (cursor != null && cursor.isNotEmpty);
     return items;
   }
@@ -2241,38 +2341,54 @@ class GoogleDriveService {
     required String parentId,
     required String name,
   }) async {
-    final existing = await _findFile(
-      token,
-      parentId: parentId,
-      name: name,
-      isFolder: true,
-    );
-    if (existing != null) return existing;
+    final key = (parentId, name);
+    final pending = _inFlightFolders[key];
+    if (pending != null) return pending;
 
-    final resp = await _requestWithRetry(
-      () => _client
-          .post(
-            Uri.parse('$_apiBase/drive/v3/files?fields=id'),
-            headers: {
-              'Authorization': 'Bearer $token',
-              'Content-Type': 'application/json; charset=UTF-8',
-            },
-            body: jsonEncode({
-              'name': name,
-              'parents': [parentId],
-              'mimeType': _folderMime,
-            }),
-          )
-          .timeout(const Duration(seconds: 20)),
-    );
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw GoogleDriveException(
-        '创建 Google Drive 目录「$name」失败 (${resp.statusCode})',
-        statusCode: resp.statusCode,
+    Future<String> createOrFind() async {
+      final existing = await _findFile(
+        token,
+        parentId: parentId,
+        name: name,
+        isFolder: true,
       );
+      if (existing != null) return existing;
+
+      final resp = await _requestWithRetry(
+        () => _client
+            .post(
+              Uri.parse('$_apiBase/drive/v3/files?fields=id'),
+              headers: {
+                'Authorization': 'Bearer $token',
+                'Content-Type': 'application/json; charset=UTF-8',
+              },
+              body: jsonEncode({
+                'name': name,
+                'parents': [parentId],
+                'mimeType': _folderMime,
+              }),
+            )
+            .timeout(const Duration(seconds: 20)),
+      );
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        throw GoogleDriveException(
+          '创建 Google Drive 目录「$name」失败 (${resp.statusCode})',
+          statusCode: resp.statusCode,
+        );
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      return data['id'].toString();
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    return data['id'].toString();
+
+    final future = createOrFind();
+    _inFlightFolders[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightFolders[key], future)) {
+        _inFlightFolders.remove(key);
+      }
+    }
   }
 
   Future<String?> _findAppDataFile(
@@ -2323,6 +2439,7 @@ class GoogleDriveService {
   ) async {
     final files = <({String id, String name})>[];
     String? cursor;
+    final seenTokens = <String>{};
     do {
       final uri = Uri.https('www.googleapis.com', '/drive/v3/files', {
         'q':
@@ -2368,6 +2485,9 @@ class GoogleDriveService {
         files.add((id: f['id'] as String, name: name));
       }
       cursor = data['nextPageToken'] as String?;
+      if (cursor != null && cursor.isNotEmpty && !seenTokens.add(cursor)) {
+        break;
+      }
     } while (cursor != null && cursor.isNotEmpty);
     return files;
   }

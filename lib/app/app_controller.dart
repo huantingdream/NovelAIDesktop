@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show ValueListenable, compute, listEquals, setEquals;
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -32,6 +33,7 @@ import '../core/services/drive_history.dart';
 import '../core/services/drive_image_archive.dart';
 import '../core/services/drive_restore.dart';
 import '../core/services/drive_sync.dart';
+import '../core/services/file_ops.dart';
 import '../core/services/google_drive_service.dart';
 import '../core/services/image_archive.dart';
 import '../core/services/network_proxy.dart';
@@ -113,6 +115,36 @@ class StudioSnapshot {
   final String label;
 }
 
+/// Shares one HTTP connection pool across default services and cleanly swaps
+/// the underlying client whenever proxy settings change.
+class _ManagedHttpClient extends http.BaseClient {
+  http.Client _inner = http.Client();
+  bool _closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    if (_closed) {
+      throw http.ClientException('HTTP client is closed', request.url);
+    }
+    return _inner.send(request);
+  }
+
+  void recycle() {
+    if (_closed) return;
+    final previous = _inner;
+    _inner = http.Client();
+    previous.close();
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _inner.close();
+    super.close();
+  }
+}
+
 class AppController extends ChangeNotifier {
   AppController({
     this.decodedImages,
@@ -128,37 +160,69 @@ class AppController extends ChangeNotifier {
     this._driveUploadDebounce = const Duration(seconds: 3),
   }) : _storage = storage ?? StorageService(),
        _archiveService = archiveService ?? ImageArchiveService(),
-       _aiService = aiService ?? AiPromptService(),
-       _driveService = driveService ?? GoogleDriveService(),
        _customAuthService = authService,
        _customImageService = imageService,
-       _tagService = tagService ?? TagSuggestionService(),
        _customTextService = textService {
+    _tagService = tagService ?? TagSuggestionService(client: _sharedHttpClient);
+    _aiService = aiService ?? AiPromptService(client: _sharedHttpClient);
+    _driveService =
+        driveService ?? GoogleDriveService(client: _sharedHttpClient);
     _driveHistory = driveHistory ?? DriveHistory(_storage);
   }
 
   static const Uuid _uuid = Uuid();
 
+  final _ManagedHttpClient _sharedHttpClient = _ManagedHttpClient();
+  http.Client? _activeStoryHttpClient;
   final StorageService _storage;
   late final _storyAssets = StoryAssets(_storage);
   final _deletingGalleryPaths = <String>{};
   final ImageArchiveService _archiveService;
-  final AiPromptService _aiService;
-  final GoogleDriveService _driveService;
+  late final AiPromptService _aiService;
+  late final GoogleDriveService _driveService;
   late final DriveHistory _driveHistory;
   final NovelAiAuthService? _customAuthService;
   final NovelAiImageService? _customImageService;
-  final TagSuggestionService _tagService;
+  late final TagSuggestionService _tagService;
   final NovelAiTextService? _customTextService;
   final Duration _driveUploadDebounce;
   Timer? _driveUploadDebounceTimer;
   bool _driveConfigDirty = false;
   String _lastKnownLocalContentHash = '';
   int _localConfigUpdatedAtMs = 0;
-  bool _suppressDirtyTracking = false;
   Future<DriveSyncResult>? _inFlightDriveSync;
   bool _pendingDebouncedUploadAfterSync = false;
   bool _disposed = false;
+  bool _appBackgrounded = false;
+  bool get isAppBackgrounded => _appBackgrounded;
+  void setAppBackgrounded(bool value) {
+    _appBackgrounded = value;
+  }
+
+  final ValueNotifier<(AppLanguage, AppThemePreset)> _appAppearance =
+      ValueNotifier((AppLanguage.zh, AppThemePreset.obsidian));
+  ValueListenable<(AppLanguage, AppThemePreset)> get appAppearance =>
+      _appAppearance;
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    _appAppearance.value = (_language, _themePreset);
+    super.notifyListeners();
+  }
+
+  static String _sanitizeErrorMessage(Object error) {
+    if (error is http.ClientException) {
+      final rawUri = error.uri;
+      if (rawUri != null && rawUri.hasQuery) {
+        final safeUri = rawUri.replace(query: '');
+        return error.message.isEmpty
+            ? '网络请求失败 ($safeUri)'
+            : '${error.message} ($safeUri)';
+      }
+    }
+    return error.toString();
+  }
 
   bool get isDriveConfigDirty => _driveConfigDirty;
 
@@ -809,15 +873,25 @@ class AppController extends ChangeNotifier {
   int get customEstimateCost => _customEstimateCost;
 
   NovelAiAuthService get _authService =>
-      _customAuthService ?? NovelAiAuthService(apiBaseUrl: _apiBaseUrl);
+      _customAuthService ??
+      NovelAiAuthService(client: _sharedHttpClient, apiBaseUrl: _apiBaseUrl);
 
   NovelAiImageService get _imageService =>
       _customImageService ??
-      NovelAiImageService(imageBaseUrl: _imageBaseUrl, vibeCache: _vibeCache);
+      NovelAiImageService(
+        client: _sharedHttpClient,
+        imageBaseUrl: _imageBaseUrl,
+        vibeCache: _vibeCache,
+        zh: strings.zh,
+      );
 
   NovelAiTextService get _textService =>
       _customTextService ??
-      NovelAiTextService(textBaseUrl: _textBaseUrl, zh: strings.zh);
+      NovelAiTextService(
+        client: _sharedHttpClient,
+        textBaseUrl: _textBaseUrl,
+        zh: strings.zh,
+      );
 
   Future<void> initialize() async {
     final state = await _storage.load();
@@ -920,20 +994,21 @@ class AppController extends ChangeNotifier {
       if (_disposed) return;
     }
     _initialized = true;
-    _lastKnownLocalContentHash = _computeSyncContentHash();
+    final shouldHashOnBoot =
+        _drive.isConnected && (_drive.syncConfig || _drive.syncStats);
+    if (shouldHashOnBoot) {
+      _lastKnownLocalContentHash = _computeSyncContentHash();
+    }
     notifyListeners();
     if (startupCleaned > 0 ||
         movedImages ||
         state.archive.saveRootDir != _archive.saveRootDir ||
         !state.favoriteImagePaths.containsAll(_favoriteImagePaths)) {
-      _suppressDirtyTracking = true;
-      try {
-        await _persist();
-      } finally {
-        _suppressDirtyTracking = false;
-      }
+      await _persist(trackDirty: false);
       if (_disposed) return;
-      _lastKnownLocalContentHash = _computeSyncContentHash();
+      if (shouldHashOnBoot) {
+        _lastKnownLocalContentHash = _computeSyncContentHash();
+      }
     }
 
     if (effectiveSaveRootDir.isNotEmpty) {
@@ -961,21 +1036,32 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _activeStoryHttpClient?.close();
+    _activeStoryHttpClient = null;
+    _sharedHttpClient.close();
+    _aiService.close();
+    _driveService.close();
     _storyCompressor.clear();
     _driveTaskProgress.dispose();
+    _appAppearance.dispose();
     _draft.dispose();
     _tagService.dispose();
     _cacheTimer?.cancel();
     vibeCache.onWrite = null;
     _subscriptionTimer?.cancel();
     _driveUploadDebounceTimer?.cancel();
+    final hadPendingDirty = _persistDebounceTimer?.isActive == true;
+    final hadPendingPos = _positionPersistTimer?.isActive == true;
+    _positionPersistTimer?.cancel();
     for (final n in _cloudThumbNotifiers.values) {
       n.dispose();
     }
     _cloudThumbNotifiers.clear();
-    if (_persistDebounceTimer?.isActive == true) {
-      _persistDebounceTimer!.cancel();
-      unawaited(_persist());
+    if (hadPendingDirty || hadPendingPos) {
+      _persistDebounceTimer?.cancel();
+      _persistDebounceTimer = null;
+      _positionPersistTimer = null;
+      unawaited(_persist(trackDirty: false));
     }
     super.dispose();
   }
@@ -1000,7 +1086,9 @@ class AppController extends ChangeNotifier {
       flushStoryEdits?.call();
       _persistDebounceTimer?.cancel();
       _persistDebounceTimer = null;
-      await _persist(reportFailure: true);
+      _positionPersistTimer?.cancel();
+      _positionPersistTimer = null;
+      await _persist(reportFailure: true, trackDirty: true);
       return true;
     } catch (_) {
       return false;
@@ -1010,24 +1098,35 @@ class AppController extends ChangeNotifier {
   void flushPendingPersist() {
     flushStoryEdits?.call();
     unawaited(flushStudioDraft());
-    if (_persistDebounceTimer?.isActive == true) {
-      _persistDebounceTimer!.cancel();
+    final hadPendingDirty = _persistDebounceTimer?.isActive == true;
+    final hadPendingPos = _positionPersistTimer?.isActive == true;
+    if (hadPendingDirty || hadPendingPos) {
+      _persistDebounceTimer?.cancel();
       _persistDebounceTimer = null;
-      unawaited(_persist());
+      _positionPersistTimer?.cancel();
+      _positionPersistTimer = null;
+      unawaited(_persist(trackDirty: hadPendingDirty));
     }
   }
 
   Completer<void>? _credentialCommit;
   Future<void> _persist({
     bool reportFailure = false,
+    bool trackDirty = true,
     ({String? token, List<AiProfile> profiles, String? active})? credentials,
   }) async {
     if (credentials == null && _credentialCommit != null) {
       await _credentialCommit!.future;
     }
+    // Preserve dirty tracking when a non-dirty save (e.g. reading position or
+    // UI toggle) supersedes an already-armed syncable debounced persist.
+    final shouldTrackDirty =
+        trackDirty || (_persistDebounceTimer?.isActive == true);
     // This snapshot includes all previously debounced changes.
     _persistDebounceTimer?.cancel();
     _persistDebounceTimer = null;
+    _positionPersistTimer?.cancel();
+    _positionPersistTimer = null;
     try {
       await _storage.save(
         AppPersistedState(
@@ -1086,9 +1185,9 @@ class AppController extends ChangeNotifier {
       );
       if (_saveFailed) {
         _stateConflict = _saveFailed = false;
-        if (!_disposed) notifyListeners();
+        _notifyIfAlive();
       }
-      if (!_suppressDirtyTracking && !_disposed) {
+      if (shouldTrackDirty && !_disposed) {
         _checkLocalSyncDirty();
       }
     } catch (e) {
@@ -1131,7 +1230,7 @@ class AppController extends ChangeNotifier {
     if (_themePreset == preset) return;
     _themePreset = preset;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void cycleThemePreset() {
@@ -1144,35 +1243,35 @@ class AppController extends ChangeNotifier {
     if (_language == lang) return;
     _language = lang;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setCloseToTray(bool enabled) {
     if (_closeToTray == enabled) return;
     _closeToTray = enabled;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setAlwaysShowTrayIcon(bool enabled) {
     if (_alwaysShowTrayIcon == enabled) return;
     _alwaysShowTrayIcon = enabled;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setRememberWindow(bool enabled) {
     if (_rememberWindow == enabled) return;
     _rememberWindow = enabled;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setStartMinimized(bool enabled) {
     if (_startMinimized == enabled) return;
     _startMinimized = enabled;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setTagSuggestionsEnabled(bool enabled) {
@@ -1180,7 +1279,7 @@ class AppController extends ChangeNotifier {
     _tagSuggestionsEnabled = enabled;
     _tagService.clear();
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   Future<List<TagSuggestion>> suggestTags(
@@ -1203,14 +1302,14 @@ class AppController extends ChangeNotifier {
   void toggleSidebar() {
     _sidebarExpanded = !_sidebarExpanded;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setSidebarExpanded(bool value) {
     if (_sidebarExpanded == value) return;
     _sidebarExpanded = value;
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   void setStudioMode(StudioWorkspaceMode mode) {
@@ -2044,7 +2143,10 @@ class AppController extends ChangeNotifier {
       final stop = _stopPreparing;
       if (stop != null && !stop.isCompleted) stop.complete();
       if (_compressingStory) _storyCompressor.cancelPending();
-      notifyListeners();
+      final client = _activeStoryHttpClient;
+      _activeStoryHttpClient = null;
+      client?.close();
+      _notifyIfAlive();
     }
   }
 
@@ -2188,7 +2290,15 @@ class AppController extends ChangeNotifier {
     final profile = activeAiProfile;
     final session = _accountSession;
     final endpoint = _textBaseUrl;
-    final service = _textService;
+    final ownedStoryClient = _customTextService == null ? http.Client() : null;
+    if (ownedStoryClient != null) _activeStoryHttpClient = ownedStoryClient;
+    final service =
+        _customTextService ??
+        NovelAiTextService(
+          client: ownedStoryClient,
+          textBaseUrl: _textBaseUrl,
+          zh: strings.zh,
+        );
     var workingDoc = current;
     var appliedContent = current.content;
     bool stale() =>
@@ -2499,8 +2609,14 @@ class AppController extends ChangeNotifier {
       }
     } catch (e) {
       if (stale()) return;
-      _storyError = e.toString();
+      _storyError = _sanitizeErrorMessage(e);
     } finally {
+      if (ownedStoryClient != null) {
+        if (identical(_activeStoryHttpClient, ownedStoryClient)) {
+          _activeStoryHttpClient = null;
+        }
+        ownedStoryClient.close();
+      }
       refreshUsage?.call();
       await runner?.dispose();
       _isGeneratingStory = false;
@@ -2516,7 +2632,7 @@ class AppController extends ChangeNotifier {
           identical(_storyUndoStack.last.book, activeStory.book)) {
         _storyUndoStack.removeLast();
       }
-      if (!_disposed) notifyListeners();
+      _notifyIfAlive();
       _persistDebounceTimer?.cancel();
       _persistDebounceTimer = null;
       unawaited(_persist());
@@ -2902,16 +3018,17 @@ class AppController extends ChangeNotifier {
   void updateProxyConfig(NetworkProxyConfig next) {
     _proxy = next;
     NetworkProxyManager.applyConfig(next);
+    _sharedHttpClient.recycle();
     if (next.mode == ProxyMode.system) {
       unawaited(refreshSystemProxy());
     }
     notifyListeners();
-    unawaited(_persist());
+    unawaited(_persist(trackDirty: false));
   }
 
   Future<void> refreshSystemProxy() async {
     await NetworkProxyManager.refreshSystemProxy();
-    notifyListeners();
+    _notifyIfAlive();
   }
 
   void setCustomEstimateCost(int cost) {
@@ -3421,8 +3538,11 @@ class AppController extends ChangeNotifier {
       if (archive.autoSave) {
         try {
           await _saveGeneratedPng(rawItem, copies, archive);
-        } catch (_) {
-          // Keep generated image even if disk write fails
+        } catch (e) {
+          _generationError = strings.zh
+              ? '自动存图失败（图片仍保留在当前会话）：${_sanitizeErrorMessage(e)}'
+              : 'Auto-save failed (image kept in session): ${_sanitizeErrorMessage(e)}';
+          _notifyIfAlive();
         }
       }
       final item = rawItem.copyWith(savedPath: copies.path);
@@ -3464,7 +3584,7 @@ class AppController extends ChangeNotifier {
         for (var i = 0; i < snapshotConfig.nSamples; i++) {
           if (_cancelBatchRequested || !currentSession()) break;
           _batchProgressCurrent = i + 1;
-          notifyListeners();
+          _notifyIfAlive();
 
           final singleCfg = snapshotConfig.copyWith(
             nSamples: 1,
@@ -3475,15 +3595,14 @@ class AppController extends ChangeNotifier {
             token: token,
             config: singleCfg,
           );
-          if (oneList.isEmpty) continue;
+          if (oneList.isEmpty || _disposed || !currentSession()) continue;
           final savedItem = await archiveAndStore(oneList.first, i);
+          if (_disposed || !currentSession()) break;
           finalResults.add(savedItem);
           _sessionResults.insert(0, savedItem);
-          if (_sessionResults.length > 40) {
-            _sessionResults.removeRange(40, _sessionResults.length);
-          }
           _selectedResultIndex = 0;
-          notifyListeners();
+          _trimSessionResults();
+          _notifyIfAlive();
         }
       } else {
         final results = edit != null
@@ -3500,14 +3619,14 @@ class AppController extends ChangeNotifier {
         for (var i = 0; i < results.length; i++) {
           finalResults.add(await archiveAndStore(results[i], i));
         }
-        _sessionResults.insertAll(0, finalResults);
-        if (_sessionResults.length > 40) {
-          _sessionResults.removeRange(40, _sessionResults.length);
+        if (!_disposed && currentSession()) {
+          _sessionResults.insertAll(0, finalResults);
+          _selectedResultIndex = 0;
+          _trimSessionResults();
         }
-        _selectedResultIndex = 0;
       }
 
-      if (finalResults.isNotEmpty) {
+      if (finalResults.isNotEmpty && !_disposed && currentSession()) {
         final estimatedCost = edit != null
             ? edit.estimate(
                 isOpus: isOpus,
@@ -4325,6 +4444,87 @@ class AppController extends ChangeNotifier {
     unawaited(_persist());
   }
 
+  void _trimSessionResults() {
+    final isMobile = Platform.isAndroid || Platform.isIOS;
+    final maxCount = isMobile ? 16 : 30;
+    final maxBytes = (isMobile ? 48 : 120) * 1024 * 1024;
+    var totalBytes = 0;
+    for (final item in _sessionResults) {
+      totalBytes += item.bytes.length;
+    }
+    while (_sessionResults.length > 4 &&
+        (_sessionResults.length > maxCount || totalBytes > maxBytes)) {
+      final dropIdx = _sessionResults.length - 1;
+      if (dropIdx == _selectedResultIndex) break;
+      totalBytes -= _sessionResults[dropIdx].bytes.length;
+      _sessionResults.removeAt(dropIdx);
+    }
+  }
+
+  void _trimCloudImageCache() {
+    final isMobile = Platform.isAndroid || Platform.isIOS;
+    final maxBytes = (isMobile ? 24 : 64) * 1024 * 1024;
+    var totalBytes = 0;
+    for (final bytes in _cloudImageCache.values) {
+      totalBytes += bytes.length;
+    }
+    while (_cloudImageCache.length > 1 &&
+        (_cloudImageCache.length > 24 || totalBytes > maxBytes)) {
+      final key = _cloudImageCache.keys.first;
+      totalBytes -= _cloudImageCache.remove(key)?.length ?? 0;
+    }
+  }
+
+  void _pruneUnusedThumbNotifiers() {
+    if (_cloudThumbNotifiers.length <= 400) return;
+    for (final entry in _cloudThumbNotifiers.entries.toList()) {
+      if (!entry.value.hasListeners &&
+          !_cloudThumbCache.containsKey(entry.key)) {
+        _cloudThumbNotifiers.remove(entry.key)?.dispose();
+      }
+    }
+  }
+
+  Timer? _positionPersistTimer;
+
+  void _mergeUploadedStoryPictures(List<StoryDocument> uploadedStories) {
+    final byId = {for (final s in uploadedStories) s.id: s};
+    var changed = false;
+    final updatedStories = List<StoryDocument>.of(_stories);
+    for (var i = 0; i < updatedStories.length; i++) {
+      final live = updatedStories[i];
+      final synced = byId[live.id];
+      if (synced == null) continue;
+      final syncedImages = {
+        for (final img in synced.illustrations) img.id: img,
+      };
+      var storyChanged = false;
+      final nextIllustrations = <StoryIllustration>[];
+      for (final img in live.illustrations) {
+        final src = syncedImages[img.id];
+        if (src != null &&
+            src.cloudFileId.isNotEmpty &&
+            img.cloudFileId.isEmpty &&
+            (img.assetHash.isEmpty || img.assetHash == src.assetHash)) {
+          storyChanged = true;
+          nextIllustrations.add(
+            img.copyWith(
+              cloudFileId: src.cloudFileId,
+              assetHash: src.assetHash,
+            ),
+          );
+        } else {
+          nextIllustrations.add(img);
+        }
+      }
+      if (storyChanged) {
+        updatedStories[i] = live.copyWith(illustrations: nextIllustrations);
+        changed = true;
+      }
+    }
+    if (changed) _stories = updatedStories;
+  }
+
   int deleteSnippetsBatch(Set<String> ids) {
     if (ids.isEmpty) return 0;
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -4344,7 +4544,7 @@ class AppController extends ChangeNotifier {
                   clearParent: true,
                   clearBranchGroup: true,
                   branchDefault: false,
-                  updatedAt: now,
+                  updatedAt: _nextEdit(s.updatedAt),
                 )
               : s,
         )
@@ -5124,7 +5324,7 @@ class AppController extends ChangeNotifier {
       return result;
     } finally {
       _isConvertingAi = false;
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5217,7 +5417,7 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       if (_drive != previous) return;
       _driveStatusMessage = e.toString();
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5235,7 +5435,7 @@ class AppController extends ChangeNotifier {
       _driveStatusMessage = '已绑定 Google Drive 目录（${bound.folderPath}/）';
       _restartDriveSyncTimer();
       await _persist();
-      notifyListeners();
+      _notifyIfAlive();
       unawaited(scanLegacyDriveFolders(silent: true));
       if (autoSyncAfter && (bound.syncConfig || bound.syncStats)) {
         unawaited(
@@ -5249,7 +5449,7 @@ class AppController extends ChangeNotifier {
       rethrow;
     } finally {
       _isConnectingDrive = false;
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5283,7 +5483,7 @@ class AppController extends ChangeNotifier {
       return const [];
     } finally {
       _isScanningLegacyDrive = false;
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5323,7 +5523,7 @@ class AppController extends ChangeNotifier {
       rethrow;
     } finally {
       _isMigratingDrive = false;
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5371,12 +5571,7 @@ class AppController extends ChangeNotifier {
     }
     _restartDriveSyncTimer();
     notifyListeners();
-    _suppressDirtyTracking = true;
-    try {
-      unawaited(_persist());
-    } finally {
-      _suppressDirtyTracking = false;
-    }
+    unawaited(_persist(trackDirty: false));
   }
 
   /// Replaces the legacy 5-minute periodic polling timer with event-driven
@@ -5400,13 +5595,13 @@ class AppController extends ChangeNotifier {
   }
 
   void _checkLocalSyncDirty() {
+    if (!_drive.isConnected || (!_drive.syncConfig && !_drive.syncStats)) {
+      return;
+    }
     final currentHash = _computeSyncContentHash();
     if (currentHash == _lastKnownLocalContentHash) return;
     _lastKnownLocalContentHash = currentHash;
     _localConfigUpdatedAtMs = DateTime.now().millisecondsSinceEpoch;
-    if (!_drive.isConnected || (!_drive.syncConfig && !_drive.syncStats)) {
-      return;
-    }
     if (currentHash == _drive.lastSyncedContentHash &&
         _drive.configFileId.isNotEmpty) {
       _driveConfigDirty = false;
@@ -5444,6 +5639,15 @@ class AppController extends ChangeNotifier {
     }
     if (_driveConfigIssue == DriveSyncIssue.conflict ||
         _driveStatsIssue == DriveSyncIssue.conflict) {
+      return;
+    }
+    // After a retryable or failed sync, pull and merge rather than risking a
+    // direct overwrite with unmerged local state.
+    if (_driveConfigIssue == DriveSyncIssue.retry ||
+        _driveStatsIssue == DriveSyncIssue.retry ||
+        _driveConfigIssue == DriveSyncIssue.failed ||
+        _driveStatsIssue == DriveSyncIssue.failed) {
+      await syncGoogleDriveNow(silent: true, skipUploadIfUnchanged: false);
       return;
     }
     if (_inFlightDriveSync != null || _isSyncingDrive) {
@@ -5498,6 +5702,10 @@ class AppController extends ChangeNotifier {
           ? await _syncStoryPictures(local.stories, start)
           : 0;
       if (!sameSession()) return;
+      if (start.syncConfig) {
+        _mergeUploadedStoryPictures(local.stories);
+      }
+      final uploadedHash = _computeSyncContentHash(local);
       final payload = _storage.buildPortableBackupJson(local);
       final saved = await _driveService.writeSyncSnapshot(
         config: _drive,
@@ -5510,6 +5718,32 @@ class AppController extends ChangeNotifier {
         _localConfigUpdatedAtMs,
         saved.lastSyncAtMs,
       );
+      final updatedBaseline = DriveSyncPlan(
+        _storage,
+        const [],
+        baseline: start.syncBaseline,
+        strict: true,
+      ).syncedRevisionDigests(local);
+      final mergedBaseline = <String, String>{};
+      for (final entry in start.syncBaseline.entries) {
+        final k = entry.key;
+        final isDisabledSection = !start.syncConfig || !start.syncStats
+            ? (_isUsageRevision(k) ? !start.syncStats : !start.syncConfig)
+            : false;
+        final isUsageEntry =
+            k.startsWith('usage/') || k.startsWith('storyUsage/');
+        final isPeerEntry = k.startsWith('peer/');
+        if (isDisabledSection || isUsageEntry) {
+          mergedBaseline[k] = entry.value;
+        } else if (isPeerEntry) {
+          final baseKey = k.substring(5);
+          if (!updatedBaseline.containsKey(baseKey) ||
+              updatedBaseline[baseKey] == start.syncBaseline[baseKey]) {
+            mergedBaseline[k] = entry.value;
+          }
+        }
+      }
+      mergedBaseline.addAll(updatedBaseline);
       _drive = _drive.copyWith(
         deviceId: saved.deviceId,
         configFileId: saved.configFileId,
@@ -5518,18 +5752,14 @@ class AppController extends ChangeNotifier {
         ownConfigScope: saved.ownConfigScope,
         ownBooksDigest: saved.ownBooksDigest,
         lastSyncAtMs: saved.lastSyncAtMs,
-        lastSyncedContentHash: currentHash,
+        lastSyncedContentHash: uploadedHash,
         lastSyncedUpdatedAtMs: uploadedUpdatedAt,
+        syncBaseline: mergedBaseline,
       );
-      _lastKnownLocalContentHash = currentHash;
-      final changedDuringUpload = _computeSyncContentHash() != currentHash;
+      _lastKnownLocalContentHash = uploadedHash;
+      final changedDuringUpload = _computeSyncContentHash() != uploadedHash;
       _driveConfigDirty = changedDuringUpload;
-      _suppressDirtyTracking = true;
-      try {
-        await _persist();
-      } finally {
-        _suppressDirtyTracking = false;
-      }
+      await _persist(trackDirty: false);
       if (canReport()) {
         if (missingImages > 0) {
           _recordDriveSyncIssue(DriveSyncIssue.missingImages, stats: false);
@@ -5593,7 +5823,7 @@ class AppController extends ChangeNotifier {
               : (strings.zh
                     ? '未能自动弹出浏览器，请点击下方「复制授权链接」手动在浏览器中打开完成授权。'
                     : 'Could not open browser automatically. Copy the authorization link below and open it manually.');
-          notifyListeners();
+          _notifyIfAlive();
         },
         onAuthorized: (authorized) {
           _invalidateDriveSyncStatus();
@@ -5607,7 +5837,7 @@ class AppController extends ChangeNotifier {
           }
           _drive = authorized.copyWith(owner: '', rootFolderId: '');
           _restartDriveSyncTimer();
-          unawaited(_persist());
+          unawaited(_persist(trackDirty: false));
         },
       );
       _invalidateDriveSyncStatus();
@@ -5618,8 +5848,8 @@ class AppController extends ChangeNotifier {
                 ? '已连接 Google Drive。请确认账号后，按需开启配置同步、统计同步或原图直传。'
                 : 'Drive connected. Check the account before enabling sync or image uploads.');
       _restartDriveSyncTimer();
-      await _persist();
-      notifyListeners();
+      await _persist(trackDirty: false);
+      _notifyIfAlive();
       unawaited(scanLegacyDriveFolders(silent: true));
       if (autoSyncAfter && (connected.syncConfig || connected.syncStats)) {
         unawaited(
@@ -5634,7 +5864,7 @@ class AppController extends ChangeNotifier {
     } finally {
       _pendingDriveAuthUrl = null;
       _isConnectingDrive = false;
-      notifyListeners();
+      _notifyIfAlive();
     }
   }
 
@@ -5746,6 +5976,7 @@ class AppController extends ChangeNotifier {
       }
     }
     _cloudThumbCache[key] = bytes;
+    _pruneUnusedThumbNotifiers();
   }
 
   void _evictThumbFor(DriveCloudImage img) {
@@ -5885,12 +6116,26 @@ class AppController extends ChangeNotifier {
         final dir = await _resolveThumbCacheDir();
         if (dir != null && !_removedCloudIds.contains(img.id)) {
           final file = File(p.join(dir.path, _safeThumbFileName(key)));
-          unawaited(
-            file
-                .writeAsBytes(bytes, flush: false)
-                .then<void>((_) => _scheduleCacheTrim())
-                .catchError((_) {}),
+          final tmp = File(
+            '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
           );
+          unawaited(() async {
+            try {
+              await tmp.writeAsBytes(bytes, flush: false);
+              await renameFileWithRetry(tmp, file.path);
+              _scheduleCacheTrim();
+            } on PathNotFoundException {
+              _thumbCacheDirResolved = false;
+            } catch (_) {
+              // Best-effort disk cache write.
+            } finally {
+              if (await tmp.exists()) {
+                try {
+                  await tmp.delete();
+                } catch (_) {}
+              }
+            }
+          }());
         }
       }
     } catch (_) {
@@ -6220,10 +6465,8 @@ class AppController extends ChangeNotifier {
           _removedCloudIds.contains(id)) {
         return null;
       }
-      if (_cloudImageCache.length >= 24) {
-        _cloudImageCache.remove(_cloudImageCache.keys.first);
-      }
       _cloudImageCache[id] = res.bytes;
+      _trimCloudImageCache();
       // Parse PNG metadata off the UI isolate so large PNGs never drop frames.
       final parsed = await compute(PngMetadataParser.tryParse, res.bytes);
       if (_disposed ||
@@ -6748,12 +6991,7 @@ class AppController extends ChangeNotifier {
       _driveConfigDirty = true;
       _restartDriveSyncTimer();
       _applyDriveConfiguration(restored);
-      _suppressDirtyTracking = true;
-      try {
-        await _persist(reportFailure: true);
-      } finally {
-        _suppressDirtyTracking = false;
-      }
+      await _persist(reportFailure: true, trackDirty: false);
       _lastKnownLocalContentHash = _computeSyncContentHash();
       if (_disposed || epoch != _driveSyncEpoch) return;
       _recordDriveSyncIssue(null);
@@ -6904,7 +7142,6 @@ class AppController extends ChangeNotifier {
       if (!unchanged()) return skipped;
       final next = result.state;
       final nextContents = _syncContents(next);
-      final nextHash = _computeSyncContentHash(next);
       final remoteChangedLocal = nextContents != baseline;
       final count = batch.remotePayloads.length;
 
@@ -6927,12 +7164,7 @@ class AppController extends ChangeNotifier {
         );
         _lastKnownLocalContentHash = baselineHash;
         _driveConfigDirty = false;
-        _suppressDirtyTracking = true;
-        try {
-          await _persist();
-        } finally {
-          _suppressDirtyTracking = false;
-        }
+        await _persist(trackDirty: false);
         finalResult = DriveSyncResult(
           pulledPresets: result.presets,
           pulledSnippets: result.snippets,
@@ -6961,17 +7193,13 @@ class AppController extends ChangeNotifier {
       }
       // A restored or stale instance must not publish over a newer
       // generation. Flush pending edits and verify the file revision first.
-      _suppressDirtyTracking = true;
-      try {
-        await _persist(reportFailure: true);
-      } finally {
-        _suppressDirtyTracking = false;
-      }
+      await _persist(reportFailure: true, trackDirty: false);
       if (!unchanged()) return skipped;
       final missingImages = start.syncConfig
           ? await _syncStoryPictures(next.stories, start)
           : 0;
       if (!unchanged()) return skipped;
+      final syncedHash = _computeSyncContentHash(next);
       _reportDriveProgress(phase: DriveSyncPhase.writing);
       final payload = _storage.buildPortableBackupJson(next);
       final saved = await _driveService.writeSyncSnapshot(
@@ -7001,7 +7229,7 @@ class AppController extends ChangeNotifier {
         configFileId: saved.configFileId,
         booksFileId: saved.booksFileId,
         lastSyncAtMs: saved.lastSyncAtMs,
-        lastSyncedContentHash: nextHash,
+        lastSyncedContentHash: syncedHash,
         lastSyncedUpdatedAtMs: syncedUpdatedAt,
         ownConfigDigest: saved.ownConfigDigest,
         ownConfigScope: saved.ownConfigScope,
@@ -7017,7 +7245,7 @@ class AppController extends ChangeNotifier {
         },
         resolvedConflictHash: '',
       );
-      _lastKnownLocalContentHash = nextHash;
+      _lastKnownLocalContentHash = syncedHash;
       _driveConfigDirty = false;
       final dedupNote = result.deduplicatedCount > 0
           ? (strings.zh
@@ -7031,12 +7259,7 @@ class AppController extends ChangeNotifier {
           : (strings.zh
                 ? 'Drive 同步完成（$count 份云端快照 · 预设 ${result.presets} / 词块 ${result.snippets} / 故事 ${result.stories} / 统计 ${result.events}$dedupNote）'
                 : 'Drive synced ($count snapshots, ${result.presets} presets, ${result.snippets} snippets, ${result.stories} stories, ${result.events} events$dedupNote)');
-      _suppressDirtyTracking = true;
-      try {
-        await _persist(reportFailure: true);
-      } finally {
-        _suppressDirtyTracking = false;
-      }
+      await _persist(reportFailure: true, trackDirty: false);
       if (start.syncConfig) {
         try {
           await _driveHistory.record(start, payload, beforeSync: false);
@@ -7122,7 +7345,9 @@ class AppController extends ChangeNotifier {
         unawaited(_persist());
       }
     } catch (_) {
-      if (version == _galleryScanVersion) _galleryItems = [];
+      if (version == _galleryScanVersion && !await Directory(root).exists()) {
+        _galleryItems = [];
+      }
     } finally {
       if (!_disposed && version == _galleryScanVersion) {
         _isScanningGallery = false;
@@ -7136,11 +7361,11 @@ class AppController extends ChangeNotifier {
     final idx = _galleryItems.indexWhere((i) => i.path == path);
     if (idx < 0 || _galleryItems[idx].meta != null) return;
     final parsed = await _archiveService.loadMetadataLazy(path);
-    if (parsed == null) return;
+    if (_disposed || parsed == null) return;
     final latestIdx = _galleryItems.indexWhere((i) => i.path == path);
     if (latestIdx < 0) return;
     _galleryItems[latestIdx] = _galleryItems[latestIdx].copyWith(meta: parsed);
-    notifyListeners();
+    _notifyIfAlive();
   }
 
   bool isFavoriteImage(String path) =>
@@ -7530,7 +7755,14 @@ class AppController extends ChangeNotifier {
   }
 
   GalleryCollection upsertGalleryCollection(GalleryCollection collection) {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final existing = _galleryCollections
+        .where((c) => c.id == collection.id)
+        .firstOrNull;
+    final now = _nextEdit(
+      existing != null
+          ? max(existing.updatedAtMs, collection.updatedAtMs)
+          : collection.updatedAtMs,
+    );
     final cleanName = collection.name.trim();
     final resolved = collection.copyWith(
       id: collection.id.isEmpty ? _uuid.v4() : collection.id,
@@ -7557,10 +7789,8 @@ class AppController extends ChangeNotifier {
   void deleteGalleryCollection(String id) {
     final existing = _galleryCollections.where((c) => c.id == id).firstOrNull;
     if (existing == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    _deletedGalleryCollectionIds[id] = now > existing.updatedAtMs
-        ? now
-        : (existing.updatedAtMs + 1);
+    final now = _nextEdit(existing.updatedAtMs);
+    _deletedGalleryCollectionIds[id] = now;
     _galleryCollections = _galleryCollections.where((c) => c.id != id).toList();
     final nextMap = <String, List<String>>{};
     final nextTs = Map<String, int>.from(_galleryImageCollectionsUpdatedAt);
@@ -7569,10 +7799,10 @@ class AppController extends ChangeNotifier {
       final remaining = entry.value.where((cid) => cid != id).toList();
       if (remaining.isNotEmpty) {
         nextMap[entry.key] = remaining;
-        if (had) nextTs[entry.key] = now;
+        if (had) nextTs[entry.key] = _nextEdit(nextTs[entry.key]);
       } else if (had) {
         nextMap[entry.key] = const [];
-        nextTs[entry.key] = now;
+        nextTs[entry.key] = _nextEdit(nextTs[entry.key]);
       } else if ((nextTs[entry.key] ?? 0) > 0) {
         nextMap[entry.key] = const [];
       }
@@ -7601,7 +7831,9 @@ class AppController extends ChangeNotifier {
     final writeTargets = pathTargets.isNotEmpty
         ? pathTargets
         : {cluster.canonical};
+    var stamp = now;
     for (final k in cluster.linkedKeys) {
+      stamp = max(stamp, _nextEdit(tsMap[k]));
       if (!writeTargets.contains(k)) {
         map.remove(k);
         tsMap.remove(k);
@@ -7609,7 +7841,7 @@ class AppController extends ChangeNotifier {
     }
     for (final target in writeTargets) {
       map[target] = List<String>.from(sorted);
-      tsMap[target] = now;
+      tsMap[target] = stamp;
     }
   }
 
@@ -7708,30 +7940,37 @@ class AppController extends ChangeNotifier {
 
   Future<int> _deleteGalleryFiles(Set<String> targets) async {
     var deleted = 0;
+    final deletedPaths = <String>{};
     final nextMap = Map<String, List<String>>.from(_galleryImageCollections);
     final cloudKeys = _cloudImages.map(galleryKeyForCloudImage).toSet();
-    for (final path in targets) {
-      final file = File(path);
-      if (await file.exists()) {
-        await file.delete();
+    try {
+      for (final path in targets) {
+        final file = File(path);
+        if (await file.exists()) {
+          await file.delete();
+        }
+        deletedPaths.add(path);
+        _forgetGeneratedPath(path);
+        _favoriteImagePaths.remove(ImageArchiveService.favoriteKey(path));
+        final key = galleryKeyForLocalPath(path);
+        final keepForCloud =
+            _drive.isConnected &&
+            (_cloudImages.isEmpty || cloudKeys.contains(key));
+        if (!keepForCloud) {
+          nextMap.remove(key);
+        }
+        deleted++;
       }
-      _forgetGeneratedPath(path);
-      _favoriteImagePaths.remove(ImageArchiveService.favoriteKey(path));
-      final key = galleryKeyForLocalPath(path);
-      final keepForCloud =
-          _drive.isConnected &&
-          (_cloudImages.isEmpty || cloudKeys.contains(key));
-      if (!keepForCloud) {
-        nextMap.remove(key);
+    } finally {
+      if (deletedPaths.isNotEmpty) {
+        _galleryImageCollections = nextMap;
+        _galleryItems = _galleryItems
+            .where((i) => !deletedPaths.contains(i.path))
+            .toList();
+        _notifyIfAlive();
+        unawaited(_persist());
       }
-      deleted++;
     }
-    _galleryImageCollections = nextMap;
-    _galleryItems = _galleryItems
-        .where((i) => !targets.contains(i.path))
-        .toList();
-    notifyListeners();
-    unawaited(_persist());
     return deleted;
   }
 

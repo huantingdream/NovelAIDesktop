@@ -128,24 +128,48 @@ class PoseModel {
     var name = input.name;
     final files = <String, Uint8List>{};
     if (name.toLowerCase().endsWith('.zip')) {
-      final archive = ZipDecoder().decodeBytes(input.bytes);
-      int total = 0;
-      if (archive.length > 512) throw const FormatException();
-      for (final file in archive) {
-        if (!file.isFile || file.isSymbolicLink) continue;
-        final key = p.posix.normalize(file.name.replaceAll(r'\', '/'));
+      final stream = InputMemoryStream(input.bytes);
+      var count = 0;
+      var total = 0;
+      for (final entry in ZipDirectory().headers(stream, verify: true)) {
+        count++;
+        if (count > 512) throw const FormatException();
+        final rawName = entry.filename;
+        if (rawName.endsWith('/') ||
+            (entry.externalFileAttributes >> 16) & 0xf000 == 0xa000 ||
+            entry.generalPurposeBitFlag & 1 != 0 ||
+            !const {0, 8}.contains(entry.compressionMethod)) {
+          continue;
+        }
+        final key = p.posix.normalize(rawName.replaceAll(r'\', '/'));
         if (key.startsWith('../') || p.posix.isAbsolute(key)) {
           throw const FormatException();
         }
-        total += file.size;
-        if (total > maxBytes || file.size < 0) throw const FormatException();
+        if (entry.uncompressedSize < 0 ||
+            entry.uncompressedSize > maxBytes - total ||
+            entry.compressedSize < 0 ||
+            entry.compressedSize > input.bytes.length) {
+          throw const FormatException();
+        }
+        total += entry.uncompressedSize;
         if (!RegExp(
           r'\.(gltf|glb|vrm|pmx|pmd|bin)$',
           caseSensitive: false,
         ).hasMatch(key)) {
           continue;
         }
-        files[key] = file.content;
+        final file = entry.file!;
+        if (file.flags & 1 != 0 ||
+            file.uncompressedSize != entry.uncompressedSize ||
+            !const {
+              CompressionType.none,
+              CompressionType.deflate,
+            }.contains(file.compressionMethod)) {
+          throw const FormatException();
+        }
+        file.verify = true;
+        file.throwOnError = true;
+        files[key] = file.getStream().toUint8List();
       }
       name = files.keys.firstWhere(
         (n) => !n.toLowerCase().endsWith('.bin'),

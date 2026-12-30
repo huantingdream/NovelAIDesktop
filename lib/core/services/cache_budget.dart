@@ -20,7 +20,7 @@ class CacheBudget {
     CachePreview? capture,
     CachePreview? only,
   }) async {
-    final files = <({File file, int bytes, DateTime modified})>[];
+    final files = <({File file, int bytes, DateTime modified, bool isThumb})>[];
     var bytes = 0;
     var failures = 0;
     for (final thumbs in [true, false]) {
@@ -49,7 +49,12 @@ class CacheBudget {
           );
           capture?[item.path] = identity;
           if (only != null && only[item.path] != identity) continue;
-          files.add((file: item, bytes: stat.size, modified: stat.modified));
+          files.add((
+            file: item,
+            bytes: stat.size,
+            modified: stat.modified,
+            isThumb: thumbs,
+          ));
           bytes += stat.size;
         }
       } catch (_) {
@@ -57,7 +62,11 @@ class CacheBudget {
       }
     }
     if (limitBytes != null && bytes > limitBytes) {
-      files.sort((a, b) => a.modified.compareTo(b.modified));
+      // Evict regenerable Drive thumbnails before paid encoded Vibe vectors.
+      files.sort((a, b) {
+        if (a.isThumb != b.isThumb) return a.isThumb ? -1 : 1;
+        return a.modified.compareTo(b.modified);
+      });
       for (final f in files) {
         if (bytes <= limitBytes) break;
         try {

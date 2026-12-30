@@ -88,7 +88,19 @@ class _NativeTextResponse {
     var sse = false;
     final json = StringBuffer();
     await for (final line
-        in body.transform(utf8.decoder).transform(const LineSplitter())) {
+        in body
+            .transform(utf8.decoder)
+            .transform(const LineSplitter())
+            .timeout(
+              NovelAiTextService._streamIdleTimeout,
+              onTimeout: (sink) => sink.addError(
+                NovelAiTextException(
+                  zh
+                      ? '$model：续写流长时间无响应，已自动停止。'
+                      : '$model: Stream stalled with no response and was stopped.',
+                ),
+              ),
+            )) {
       final value = line.trim();
       if (value.isEmpty || value.startsWith(':')) continue;
       if (value.startsWith('event:')) {

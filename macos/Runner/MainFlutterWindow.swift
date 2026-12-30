@@ -442,7 +442,11 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
         result(nil)
         NSApp.terminate(nil)
       case "openUrl":
-        if let raw = call.arguments as? String, let url = URL(string: raw) {
+        if let raw = call.arguments as? String,
+           let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let scheme = url.scheme?.lowercased(),
+           (scheme == "http" || scheme == "https"),
+           !(url.host?.isEmpty ?? true) {
           result(NSWorkspace.shared.open(url))
         } else {
           result(false)

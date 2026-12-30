@@ -222,6 +222,7 @@ class _TrendChartPainter extends CustomPainter {
         Offset(leftPad + plotW, y),
         gridPaint,
       );
+      if (maxVal <= 1.0 && step == 1) continue;
       final labelVal = (maxVal * ratio).round();
       final tp = TextPainter(
         text: TextSpan(
@@ -421,64 +422,86 @@ class UsageDonutChart extends StatelessWidget {
       ),
       second: slices.isEmpty
           ? Text('-', style: Theme.of(context).textTheme.bodySmall)
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final s in slices.take(5)) ...[
-                  Row(
-                    children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: s.color,
-                          borderRadius: BorderRadius.circular(2.5),
+          : Builder(
+              builder: (context) {
+                final zh = Localizations.localeOf(context).languageCode == 'zh';
+                final visible = slices.length <= 6
+                    ? slices
+                    : [
+                        ...slices.take(5),
+                        (
+                          label: zh ? '其他' : 'Other',
+                          value: slices
+                              .skip(5)
+                              .fold<int>(0, (sum, s) => sum + s.value),
+                          ratio: slices
+                              .skip(5)
+                              .fold<double>(0.0, (sum, s) => sum + s.ratio),
+                          color: palette.mutedText,
                         ),
-                      ),
-                      const SizedBox(width: 7),
-                      Expanded(
-                        child: Text(
-                          s.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5),
-                        ),
-                      ),
-                      Text(
-                        '${s.value}',
-                        style: StudioFonts.monoStyle(
-                          size: 11,
-                          weight: FontWeight.w600,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 36),
-                        child: Text(
-                          '${(s.ratio * 100).round()}%',
-                          textAlign: TextAlign.right,
-                          style: StudioFonts.monoStyle(
-                            size: 10.5,
-                            color: palette.mutedText,
+                      ];
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final s in visible) ...[
+                      Row(
+                        children: [
+                          Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: s.color,
+                              borderRadius: BorderRadius.circular(2.5),
+                            ),
                           ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              s.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          Text(
+                            '${s.value}',
+                            style: StudioFonts.monoStyle(
+                              size: 11,
+                              weight: FontWeight.w600,
+                              color: Theme.of(context).colorScheme.onSurface,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(minWidth: 36),
+                            child: Text(
+                              '${(s.ratio * 100).round()}%',
+                              textAlign: TextAlign.right,
+                              style: StudioFonts.monoStyle(
+                                size: 10.5,
+                                color: palette.mutedText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: LinearProgressIndicator(
+                          value: s.ratio.clamp(0.0, 1.0),
+                          minHeight: 4,
+                          backgroundColor: palette.hairline.withValues(
+                            alpha: 0.6,
+                          ),
+                          valueColor: AlwaysStoppedAnimation<Color>(s.color),
                         ),
                       ),
+                      const SizedBox(height: 7),
                     ],
-                  ),
-                  const SizedBox(height: 4),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: s.ratio.clamp(0.0, 1.0),
-                      minHeight: 4,
-                      backgroundColor: palette.hairline.withValues(alpha: 0.6),
-                      valueColor: AlwaysStoppedAnimation<Color>(s.color),
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                ],
-              ],
+                  ],
+                );
+              },
             ),
     );
   }

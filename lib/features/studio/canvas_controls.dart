@@ -558,13 +558,10 @@ extension _CanvasControls on _CanvasEditorState {
               t('导入图片图层', 'Add image layer'),
               doc.canAdd ? () => importLayer(false) : null,
             ),
-            Tooltip(
-              message: t('添加 3D 投影', 'Add 3D projection'),
-              child: _icon(
-                Icons.view_in_ar_outlined,
-                t('添加 3D 投影', 'Add 3D projection'),
-                doc.canAdd ? () => importLayer(true) : null,
-              ),
+            _icon(
+              Icons.view_in_ar_outlined,
+              t('添加 3D 投影', 'Add 3D projection'),
+              doc.canAdd ? () => importLayer(true) : null,
             ),
           ],
         ),

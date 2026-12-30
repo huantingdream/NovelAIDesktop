@@ -138,9 +138,13 @@ class LibraryManagerPage extends StatelessWidget {
         ),
         Container(height: 1, color: palette.hairline),
         Expanded(
-          child: tab == 0
-              ? _SnippetsManagerWorkspace(controller: controller)
-              : _PresetsManagerWorkspace(controller: controller),
+          child: IndexedStack(
+            index: tab,
+            children: [
+              _SnippetsManagerWorkspace(controller: controller),
+              _PresetsManagerWorkspace(controller: controller),
+            ],
+          ),
         ),
       ],
     );
@@ -1389,6 +1393,19 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                           hintText: zh
                               ? '搜索标题、提示词、分类或分支...'
                               : 'Search snippets...',
+                          suffixIcon: _searchCtrl.text.isNotEmpty
+                              ? IconButton(
+                                  tooltip: zh ? '清空搜索' : 'Clear search',
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 14,
+                                  ),
+                                  onPressed: () {
+                                    _searchCtrl.clear();
+                                    setState(() {});
+                                  },
+                                )
+                              : null,
                         ),
                         onChanged: (_) => setState(() {}),
                       ),
@@ -2239,11 +2256,10 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
                 ),
               ),
               Expanded(
-                child: switch (_mobilePane) {
-                  0 => categoriesPane,
-                  2 => editorPane,
-                  _ => listPane,
-                },
+                child: IndexedStack(
+                  index: _mobilePane.clamp(0, 2),
+                  children: [categoriesPane, listPane, editorPane],
+                ),
               ),
             ],
           );
@@ -2758,7 +2774,8 @@ class _SnippetFullEditorPaneState extends State<_SnippetFullEditorPane> {
                       ),
                       const Spacer(),
                       OutlinedButton.icon(
-                        onPressed: () => widget.onStartNewBranch(s, '服装'),
+                        onPressed: () =>
+                            widget.onStartNewBranch(s, zh ? '服装' : 'Outfit'),
                         icon: const Icon(Icons.add_rounded, size: 14),
                         label: Text(zh ? '添加分支' : 'Add Branch'),
                       ),

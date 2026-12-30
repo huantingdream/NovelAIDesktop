@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -18,14 +20,20 @@ class NovelAiAuthException implements Exception {
 
 class NovelAiAuthService {
   NovelAiAuthService({http.Client? client, this.apiBaseUrl = defaultApiBaseUrl})
-    : _client = client ?? http.Client();
+    : _ownsClient = client == null,
+      _client = client ?? http.Client();
 
   /// NovelAI migrated `/user/subscription`, `/user/data`, and `/user/login`
   /// to `image.novelai.net` (old `api.novelai.net` paths return 404).
   static const String defaultApiBaseUrl = 'https://image.novelai.net';
 
+  final bool _ownsClient;
   final http.Client _client;
   final String apiBaseUrl;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   /// Match novelai-chrome-assistant/src/wire.ts accountId exactly.
   static String? driveOwner(Map<String, dynamic> data) {
@@ -108,23 +116,25 @@ class NovelAiAuthService {
 
     final prefix = password.substring(0, min(6, password.length));
     final preSalt = '$prefix${normalizedEmail}novelai_data_access_key';
-    final blake2b = Blake2b(hashLengthInBytes: 16);
-    final saltHash = await blake2b.hash(utf8.encode(preSalt));
+    return Isolate.run(() async {
+      final blake2b = Blake2b(hashLengthInBytes: 16);
+      final saltHash = await blake2b.hash(utf8.encode(preSalt));
 
-    final argon2 = Argon2id(
-      parallelism: 1,
-      memory: 2000000 ~/ 1024,
-      iterations: 2,
-      hashLength: 64,
-    );
+      final argon2 = Argon2id(
+        parallelism: 1,
+        memory: 2000000 ~/ 1024,
+        iterations: 2,
+        hashLength: 64,
+      );
 
-    final derived = await argon2.deriveKeyFromPassword(
-      password: password,
-      nonce: saltHash.bytes,
-    );
-    final rawBytes = await derived.extractBytes();
-    final encoded = base64Url.encode(rawBytes);
-    return encoded.substring(0, min(64, encoded.length));
+      final derived = await argon2.deriveKeyFromPassword(
+        password: password,
+        nonce: saltHash.bytes,
+      );
+      final rawBytes = await derived.extractBytes();
+      final encoded = base64Url.encode(rawBytes);
+      return encoded.substring(0, min(64, encoded.length));
+    });
   }
 
   /// Logs in with email & password and returns the session accessToken JWT.
@@ -133,36 +143,52 @@ class NovelAiAuthService {
     required String password,
   }) async {
     final key = await deriveAccessKey(email: email, password: password);
-    final bases = _candidateBases(apiBaseUrl);
+    final bases = _loginCandidateBases(apiBaseUrl);
     http.Response? lastResp;
 
     for (final base in bases) {
       final uri = Uri.parse('$base/user/login');
-      final response = await _client
-          .post(
-            uri,
-            headers: const {
-              'Content-Type': 'application/json',
-              'Accept': 'application/json',
-            },
-            body: jsonEncode({'key': key}),
-          )
-          .timeout(const Duration(seconds: 25));
+      final http.Response response;
+      try {
+        response = await _client
+            .post(
+              uri,
+              headers: const {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+              },
+              body: jsonEncode({'key': key}),
+            )
+            .timeout(const Duration(seconds: 25));
+      } on TimeoutException {
+        throw const NovelAiAuthException('登录请求超时，请检查网络连接后重试');
+      } on http.ClientException {
+        throw const NovelAiAuthException('无法连接登录服务，请检查网络或接口地址');
+      }
       lastResp = response;
       if (response.statusCode == 404) continue;
       if (response.statusCode == 401) {
         throw const NovelAiAuthException('邮箱或密码错误，认证失败 (401)', statusCode: 401);
       }
       if (response.statusCode >= 200 && response.statusCode < 300) {
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-        final token = (decoded['accessToken'] ?? '').toString().trim();
+        final Object? decoded;
+        try {
+          decoded = jsonDecode(
+            utf8.decode(response.bodyBytes, allowMalformed: true),
+          );
+        } on FormatException {
+          throw const NovelAiAuthException('服务器返回了无法解析的登录响应');
+        }
+        final token = decoded is Map
+            ? (decoded['accessToken'] ?? '').toString().trim()
+            : '';
         if (token.isEmpty) {
           throw const NovelAiAuthException('服务器未返回有效的 accessToken');
         }
         return token;
       }
       throw NovelAiAuthException(
-        '登录失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
+        '登录失败 (HTTP ${response.statusCode})',
         statusCode: response.statusCode,
       );
     }
@@ -314,6 +340,17 @@ class NovelAiAuthService {
     );
   }
 
+  static List<String> _loginCandidateBases(String configured) {
+    final clean = _cleanBase(configured);
+    // Never forward email/derived key from a custom proxy URL to the official
+    // endpoint. Only fall back from empty or the deprecated api.novelai.net host.
+    if (clean.isEmpty) return const [defaultApiBaseUrl];
+    if (clean == 'https://api.novelai.net') {
+      return const [defaultApiBaseUrl, 'https://api.novelai.net'];
+    }
+    return [clean];
+  }
+
   static List<String> _candidateBases(String configured) {
     final clean = _cleanBase(configured);
     final list = <String>[];
@@ -330,16 +367,4 @@ class NovelAiAuthService {
 
   static String _cleanBase(String url) =>
       url.trim().replaceAll(RegExp(r'/+$'), '');
-
-  static String _extractError(String body) {
-    try {
-      final parsed = jsonDecode(body);
-      if (parsed is Map) {
-        final msg = parsed['message'] ?? parsed['error'] ?? parsed['detail'];
-        if (msg != null) return msg.toString();
-      }
-    } catch (_) {}
-    final trimmed = body.trim();
-    return trimmed.length > 160 ? '${trimmed.substring(0, 160)}...' : trimmed;
-  }
 }

@@ -14,8 +14,15 @@ class AiPromptException implements Exception {
 }
 
 class AiPromptService {
-  AiPromptService({http.Client? client}) : _client = client ?? http.Client();
+  AiPromptService({http.Client? client})
+    : _ownsClient = client == null,
+      _client = client ?? http.Client();
+  final bool _ownsClient;
   final http.Client _client;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   static const Map<AiStyle, String> _styleHints = {
     AiStyle.auto:
@@ -163,19 +170,18 @@ class AiPromptService {
       headers['x-api-key'] = profile.apiKey.trim();
       headers['anthropic-version'] = '2023-06-01';
     } else if (profile.protocol == AiProtocol.gemini) {
-      final sep = requestUrl.contains('?') ? '&' : '?';
-      requestUrl =
-          '$requestUrl${sep}key=${Uri.encodeQueryComponent(profile.apiKey.trim())}';
+      headers['x-goog-api-key'] = profile.apiKey.trim();
     }
 
     final response = await _client
         .get(Uri.parse(requestUrl), headers: headers)
         .timeout(const Duration(seconds: 20));
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw AiPromptException(_mapError(response.statusCode, response.body));
+      throw AiPromptException(_mapError(response.statusCode, body));
     }
 
-    final decoded = jsonDecode(response.body);
+    final decoded = jsonDecode(body);
     final ids = <String>[];
     if (decoded is Map<String, dynamic>) {
       final list =
@@ -303,9 +309,10 @@ class AiPromptService {
         final response = await _client
             .post(Uri.parse(url), headers: headers, body: jsonEncode(body))
             .timeout(const Duration(seconds: 90));
+        final respBody = utf8.decode(response.bodyBytes, allowMalformed: true);
 
         if (response.statusCode == 400 && attempt < 2) {
-          final lower = response.body.toLowerCase();
+          final lower = respBody.toLowerCase();
           var adjusted = false;
           if (lower.contains('max_tokens') && !useMaxCompletion) {
             useMaxCompletion = true;
@@ -323,12 +330,10 @@ class AiPromptService {
         }
 
         if (response.statusCode < 200 || response.statusCode >= 300) {
-          throw AiPromptException(
-            _mapError(response.statusCode, response.body),
-          );
+          throw AiPromptException(_mapError(response.statusCode, respBody));
         }
 
-        final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+        final decoded = jsonDecode(respBody) as Map<String, dynamic>;
         final choices = decoded['choices'] as List<dynamic>? ?? const [];
         if (choices.isEmpty) {
           throw const AiPromptException('AI 接口返回空 choices');
@@ -342,9 +347,6 @@ class AiPromptService {
     }
 
     if (profile.protocol == AiProtocol.gemini) {
-      final sep = url.contains('?') ? '&' : '?';
-      final requestUrl =
-          '$url${sep}key=${Uri.encodeQueryComponent(profile.apiKey.trim())}';
       final body = {
         'systemInstruction': {
           'parts': [
@@ -363,16 +365,21 @@ class AiPromptService {
       };
       final response = await _client
           .post(
-            Uri.parse(requestUrl),
-            headers: const {'Content-Type': 'application/json'},
+            Uri.parse(url),
+            headers: {
+              'Content-Type': 'application/json',
+              if (profile.apiKey.trim().isNotEmpty)
+                'x-goog-api-key': profile.apiKey.trim(),
+            },
             body: jsonEncode(body),
           )
           .timeout(const Duration(seconds: 90));
+      final respBody = utf8.decode(response.bodyBytes, allowMalformed: true);
 
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw AiPromptException(_mapError(response.statusCode, response.body));
+        throw AiPromptException(_mapError(response.statusCode, respBody));
       }
-      final decoded = jsonDecode(response.body) as Map<String, dynamic>;
+      final decoded = jsonDecode(respBody) as Map<String, dynamic>;
       final candidates = decoded['candidates'] as List<dynamic>? ?? const [];
       if (candidates.isEmpty) {
         throw const AiPromptException('Gemini 未返回有效内容');

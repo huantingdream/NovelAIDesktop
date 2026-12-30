@@ -194,6 +194,14 @@ def main():
                           (ROOT / "pubspec.yaml").read_text(), re.M)
     require(len(declared) == 1 and args.tag == "v" + declared[0][0], "Tag differs from pubspec.yaml")
     version, build = declared[0]
+    app_const = re.findall(
+        r"static const String appVersion = '(\d+\.\d+\.\d+)';",
+        (ROOT / "lib/core/constants/app_constants.dart").read_text(),
+    )
+    require(
+        len(app_const) == 1 and app_const[0] == version,
+        "AppConstants.appVersion differs from pubspec.yaml",
+    )
     unsigned = args.apk.resolve(strict=True)
     require(unsigned.name == UNSIGNED, f"Expected {UNSIGNED}")
     tools = build_tools()

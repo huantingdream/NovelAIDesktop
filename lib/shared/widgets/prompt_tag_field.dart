@@ -81,7 +81,7 @@ class _PromptTagFieldState extends State<PromptTagField> {
         !_available ||
         (_requestScope != null && _requestScope != _scope)) {
       _composing = false;
-      _cancel(rebuild: false);
+      _cancel(rebuild: false, deferOverlayHide: true);
     }
   }
 
@@ -93,12 +93,22 @@ class _PromptTagFieldState extends State<PromptTagField> {
     super.dispose();
   }
 
-  void _cancel({bool rebuild = true}) {
+  void _cancel({bool rebuild = true, bool deferOverlayHide = false}) {
     _debounce?.cancel();
     _serial++;
     _requestScope = null;
     _navigated = false;
-    if (_overlay.isShowing) _overlay.hide();
+    if (_overlay.isShowing) {
+      if (deferOverlayHide) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _requestScope == null && _overlay.isShowing) {
+            _overlay.hide();
+          }
+        });
+      } else {
+        _overlay.hide();
+      }
+    }
     if (_items.isEmpty) return;
     _items = const [];
     if (rebuild) setState(() {});
@@ -231,14 +241,24 @@ class _PromptTagFieldState extends State<PromptTagField> {
         controller: _overlay,
         overlayChildBuilder: (overlayCtx) {
           if (_items.isEmpty) return const SizedBox.shrink();
+          final renderBox = context.findRenderObject() as RenderBox?;
+          final media = MediaQuery.of(overlayCtx);
+          final spaceBelow = renderBox == null
+              ? 300.0
+              : (media.size.height -
+                    media.viewInsets.bottom -
+                    renderBox
+                        .localToGlobal(Offset(0, renderBox.size.height))
+                        .dy);
+          final flipUp = spaceBelow < 160.0;
           return CompositedTransformFollower(
             link: _layerLink,
             showWhenUnlinked: false,
-            targetAnchor: Alignment.bottomLeft,
-            followerAnchor: Alignment.topLeft,
-            offset: const Offset(0, 4),
+            targetAnchor: flipUp ? Alignment.topLeft : Alignment.bottomLeft,
+            followerAnchor: flipUp ? Alignment.bottomLeft : Alignment.topLeft,
+            offset: Offset(0, flipUp ? -4 : 4),
             child: Align(
-              alignment: Alignment.topLeft,
+              alignment: flipUp ? Alignment.bottomLeft : Alignment.topLeft,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
                   maxWidth: math.min(

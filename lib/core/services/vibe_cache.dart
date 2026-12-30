@@ -1,9 +1,13 @@
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+
+import 'file_ops.dart';
+
 import 'package:path_provider/path_provider.dart';
 
 import '../models/generation_models.dart';
@@ -78,6 +82,20 @@ class VibeCache {
       for (var i = 0; i < hash.length; i++) {
         if (hash[i] != data[i]) return null;
       }
+      // Best-effort LRU touch when older than 1 hour so active paid Vibes stay
+      // warm without causing excessive metadata writes.
+      unawaited(
+        file
+            .stat()
+            .then((stat) {
+              final now = DateTime.now();
+              if (now.difference(stat.modified) > const Duration(hours: 1)) {
+                return file.setLastModified(now);
+              }
+              return Future<void>.value();
+            })
+            .catchError((_) {}),
+      );
       return _remember(key, vector);
     } catch (_) {
       return null;
@@ -120,7 +138,19 @@ class VibeCache {
       final data = BytesBuilder(copy: false)
         ..add(sha256.convert(vector).bytes)
         ..add(vector);
-      await file.writeAsBytes(data.takeBytes(), flush: true);
+      final tmp = File(
+        '${file.path}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
+      try {
+        await tmp.writeAsBytes(data.takeBytes(), flush: true);
+        await renameFileWithRetry(tmp, file.path);
+      } finally {
+        if (await tmp.exists()) {
+          try {
+            await tmp.delete();
+          } catch (_) {}
+        }
+      }
       onWrite?.call();
     } catch (_) {
       // Keep the paid result in memory even if local storage is unavailable.

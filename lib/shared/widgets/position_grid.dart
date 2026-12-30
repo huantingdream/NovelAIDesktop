@@ -64,35 +64,37 @@ class PositionGrid extends StatelessWidget {
                 final selected = row == activeRow && col == activeCol;
                 final label = '${_cols[col]}${row + 1}';
 
-                return InkWell(
-                  onTap: enabled
-                      ? () => onChanged(_centers[col], _centers[row])
-                      : null,
+                return Material(
+                  color: selected
+                      ? colorScheme.primary
+                      : colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(5),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? colorScheme.primary
-                          : colorScheme.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: selected
-                            ? colorScheme.primary
-                            : colorScheme.outlineVariant,
+                  child: InkWell(
+                    onTap: enabled
+                        ? () => onChanged(_centers[col], _centers[row])
+                        : null,
+                    borderRadius: BorderRadius.circular(5),
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(
+                          color: selected
+                              ? colorScheme.primary
+                              : colorScheme.outlineVariant,
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: selected
-                            ? FontWeight.w700
-                            : FontWeight.w500,
-                        color: selected
-                            ? colorScheme.onPrimary
-                            : colorScheme.onSurfaceVariant,
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                          color: selected
+                              ? colorScheme.onPrimary
+                              : colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
                   ),

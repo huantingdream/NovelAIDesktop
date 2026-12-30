@@ -89,27 +89,27 @@ class StudioLibraryPanel extends StatelessWidget {
             ),
           Container(height: 1, color: palette.hairline),
           Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 150),
-              child: switch (activeTab) {
-                0 => _InlineSnippetsView(
+            child: IndexedStack(
+              index: activeTab.clamp(0, 2),
+              children: [
+                _InlineSnippetsView(
                   key: const ValueKey('lib-snippets'),
                   controller: controller,
                   onNavigateToStudio: onNavigateToStudio,
                   onSnippetsApplied: onSnippetsApplied,
                 ),
-                1 => _InlineAiView(
+                _InlineAiView(
                   key: const ValueKey('lib-ai'),
                   controller: controller,
                   onNavigateToStudio: onNavigateToStudio,
                 ),
-                _ => _InlinePresetsView(
+                _InlinePresetsView(
                   key: const ValueKey('lib-presets'),
                   controller: controller,
                   inlineFilter: constraints.maxWidth >= 520,
                   onNavigateToStudio: onNavigateToStudio,
                 ),
-              },
+              ],
             ),
           ),
         ],
@@ -1801,9 +1801,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                             : selectedCategory.selectionMode.description(zh),
                         child: PopupMenuButton<String>(
                           key: const ValueKey('studio-category-mode-switcher'),
-                          tooltip: zh
-                              ? '切换当前分类插入模式'
-                              : 'Category insertion mode',
+                          tooltip: '',
                           padding: EdgeInsets.zero,
                           onSelected: (v) {
                             if (v == 'dedicatedSlot') {
@@ -2325,7 +2323,7 @@ class _InlineSnippetsViewState extends State<_InlineSnippetsView> {
                       },
                       onAddBranch: () => _openEditor(
                         presetParent: root,
-                        presetBranchGroup: '服装',
+                        presetBranchGroup: zh ? '服装' : 'Outfit',
                         presetTarget: root.target,
                       ),
                       onToggleBranchMode: (grp) =>
@@ -3364,6 +3362,24 @@ class _InlineAiViewState extends State<_InlineAiView> {
                     result.positive,
                     style: StudioFonts.monoStyle(size: 11),
                   ),
+                  if (result.negative.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      zh ? '反向提示词' : 'Negative',
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: palette.mutedText),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      result.negative,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: StudioFonts.monoStyle(
+                        size: 10.5,
+                        color: palette.mutedText,
+                      ),
+                    ),
+                  ],
                   if (result.roles.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
@@ -3372,6 +3388,19 @@ class _InlineAiViewState extends State<_InlineAiView> {
                           : '${result.roles.length} role(s) split',
                       style: Theme.of(context).textTheme.labelSmall,
                     ),
+                    for (final role in result.roles)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          '• ${role.name.isNotEmpty ? "${role.name}: " : ""}${role.prompt}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: StudioFonts.monoStyle(
+                            size: 10.5,
+                            color: palette.mutedText,
+                          ),
+                        ),
+                      ),
                   ],
                   const SizedBox(height: 8),
                   Row(
@@ -3541,6 +3570,16 @@ class _InlinePresetsViewState extends State<_InlinePresetsView> {
                   decoration: InputDecoration(
                     prefixIcon: const Icon(Icons.search_rounded, size: 15),
                     hintText: zh ? '搜索预设...' : 'Search presets...',
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            tooltip: zh ? '清空搜索' : 'Clear search',
+                            icon: const Icon(Icons.close_rounded, size: 14),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() {});
+                            },
+                          )
+                        : null,
                   ),
                   onChanged: (_) => setState(() {}),
                 ),

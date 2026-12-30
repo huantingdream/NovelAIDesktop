@@ -53,7 +53,10 @@ import UIKit
         }
       case "openUrl":
         guard let raw = call.arguments as? String,
-              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+              let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              !(url.host?.isEmpty ?? true) else {
           result(false)
           return
         }
@@ -105,7 +108,7 @@ import UIKit
           }
           let folder = documents.resolvingSymlinksInPath().appendingPathComponent("Books", isDirectory: true)
           let file = folder.appendingPathComponent(name)
-          guard ["txt", "md", "epub", "mp3", "png"].contains(file.pathExtension),
+          guard ["txt", "md", "epub", "mp3", "png"].contains(file.pathExtension.lowercased()),
                 file.resolvingSymlinksInPath().path == file.path,
                 (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
             result(false)

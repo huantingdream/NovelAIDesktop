@@ -8,6 +8,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <cwctype>
 #include <optional>
 #include <string>
 
@@ -76,6 +77,30 @@ std::wstring Utf16FromUtf8(const std::string& utf8) {
   return wide;
 }
 
+bool IsAllowedHttpUrl(const std::wstring& url) {
+  if (url.empty()) return false;
+  for (wchar_t ch : url) {
+    if (ch < 0x20 || std::iswspace(ch)) return false;
+  }
+  std::wstring lower;
+  lower.reserve(std::min<size_t>(url.size(), 8));
+  for (size_t i = 0; i < url.size() && i < 8; ++i) {
+    lower.push_back(static_cast<wchar_t>(std::towlower(url[i])));
+  }
+  size_t prefix_len = 0;
+  if (lower.rfind(L"https://", 0) == 0) {
+    prefix_len = 8;
+  } else if (lower.rfind(L"http://", 0) == 0) {
+    prefix_len = 7;
+  } else {
+    return false;
+  }
+  if (url.size() <= prefix_len) return false;
+  const wchar_t first_host = url[prefix_len];
+  return first_host != L'/' && first_host != L'\\' && first_host != L'?' &&
+         first_host != L'#';
+}
+
 bool ShellOpenWide(HWND hwnd, const std::wstring& target) {
   if (target.empty()) return false;
   const auto res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
@@ -85,6 +110,9 @@ bool ShellOpenWide(HWND hwnd, const std::wstring& target) {
 
 bool ShellRevealWide(HWND hwnd, std::wstring path) {
   if (path.empty()) return false;
+  for (wchar_t ch : path) {
+    if (ch < 0x20 || ch == L'"') return false;
+  }
   std::replace(path.begin(), path.end(), L'/', L'\\');
   const std::wstring arg = L"/select,\"" + path + L"\"";
   const auto res = reinterpret_cast<INT_PTR>(::ShellExecuteW(
@@ -425,7 +453,13 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "close") {
           ::PostMessage(hwnd_handle, WM_CLOSE, 0, 0);
           result->Success();
-        } else if (method == "openUrl" || method == "openPath") {
+        } else if (method == "openUrl") {
+          const auto* arg = std::get_if<std::string>(call.arguments());
+          const std::wstring wide = arg != nullptr ? Utf16FromUtf8(*arg) : L"";
+          const bool ok =
+              IsAllowedHttpUrl(wide) && ShellOpenWide(hwnd_handle, wide);
+          result->Success(flutter::EncodableValue(ok));
+        } else if (method == "openPath") {
           const auto* arg = std::get_if<std::string>(call.arguments());
           const bool ok =
               arg != nullptr && ShellOpenWide(hwnd_handle, Utf16FromUtf8(*arg));

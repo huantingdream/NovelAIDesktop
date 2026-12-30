@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import 'file_ops.dart';
+
 /// Finish writing before publishing any user-visible file. Only a name
 /// explicitly selected through Save As can replace an existing regular file.
 abstract final class ExportFile {
@@ -41,7 +43,7 @@ abstract final class ExportFile {
             type != FileSystemEntityType.notFound) {
           throw const FileSystemException('Invalid export destination');
         }
-        return await tmp.rename(path);
+        return await renameFileWithRetry(tmp, path);
       }
       final stem = p.withoutExtension(path);
       final extension = p.extension(path);
@@ -55,9 +57,11 @@ abstract final class ExportFile {
           continue;
         }
         try {
-          return tmp.renameSync(file.path);
+          return renameFileSyncWithRetry(tmp, file.path);
         } catch (_) {
-          if (file.existsSync() && file.lengthSync() == 0) file.deleteSync();
+          try {
+            if (file.existsSync() && file.lengthSync() == 0) file.deleteSync();
+          } catch (_) {}
           rethrow;
         }
       }

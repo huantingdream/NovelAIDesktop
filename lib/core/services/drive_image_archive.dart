@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import 'file_ops.dart';
+
 import '../models/drive_models.dart';
 import 'google_drive_service.dart';
 import 'image_archive.dart';
@@ -152,9 +154,11 @@ class DriveImageArchive {
           continue;
         }
         try {
-          partial.renameSync(path);
+          renameFileSyncWithRetry(partial, path);
         } catch (_) {
-          if (file.existsSync() && file.lengthSync() == 0) file.deleteSync();
+          try {
+            if (file.existsSync() && file.lengthSync() == 0) file.deleteSync();
+          } catch (_) {}
           rethrow;
         }
         _localDigests[path] = (stat: await file.stat(), digest: expected!);

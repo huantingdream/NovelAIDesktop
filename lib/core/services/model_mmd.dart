@@ -36,8 +36,10 @@ class _MmdReader {
   bool unicode = false;
   String str() {
     final length = u32();
+    if (length > 1048576 || (unicode && length.isOdd)) {
+      throw const FormatException();
+    }
     final start = take(length);
-    if (length > 1048576) throw const FormatException();
     return unicode
         ? String.fromCharCodes([
             for (int k = 0; k < length; k += 2)

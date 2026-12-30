@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../constants/app_constants.dart';
 import '../models/ai_models.dart';
 import '../models/story_models.dart';
+import 'ai_prompt_service.dart';
 
 part 'novelai_text_response.dart';
 part 'story_pacing.dart';
@@ -869,13 +870,63 @@ class NovelAiTextService {
     http.Client? client,
     this.textBaseUrl = defaultTextBaseUrl,
     this.zh = true,
-  }) : _client = client ?? http.Client();
+  }) : _ownsClient = client == null,
+       _client = client ?? http.Client();
 
   static const String defaultTextBaseUrl = 'https://text.novelai.net';
+  static const Duration _streamIdleTimeout = Duration(seconds: 45);
 
+  final bool _ownsClient;
   final http.Client _client;
   final String textBaseUrl;
   final bool zh;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
+
+  static String _resolveOpenAiChatUrl(String rawBase) {
+    final base = AiPromptService.normalizeBaseUrl(rawBase, AiProtocol.openai);
+    final uri = Uri.parse(base);
+    final path = uri.path.replaceAll(RegExp(r'/+$'), '');
+    if (RegExp(r'/chat/completions$', caseSensitive: false).hasMatch(path)) {
+      return base;
+    }
+    return path.isEmpty
+        ? '$base/v1/chat/completions'
+        : '$base/chat/completions';
+  }
+
+  static String _resolveGeminiUrl(
+    String rawBase,
+    String model, {
+    required bool stream,
+  }) {
+    final base = rawBase.trim().isEmpty
+        ? 'https://generativelanguage.googleapis.com/v1beta'
+        : rawBase.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleanModel = model.trim().replaceFirst(
+      RegExp(r'^models/', caseSensitive: false),
+      '',
+    );
+    final encodedModel = Uri.encodeComponent(cleanModel);
+    final action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+    return '$base/models/$encodedModel:$action';
+  }
+
+  static bool _isOpenAiReasoningModel(String model) =>
+      RegExp(r'^(?:gpt-5|o1|o3|o4)', caseSensitive: false).hasMatch(model);
+
+  Stream<String> _withIdleTimeout(Stream<String> source) => source.timeout(
+    _streamIdleTimeout,
+    onTimeout: (sink) => sink.addError(
+      NovelAiTextException(
+        zh
+            ? '续写流长时间无响应，已自动停止。'
+            : 'Stream stalled with no response and was stopped.',
+      ),
+    ),
+  );
   int _generationRequests = 0;
 
   /// Native continuations only. Tokenization and custom AI are independent.
@@ -1132,9 +1183,8 @@ class NovelAiTextService {
     final base = profile.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     switch (profile.protocol) {
       case AiProtocol.openai:
-        final uri = Uri.parse(
-          base.endsWith('/chat/completions') ? base : '$base/chat/completions',
-        );
+        final uri = Uri.parse(_resolveOpenAiChatUrl(base));
+        final openAiReasoning = _isOpenAiReasoningModel(model);
         final req = http.Request('POST', uri)
           ..headers.addAll({
             'Content-Type': 'application/json',
@@ -1144,8 +1194,12 @@ class NovelAiTextService {
           ..body = jsonEncode({
             'model': model,
             'stream': true,
-            'temperature': config.temperature.clamp(0.0, 2.0),
-            'max_tokens': limit,
+            if (!openAiReasoning)
+              'temperature': config.temperature.clamp(0.0, 2.0),
+            if (openAiReasoning)
+              'max_completion_tokens': limit
+            else
+              'max_tokens': limit,
             'messages': [
               {'role': 'system', 'content': systemPrompt},
               {'role': 'user', 'content': userPrompt.toString()},
@@ -1169,9 +1223,9 @@ class NovelAiTextService {
           if (text.isNotEmpty) yield text;
           return;
         }
-        final lines = resp.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter());
+        final lines = _withIdleTimeout(
+          resp.stream.transform(utf8.decoder).transform(const LineSplitter()),
+        );
         await for (final line in lines) {
           final trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
@@ -1182,16 +1236,12 @@ class NovelAiTextService {
         }
 
       case AiProtocol.gemini:
-        final root = base.isEmpty
-            ? 'https://generativelanguage.googleapis.com/v1beta'
-            : base;
-        final uri = Uri.parse(
-          '$root/models/$model:streamGenerateContent?alt=sse&key=$key',
-        );
+        final uri = Uri.parse(_resolveGeminiUrl(base, model, stream: true));
         final req = http.Request('POST', uri)
-          ..headers.addAll(const {
+          ..headers.addAll({
             'Content-Type': 'application/json',
             'Accept': 'text/event-stream, application/json',
+            if (key.isNotEmpty) 'x-goog-api-key': key,
           })
           ..body = jsonEncode({
             'system_instruction': {
@@ -1230,9 +1280,9 @@ class NovelAiTextService {
           if (text.isNotEmpty) yield text;
           return;
         }
-        final lines = resp.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter());
+        final lines = _withIdleTimeout(
+          resp.stream.transform(utf8.decoder).transform(const LineSplitter()),
+        );
         await for (final line in lines) {
           final trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
@@ -1282,9 +1332,9 @@ class NovelAiTextService {
           if (text.isNotEmpty) yield text;
           return;
         }
-        final lines = resp.stream
-            .transform(utf8.decoder)
-            .transform(const LineSplitter());
+        final lines = _withIdleTimeout(
+          resp.stream.transform(utf8.decoder).transform(const LineSplitter()),
+        );
         await for (final line in lines) {
           final trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
@@ -1501,9 +1551,8 @@ class NovelAiTextService {
     final base = profile.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     switch (profile.protocol) {
       case AiProtocol.openai:
-        final uri = Uri.parse(
-          base.endsWith('/chat/completions') ? base : '$base/chat/completions',
-        );
+        final uri = Uri.parse(_resolveOpenAiChatUrl(base));
+        final openAiReasoning = _isOpenAiReasoningModel(model);
         final resp = await _client
             .post(
               uri,
@@ -1513,8 +1562,11 @@ class NovelAiTextService {
               },
               body: jsonEncode({
                 'model': model,
-                'temperature': temperature,
-                'max_tokens': maxTokens,
+                if (!openAiReasoning) 'temperature': temperature,
+                if (openAiReasoning)
+                  'max_completion_tokens': maxTokens
+                else
+                  'max_tokens': maxTokens,
                 'messages': [
                   {'role': 'system', 'content': systemPrompt},
                   {'role': 'user', 'content': userPrompt},
@@ -1522,23 +1574,24 @@ class NovelAiTextService {
               }),
             )
             .timeout(const Duration(seconds: 60));
+        final respBody = utf8.decode(resp.bodyBytes, allowMalformed: true);
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
           throw NovelAiTextException(
-            '自定义 AI 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            '自定义 AI 请求失败 (HTTP ${resp.statusCode}): ${_extractError(respBody)}',
             statusCode: resp.statusCode,
           );
         }
-        return extractJsonText(resp.body);
+        return extractJsonText(respBody);
 
       case AiProtocol.gemini:
-        final root = base.isEmpty
-            ? 'https://generativelanguage.googleapis.com/v1beta'
-            : base;
-        final uri = Uri.parse('$root/models/$model:generateContent?key=$key');
+        final uri = Uri.parse(_resolveGeminiUrl(base, model, stream: false));
         final resp = await _client
             .post(
               uri,
-              headers: const {'Content-Type': 'application/json'},
+              headers: {
+                'Content-Type': 'application/json',
+                if (key.isNotEmpty) 'x-goog-api-key': key,
+              },
               body: jsonEncode({
                 'system_instruction': {
                   'parts': [
@@ -1560,13 +1613,14 @@ class NovelAiTextService {
               }),
             )
             .timeout(const Duration(seconds: 60));
+        final respBody = utf8.decode(resp.bodyBytes, allowMalformed: true);
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
           throw NovelAiTextException(
-            'Gemini 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            'Gemini 请求失败 (HTTP ${resp.statusCode}): ${_extractError(respBody)}',
             statusCode: resp.statusCode,
           );
         }
-        return extractGeminiChunk(resp.body);
+        return extractGeminiChunk(respBody);
 
       case AiProtocol.claude:
         final root = base.isEmpty ? 'https://api.anthropic.com/v1' : base;
@@ -1592,13 +1646,14 @@ class NovelAiTextService {
               }),
             )
             .timeout(const Duration(seconds: 60));
+        final respBody = utf8.decode(resp.bodyBytes, allowMalformed: true);
         if (resp.statusCode < 200 || resp.statusCode >= 300) {
           throw NovelAiTextException(
-            'Claude 请求失败 (HTTP ${resp.statusCode}): ${_extractError(resp.body)}',
+            'Claude 请求失败 (HTTP ${resp.statusCode}): ${_extractError(respBody)}',
             statusCode: resp.statusCode,
           );
         }
-        return extractClaudeChunk(resp.body);
+        return extractClaudeChunk(respBody);
     }
   }
 

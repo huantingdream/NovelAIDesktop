@@ -148,7 +148,9 @@ class CredentialVault {
         }
       }
       if (fields.containsKey('proxy')) {
-        json['proxy']['customUrl'] = fields['proxy'];
+        if (json['proxy'] case final Map proxy) {
+          proxy['customUrl'] = fields['proxy'];
+        }
       }
       for (final p in (json['aiProfiles'] as List? ?? const [])) {
         p['apiKey'] = fields['ai:${p['id']}'] ?? '';

@@ -120,7 +120,8 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
             ),
           ];
 
-    final current = steps[_step.clamp(0, steps.length - 1)];
+    final step = _step.clamp(0, steps.length - 1);
+    final current = steps[step];
 
     return Dialog(
       insetPadding: EdgeInsets.symmetric(
@@ -252,27 +253,27 @@ class _InteractiveGuideDialogState extends State<InteractiveGuideDialog> {
               Row(
                 children: [
                   Text(
-                    '${_step + 1} / ${steps.length}',
+                    '${step + 1} / ${steps.length}',
                     style: Theme.of(context).textTheme.labelSmall
                         ?.copyWith(color: palette.mutedText),
                   ),
                   const Spacer(),
-                  if (_step > 0)
+                  if (step > 0)
                     TextButton(
-                      onPressed: () => setState(() => _step--),
+                      onPressed: () => setState(() => _step = step - 1),
                       child: Text(zh ? '上一步' : 'Previous'),
                     ),
                   const SizedBox(width: 6),
                   FilledButton(
                     onPressed: () {
-                      if (_step < steps.length - 1) {
-                        setState(() => _step++);
+                      if (step < steps.length - 1) {
+                        setState(() => _step = step + 1);
                       } else {
                         Navigator.pop(context);
                       }
                     },
                     child: Text(
-                      _step < steps.length - 1
+                      step < steps.length - 1
                           ? (zh ? '下一条' : 'Next')
                           : (zh ? '开始创作' : 'Start Creating'),
                     ),

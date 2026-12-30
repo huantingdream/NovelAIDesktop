@@ -70,6 +70,7 @@ class _DesktopShellState extends State<DesktopShell>
   void initState() {
     super.initState();
     _configureWindow();
+    widget.controller.addListener(_configureWindow);
     WidgetsBinding.instance.addObserver(this);
     if (kReleaseMode || widget.controller.pendingStudioDraft != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -85,11 +86,16 @@ class _DesktopShellState extends State<DesktopShell>
   @override
   void didUpdateWidget(covariant DesktopShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_configureWindow);
+      widget.controller.addListener(_configureWindow);
+    }
     _configureWindow();
   }
 
   @override
   void dispose() {
+    widget.controller.removeListener(_configureWindow);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -188,6 +194,7 @@ class _DesktopShellState extends State<DesktopShell>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    widget.controller.setAppBackgrounded(state != AppLifecycleState.resumed);
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -337,20 +344,16 @@ class _DesktopShellState extends State<DesktopShell>
     return Stack(
       fit: StackFit.expand,
       children: [
-        Offstage(
-          offstage: isStory,
-          child: TickerMode(
-            enabled: !isStory,
-            child: StudioPage(key: _imageStudio, controller: c),
-          ),
+        _OffstageGatedPage(
+          key: const ValueKey('studio-image'),
+          active: !isStory,
+          builder: (_) => StudioPage(key: _imageStudio, controller: c),
         ),
         if (_mountedStoryStudio)
-          Offstage(
-            offstage: !isStory,
-            child: TickerMode(
-              enabled: isStory,
-              child: StoryStudioPage(key: _storyStudio, controller: c),
-            ),
+          _OffstageGatedPage(
+            key: const ValueKey('studio-story'),
+            active: isStory,
+            builder: (_) => StoryStudioPage(key: _storyStudio, controller: c),
           ),
       ],
     );
@@ -358,24 +361,30 @@ class _DesktopShellState extends State<DesktopShell>
 
   @override
   Widget build(BuildContext context) {
-    // The shell owns the Scaffold, including notices already visible during a
-    // resize. Leave the transparent margins available for clicks underneath.
-    final width = MediaQuery.sizeOf(context).width;
-    final side = ((width - 368) / 2).clamp(12.0, double.infinity);
-    final c = widget.controller;
-    // Once a side margin fits the inspector at its widest, the
-    // notice can sit beside it. The compact layout has a full-width footer.
-    final aboveControls =
-        side < StudioPage.maxInspectorWidth &&
-        c.destination == AppDestination.studio &&
-        c.studioMode == StudioWorkspaceMode.image;
-    final bottom = aboveControls
-        ? (c.isClientQueueBatchRunning ? 120.0 : 64.0)
-        : 14.0;
-    return SnackBarTheme(
-      data: SnackBarTheme.of(context)
-          .copyWith(insetPadding: EdgeInsets.fromLTRB(side, 0, side, bottom)),
-      child: _buildWorkspace(context),
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        // The shell owns the Scaffold, including notices already visible during a
+        // resize. Leave the transparent margins available for clicks underneath.
+        final width = MediaQuery.sizeOf(context).width;
+        final side = ((width - 368) / 2).clamp(12.0, double.infinity);
+        final c = widget.controller;
+        // Once a side margin fits the inspector at its widest, the
+        // notice can sit beside it. The compact layout has a full-width footer.
+        final aboveControls =
+            side < StudioPage.maxInspectorWidth &&
+            c.destination == AppDestination.studio &&
+            c.studioMode == StudioWorkspaceMode.image;
+        final bottom = aboveControls
+            ? (c.isClientQueueBatchRunning ? 120.0 : 64.0)
+            : 14.0;
+        return SnackBarTheme(
+          data: SnackBarTheme.of(
+            context,
+          ).copyWith(insetPadding: EdgeInsets.fromLTRB(side, 0, side, bottom)),
+          child: _buildWorkspace(context),
+        );
+      },
     );
   }
 
@@ -465,8 +474,9 @@ class _DesktopShellState extends State<DesktopShell>
         for (var i = 0; i < AppDestination.values.length; i++)
           if (_mountedPages.contains(i))
             _LazyAnimatedPage(
+              key: ValueKey(i),
               active: currentIdx == i,
-              child: _buildPageByIndex(i),
+              builder: (_) => _buildPageByIndex(i),
             ),
       ],
     );
@@ -612,24 +622,89 @@ class _DesktopShellState extends State<DesktopShell>
   }
 }
 
-class _LazyAnimatedPage extends StatelessWidget {
-  const _LazyAnimatedPage({required this.active, required this.child});
+class _OffstageGatedPage extends StatefulWidget {
+  const _OffstageGatedPage({
+    super.key,
+    required this.active,
+    required this.builder,
+  });
 
   final bool active;
-  final Widget child;
+  final WidgetBuilder builder;
+
+  @override
+  State<_OffstageGatedPage> createState() => _OffstageGatedPageState();
+}
+
+class _OffstageGatedPageState extends State<_OffstageGatedPage> {
+  Widget? _cached;
 
   @override
   Widget build(BuildContext context) {
+    if (widget.active || _cached == null) {
+      _cached = widget.builder(context);
+    }
     return Offstage(
-      offstage: !active,
+      offstage: !widget.active,
+      child: TickerMode(enabled: widget.active, child: _cached!),
+    );
+  }
+}
+
+class _LazyAnimatedPage extends StatefulWidget {
+  const _LazyAnimatedPage({
+    super.key,
+    required this.active,
+    required this.builder,
+  });
+
+  final bool active;
+  final WidgetBuilder builder;
+
+  @override
+  State<_LazyAnimatedPage> createState() => _LazyAnimatedPageState();
+}
+
+class _LazyAnimatedPageState extends State<_LazyAnimatedPage>
+    with SingleTickerProviderStateMixin {
+  Widget? _cached;
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 170),
+    value: 1.0,
+  );
+  late final Animation<double> _curve = CurvedAnimation(
+    parent: _anim,
+    curve: Curves.easeOutCubic,
+  );
+
+  @override
+  void didUpdateWidget(covariant _LazyAnimatedPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.active && widget.active) {
+      _anim.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.active || _cached == null) {
+      _cached = widget.builder(context);
+    }
+    return Offstage(
+      offstage: !widget.active,
       child: TickerMode(
-        enabled: active,
-        child: TweenAnimationBuilder<double>(
-          key: ValueKey(active),
-          tween: Tween(begin: active ? 0.0 : 1.0, end: 1.0),
-          duration: const Duration(milliseconds: 170),
-          curve: Curves.easeOutCubic,
-          builder: (context, t, child) {
+        enabled: widget.active,
+        child: AnimatedBuilder(
+          animation: _curve,
+          builder: (context, child) {
+            final t = _curve.value;
             return Opacity(
               opacity: t,
               child: Transform.translate(
@@ -638,7 +713,7 @@ class _LazyAnimatedPage extends StatelessWidget {
               ),
             );
           },
-          child: child,
+          child: _cached!,
         ),
       ),
     );

@@ -98,7 +98,11 @@ extension StoryWorkspace on AppController {
     final progress = _storyProgress[storyId] ?? const StoryProgress();
     if (progress.positions[chapterId] == value) return;
     _storyProgress[storyId] = progress.remember(chapterId, value);
-    _schedulePersist();
+    _positionPersistTimer?.cancel();
+    _positionPersistTimer = Timer(const Duration(milliseconds: 650), () {
+      _positionPersistTimer = null;
+      if (!_disposed) unawaited(_persist(trackDirty: false));
+    });
   }
 
   void importStoryBook(String title, StoryBook book) {

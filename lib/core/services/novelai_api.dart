@@ -67,14 +67,23 @@ class NovelAiImageService {
     http.Client? client,
     VibeCache? vibeCache,
     this.imageBaseUrl = defaultImageBaseUrl,
-  }) : _client = client ?? http.Client(),
+    this.zh = true,
+  }) : _ownsClient = client == null,
+       _client = client ?? http.Client(),
        vibeCache = vibeCache ?? VibeCache();
 
   static const String defaultImageBaseUrl = 'https://image.novelai.net';
 
+  final bool _ownsClient;
   final http.Client _client;
   final VibeCache vibeCache;
   final String imageBaseUrl;
+  final bool zh;
+
+  void close() {
+    if (_ownsClient) _client.close();
+  }
+
   final Random _random = Random.secure();
   int _generationRequests = 0;
 
@@ -236,10 +245,16 @@ class NovelAiImageService {
   }) async {
     final cleanToken = token.trim();
     if (cleanToken.isEmpty) {
-      throw const NovelAiApiException('请先在「账号与用量」页面登录或配置 Persistent API Token');
+      throw NovelAiApiException(
+        zh
+            ? '请先在「账号与用量」页面登录或配置 Persistent API Token'
+            : 'Sign in or configure a Persistent API Token in Account first.',
+      );
     }
     if (config.prompt.trim().isEmpty) {
-      throw const NovelAiApiException('正向提示词不能为空');
+      throw NovelAiApiException(
+        zh ? '正向提示词不能为空' : 'Positive prompt cannot be empty.',
+      );
     }
 
     final seed = config.seed ?? _random.nextInt(4294967295);
@@ -253,6 +268,7 @@ class NovelAiImageService {
       payload,
       seed,
       hasInput: images.active.isNotEmpty,
+      zh: zh,
     );
   }
 
@@ -315,12 +331,15 @@ class NovelAiImageService {
       );
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
+      final body = utf8.decode(response.bodyBytes, allowMalformed: true);
       throw NovelAiApiException(
         hasInput
             ? (zh
                   ? '生图请求失败 (HTTP ${response.statusCode})，请检查模型、图片与参数。'
                   : 'Generation failed (HTTP ${response.statusCode}). Check the model, image and settings.')
-            : '生图请求失败 (HTTP ${response.statusCode}): ${_extractError(response.body)}',
+            : (zh
+                  ? '生图请求失败 (HTTP ${response.statusCode}): ${_extractError(body)}'
+                  : 'Generation failed (HTTP ${response.statusCode}): ${_extractError(body)}'),
         statusCode: response.statusCode,
       );
     }
@@ -355,19 +374,26 @@ class NovelAiImageService {
     String token,
   ) async {
     final base = imageBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    final response = await _postGeneration(
-      Uri.parse('$base/ai/encode-vibe'),
-      headers: {
-        'Authorization': 'Bearer $token',
-        'Content-Type': 'application/json',
-        'Accept': 'application/binary',
-      },
-      body: jsonEncode({
-        'model': model.id,
-        'image': base64Encode(item.bytes),
-        'information_extracted': item.information,
-      }),
-    ).timeout(const Duration(seconds: 120));
+    final http.Response response;
+    try {
+      response = await _postGeneration(
+        Uri.parse('$base/ai/encode-vibe'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+          'Accept': 'application/binary',
+        },
+        body: jsonEncode({
+          'model': model.id,
+          'image': base64Encode(item.bytes),
+          'information_extracted': item.information,
+        }),
+      ).timeout(const Duration(seconds: 120));
+    } on TimeoutException {
+      throw const NovelAiApiException('风格编码请求超时，请先核对 Anlas 用量后再重试。');
+    } on http.ClientException {
+      throw const NovelAiApiException('无法连接风格编码服务，请检查网络或接口地址。');
+    }
     final type = response.headers['content-type'] ?? '';
     if (response.statusCode < 200 ||
         response.statusCode >= 300 ||

@@ -58,6 +58,12 @@ enum DeviceStorageKey {
     }
     guard status == errSecItemNotFound, create else { return nil }
     var bytes = [UInt8](repeating: 0, count: 32)
+    defer {
+      bytes.withUnsafeMutableBytes { buf in
+        guard let base = buf.baseAddress else { return }
+        memset_s(base, buf.count, 0, buf.count)
+      }
+    }
     guard SecRandomCopyBytes(kSecRandomDefault, 32, &bytes) == errSecSuccess else { return nil }
     let data = Data(bytes)
     var item = query

@@ -1,6 +1,6 @@
-# NovelAI Desktop · 工程与双端适配规范（AGENTS.md）
+# NovelAI Studio · 工程与四端适配规范（AGENTS.md）
 
-适用于整个仓库（Flutter 3.50+ / Dart 3.14+，跨平台桌面端 **macOS & Windows**）。所有改动必须同时满足 macOS 与 Windows 双端同等体验，不得只测 macOS 而遗漏 Windows。
+适用于整个仓库（Flutter 3.50+ / Dart 3.14+，跨平台 **macOS / Windows / iOS / Android**）。改动桌面端或移动端通用代码时，需兼顾四端体验与无回归测试。
 
 ---
 
@@ -22,7 +22,7 @@
 ### 2.1 无边框窗口与标题栏（禁止引入 `window_manager` / `cnativeapi`）
 - **严禁重新引入 `window_manager` 或 `cnativeapi`**（会破坏 macOS 点击/焦点并导致 Linux CI 缺少 `gtk+-3.0` 构建失败）。
 - 窗口控制统一走零依赖原生通道 `MethodChannel('novelai_desktop/window')`（[window_chrome.dart](lib/core/services/window_chrome.dart)）：
-  - **macOS**（`macos/Runner/MainFlutterWindow.swift`）：保留 `.titled` + `.fullSizeContentView`，`titlebarAppearsTransparent = true`、`titleVisibility = .hidden`；顶部左侧 `38px` 安全区让位给原生红绿灯，启动时 `NSApp.activate(ignoringOtherApps: true)` 确保窗口可立即交互；`startDragging` 走 `performDrag(with:)`，`toggleMaximize` 走 `zoom(nil)`。
+  - **macOS**（`macos/Runner/MainFlutterWindow.swift`）：保留 `.titled` + `.fullSizeContentView`，`titlebarAppearsTransparent = true`、`titleVisibility = .hidden`；顶部左侧 `38px` 安全区让位给原生红绿灯，启动时 `NSApp.activate(ignoringOtherApps: true)` 确保窗口可立即交互；`startDragging` 走 `performDrag(with:)`，`toggleMaximize` 走 `performZoom(nil)`，最小尺寸 `980×660`。
   - **Windows**（`windows/runner/flutter_window.cpp` & `windows/runner/main.cpp`）：
     - 保留 `WS_OVERLAPPEDWINDOW` 并在 `OnCreate` 调用 `DwmExtendFrameIntoClientArea({0,0,1,0})` + `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` + `SWP_FRAMECHANGED`。
     - 处理 `WM_NCCALCSIZE`（隐藏原生标题栏，保留左右下缩放边框与 Win11 圆角阴影，最大化时按 DPI 帧厚向内收缩防止画面溢出屏幕边界）。
@@ -33,9 +33,10 @@
 - **MSVC 编译严格度**：Windows CMake 开启 `/W4 /WX`（警告即错误），修改 C++ 后必须确认 GitHub Actions `Build (windows-latest)` 全绿无警告。
 
 ### 2.2 外部进程、浏览器打开与路径安全
-- **禁止在 Windows 使用 `cmd /c start` 打开 URL**（会因 `&` 截断 Google OAuth 链接并闪烁黑框）。统一在 [platform_opener.dart](lib/core/services/platform_opener.dart) 中：
-  - macOS：`open <url>` / `open -R <file>` / `open <dir>`
+- **禁止在 Windows 使用 `cmd /c start` 打开 URL**（会因 `&` 截断 Google OAuth 链接并闪烁黑框）。[platform_opener.dart](lib/core/services/platform_opener.dart) 优先走 `MethodChannel('novelai_desktop/window')` 原生接口（`NSWorkspace` / `ShellExecuteW` / `Intent` / `UIApplication`），并在 Dart 与四端原生层双重校验 `openUrl` 仅允许 `http`/`https` 协议。仅在通道不可用时回退：
+  - macOS：`/usr/bin/open <url>` / `/usr/bin/open -R <file>` / `/usr/bin/open <dir>`
   - Windows：`rundll32 url.dll,FileProtocolHandler <url>` / `explorer /select,<backslash_path>`（单参数传入避免空格/中文失效）/ `explorer <backslash_path>`
+- 其他原生通道：`novelai_desktop/speech`（故事朗读）、`novelai_desktop/sparkle`（macOS Sparkle 自动更新）。
 - **文件路径**：统一使用 `package:path`，严禁假设路径分隔符为 `/`。
   - 本地存图文件名与目录段统一经过 `ImageArchiveService.safeSegment`：过滤 Windows 非法字符 `\ / : * ? " < > |`、末尾点/空格以及保留设备名（`CON/PRN/AUX/NUL/COM1-9/LPT1-9`）。
   - 上传或解析云端路径（如 Google Drive）时统一先 `.replaceAll(r'\', '/')`。
@@ -59,9 +60,9 @@
   - 画廊本地/云端缩略图统一使用 Retina 安全解码宽度（`cacheWidth: 640` / Drive `=s640`）配合 `filterQuality: FilterQuality.medium`（Mipmap 三线性滤波），杜绝二次元线稿缩略图锯齿。
 - **词块目标归属尊重原则**：
   - 词块单击插入或拖拽到提示词编辑区时，**必须尊重每条词块自身声明的 `SnippetTarget`（基础正向 / 基础反向 / 人物正向 / 人物反向）** 自动路由并切换到对应分栏，仅在明确拖入具体某张角色卡 `#k` 时才定向写入该角色槽位。
-- **Google Drive 与 Chrome 插件完全互通**：
-  - 桌面端 OAuth 使用 `https://www.googleapis.com/auth/drive`（通过 `127.0.0.1` loopback + PKCE `S256`），可跨 OAuth Client 读取 `novelai-chrome-assistant` 创建的 `NovelAI/<owner12>/nai-sync-v1-*.json` 同步快照与历史原图 PNG。
-  - 同步必须同时合并新增与更新（按 `updatedAt`）的预设、词块、分类（含子分组 `subgroups`）与用量统计，并支持在画廊云端页直接浏览、导参和批量下载到本地。
+- **Google Drive 同步（`appDataFolder` + `drive.file`）**：
+  - 使用最小权限作用域 `https://www.googleapis.com/auth/drive.file` 与 `https://www.googleapis.com/auth/drive.appdata`（`127.0.0.1` loopback + PKCE `S256`）：可见 `NovelAI/` 目录用于存图与画廊浏览，隐藏 `appDataFolder` 用于存放设备配置、词块、预设与书籍快照。
+  - 同步按修订时钟合并新增、更新与删除墓碑，并支持在画廊云端页直接浏览、导参和批量下载到本地。
 
 ---
 
@@ -76,3 +77,4 @@
   - **默认混合发版（推荐，免等 GitHub 苹果队列）**：CI 运行 `Format, Analyze & Test`、`Build (windows-latest)`、`Build (Android APK)`、`Sign and verify Android APK` 并创建包含 Windows + Android 的 **Draft Release**；本机 Apple Silicon Mac 并行执行 `./scripts/release_apple.sh v1.2.11`，编译校验 macOS（DMG / ZIP / PKG）和 iOS 未签名 IPA 后等待 CI 草稿就绪，一次性上传并原子发布正式版（`--draft=false --latest`），避免应用内更新检查命中缺少 `.pkg` 的半成品版本。可用 `--build-only` 仅本机试编。
   - **云端兜底**：在 GitHub 仓库变量中设置 `NOVELAI_CI_BUILD_APPLE=true` 后，标签推送会自动启用 `build-apple` 并在 CI 内直接发布包含全部 7 个产物的正式版。
 - 手动运行默认只检查。在 `main` 上勾选 `android_only` 可额外构建并签名 Android APK，仅上传 Actions 产物，不发布 Release。
+- 若发版提交包含 trailer `Release-Platforms: windows,android`，CI 仅构建并发布 Windows 与 Android 产物，跳过 Apple 构建。

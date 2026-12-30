@@ -1,7 +1,6 @@
 import 'dart:convert';
+import 'dart:io' show zlib;
 import 'dart:typed_data';
-
-import 'package:archive/archive.dart';
 
 import '../models/gallery_models.dart';
 import '../models/generation_fields.dart';
@@ -169,6 +168,26 @@ abstract final class PngMetadataParser {
     );
   }
 
+  static const int _maxDecompressedTextBytes = 4 * 1024 * 1024;
+
+  static Uint8List _inflateBounded(Uint8List data) {
+    final builder = BytesBuilder(copy: false);
+    final sink = ByteConversionSink.withCallback((bytes) {
+      if (builder.length + bytes.length > _maxDecompressedTextBytes) {
+        throw const FormatException('PNG text chunk exceeds size limit');
+      }
+      builder.add(bytes);
+    });
+    final decoder = zlib.decoder.startChunkedConversion(sink);
+    const step = 16384;
+    for (var offset = 0; offset < data.length; offset += step) {
+      final end = (offset + step < data.length) ? offset + step : data.length;
+      decoder.add(Uint8List.sublistView(data, offset, end));
+    }
+    decoder.close();
+    return builder.takeBytes();
+  }
+
   static Map<String, String> readTextChunks(Uint8List bytes) {
     final view = ByteData.sublistView(bytes);
     final out = <String, String>{};
@@ -220,9 +239,7 @@ abstract final class PngMetadataParser {
               cursor = transEnd + 1;
               final body = Uint8List.sublistView(data, cursor);
               try {
-                final raw = compFlag == 1
-                    ? const ZLibDecoder().decodeBytes(body)
-                    : body;
+                final raw = compFlag == 1 ? _inflateBounded(body) : body;
                 out[key] = utf8.decode(raw, allowMalformed: true);
               } catch (_) {}
             }
@@ -233,7 +250,7 @@ abstract final class PngMetadataParser {
         if (zero > 0 && zero + 2 < data.length) {
           final key = latin1.decode(Uint8List.sublistView(data, 0, zero));
           try {
-            final inflated = const ZLibDecoder().decodeBytes(
+            final inflated = _inflateBounded(
               Uint8List.sublistView(data, zero + 2),
             );
             out[key] = utf8.decode(inflated, allowMalformed: true);

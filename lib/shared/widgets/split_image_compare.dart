@@ -62,10 +62,20 @@ class _SplitImageCompareState extends State<SplitImageCompare> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Image.memory(widget.rightBytes, fit: BoxFit.contain),
+                Image.memory(
+                  widget.rightBytes,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  gaplessPlayback: true,
+                ),
                 ClipRect(
                   clipper: _LeftClipper(_split),
-                  child: Image.memory(widget.leftBytes, fit: BoxFit.contain),
+                  child: Image.memory(
+                    widget.leftBytes,
+                    fit: BoxFit.contain,
+                    filterQuality: FilterQuality.medium,
+                    gaplessPlayback: true,
+                  ),
                 ),
                 Positioned(
                   left: dividerX - 1,

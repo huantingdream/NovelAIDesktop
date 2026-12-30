@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -127,6 +128,8 @@ class StudioPageState extends State<StudioPage> {
 
   Future<void> _onGenerate() async {
     final zh = widget.controller.strings.zh;
+    _applyDimensionField(isWidth: true, raw: _widthCtrl.text);
+    _applyDimensionField(isWidth: false, raw: _heightCtrl.text);
     if (!widget.controller.isLoggedIn) {
       final c = widget.controller;
       showStudioFeedback(
@@ -150,21 +153,17 @@ class StudioPageState extends State<StudioPage> {
       if (!mounted) return;
       if (results.isNotEmpty) {
         final savedCount = results.where((r) => r.savedPath != null).length;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            duration: const Duration(milliseconds: 2200),
-            content: Text(
-              zh
-                  ? '生图完成：共 ${results.length} 张${savedCount > 0 ? '，已自动保存' : ''}'
-                  : 'Generated ${results.length} image(s)${savedCount > 0 ? ' (auto-saved)' : ''}',
-            ),
-          ),
+        showStudioFeedback(
+          context,
+          zh
+              ? '生图完成：共 ${results.length} 张${savedCount > 0 ? '，已自动保存' : ''}'
+              : 'Generated ${results.length} image(s)${savedCount > 0 ? ' (auto-saved)' : ''}',
+          haptic: false,
         );
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.toString())));
+      showStudioFeedback(context, e.toString(), haptic: false);
     }
   }
 
@@ -180,9 +179,13 @@ class StudioPageState extends State<StudioPage> {
       if (!mounted) return;
       showStudioFeedback(
         context,
-        zh
-            ? '已导入「${file.name}」参数（可点顶栏「撤回」还原）'
-            : 'Imported metadata from ${file.name}',
+        zh ? '已导入「${file.name}」参数' : 'Imported metadata from ${file.name}',
+        actionLabel: widget.controller.canUndoStudio
+            ? (zh ? '撤回' : 'Undo')
+            : null,
+        onAction: widget.controller.canUndoStudio
+            ? widget.controller.undoStudioChange
+            : null,
       );
     } catch (e) {
       if (!mounted) return;
@@ -528,6 +531,7 @@ class StudioPageState extends State<StudioPage> {
                           ),
                         ),
                         IconButton(
+                          tooltip: c.strings.t('关闭', 'Close'),
                           onPressed: () => Navigator.pop(ctx),
                           icon: const Icon(
                             Icons.close_rounded,
@@ -800,18 +804,64 @@ class StudioPageState extends State<StudioPage> {
                               top: BorderSide(color: palette.hairline),
                             ),
                           ),
-                          child: StudioGenerateButton(
-                            shortcuts: c.workflow.shortcuts,
-                            label: c.isClientQueueBatchRunning
-                                ? (zh
-                                      ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
-                                      : 'Queue ${c.batchProgressCurrent}/${c.batchProgressTotal}...')
-                                : (c.isGenerating
-                                      ? (zh ? '正在生成...' : 'Generating...')
-                                      : (zh ? '立即生图' : 'Generate')),
-                            costBadge: _generationBadge(billing, zh),
-                            loading: c.isGenerating,
-                            onTap: _onGenerate,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (c.generationError != null)
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 8),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .errorContainer,
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    c.generationError!,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onErrorContainer,
+                                    ),
+                                  ),
+                                ),
+                              StudioGenerateButton(
+                                shortcuts: c.workflow.shortcuts,
+                                label: c.isClientQueueBatchRunning
+                                    ? (zh
+                                          ? '免费连出 ${c.batchProgressCurrent}/${c.batchProgressTotal}...'
+                                          : 'Queue ${c.batchProgressCurrent}/${c.batchProgressTotal}...')
+                                    : (c.isGenerating
+                                          ? (zh ? '正在生成...' : 'Generating...')
+                                          : (zh ? '立即生图' : 'Generate')),
+                                costBadge: _generationBadge(billing, zh),
+                                loading: c.isGenerating,
+                                onTap: _onGenerate,
+                              ),
+                              if (c.isClientQueueBatchRunning) ...[
+                                const SizedBox(height: 6),
+                                OutlinedButton.icon(
+                                  onPressed: c.cancelBatchGeneration,
+                                  icon: const Icon(
+                                    Icons.stop_circle_outlined,
+                                    size: 14,
+                                  ),
+                                  label: Text(
+                                    zh
+                                        ? '停止剩余队列（保留已出图）'
+                                        : 'Stop Remaining Queue',
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
@@ -850,13 +900,16 @@ class StudioPageState extends State<StudioPage> {
                       width: showLibrary ? clampedLib : 0,
                       clipBehavior: Clip.hardEdge,
                       decoration: const BoxDecoration(),
-                      child: OverflowBox(
-                        alignment: Alignment.topLeft,
-                        minWidth: clampedLib,
-                        maxWidth: clampedLib,
-                        child: StudioLibraryPanel(
-                          controller: c,
-                          onSnippetsApplied: _showSnippetTargets,
+                      child: ExcludeFocus(
+                        excluding: !showLibrary,
+                        child: OverflowBox(
+                          alignment: Alignment.topLeft,
+                          minWidth: clampedLib,
+                          maxWidth: clampedLib,
+                          child: StudioLibraryPanel(
+                            controller: c,
+                            onSnippetsApplied: _showSnippetTargets,
+                          ),
                         ),
                       ),
                     ),
@@ -958,7 +1011,11 @@ class StudioPageState extends State<StudioPage> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          CustomPaint(painter: _DotGridPainter(color: palette.dotColor)),
+          RepaintBoundary(
+            child: CustomPaint(
+              painter: _DotGridPainter(color: palette.dotColor),
+            ),
+          ),
           // Main preview image or calm studio empty state
           Positioned.fill(
             top: 42,
@@ -1232,15 +1289,36 @@ class StudioPageState extends State<StudioPage> {
                           children: [
                             if (task?.isPortrait == true)
                               ?_attachmentButton(selected, task),
-                            Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                              ),
-                              child: Text(
-                                'Seed ${selected.seed}',
-                                style: StudioFonts.monoStyle(
-                                  size: 10.5,
-                                  color: palette.mutedText,
+                            Tooltip(
+                              message: c.strings.t('点击复制 Seed', 'Copy Seed'),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () {
+                                    Clipboard.setData(
+                                      ClipboardData(text: '${selected.seed}'),
+                                    );
+                                    showStudioFeedback(
+                                      context,
+                                      c.strings.t(
+                                        '已复制 Seed ${selected.seed}',
+                                        'Copied Seed ${selected.seed}',
+                                      ),
+                                    );
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    child: Text(
+                                      'Seed ${selected.seed}',
+                                      style: StudioFonts.monoStyle(
+                                        size: 10.5,
+                                        color: palette.mutedText,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -2177,6 +2255,9 @@ class StudioPageState extends State<StudioPage> {
                         child: TextField(
                           controller: _widthCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
                           style: StudioFonts.monoStyle(
                             size: 11.5,
                             color: Theme.of(context).colorScheme.onSurface,
@@ -2204,6 +2285,9 @@ class StudioPageState extends State<StudioPage> {
                         child: TextField(
                           controller: _heightCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
                           style: StudioFonts.monoStyle(
                             size: 11.5,
                             color: Theme.of(context).colorScheme.onSurface,
@@ -2434,6 +2518,9 @@ class StudioPageState extends State<StudioPage> {
                         child: TextField(
                           controller: _seedCtrl,
                           keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
                           style: StudioFonts.monoStyle(
                             size: 11.5,
                             color: Theme.of(context).colorScheme.onSurface,

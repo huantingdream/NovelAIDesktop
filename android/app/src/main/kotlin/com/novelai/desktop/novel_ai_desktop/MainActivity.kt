@@ -40,12 +40,14 @@ class MainActivity : FlutterActivity() {
                 "pickDocuments" -> picker.open(call.arguments as? Map<*, *>, result)
                 "openUrl" -> {
                     val raw = (call.arguments as? String)?.trim().orEmpty()
-                    if (raw.isEmpty()) {
+                    val parsed = if (raw.isEmpty()) null else Uri.parse(raw)
+                    val scheme = parsed?.scheme?.lowercase()
+                    if (parsed == null || (scheme != "http" && scheme != "https") || parsed.host.isNullOrBlank()) {
                         result.success(false)
                         return@setMethodCallHandler
                     }
                     try {
-                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(raw)).apply {
+                        val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         startActivity(intent)
@@ -117,7 +119,7 @@ class MainActivity : FlutterActivity() {
 
     private fun shareBook(name: String?): Boolean {
         if (name.isNullOrBlank() || name != File(name).name || '\\' in name) return false
-        val mime = when (name.substringAfterLast('.')) {
+        val mime = when (name.substringAfterLast('.').lowercase()) {
             "txt" -> "text/plain"
             "md" -> "text/markdown"
             "epub" -> "application/epub+zip"
@@ -139,12 +141,17 @@ class MainActivity : FlutterActivity() {
             "txt", "naiscript" -> "text/plain"
             else -> return false
         }
-        if (folder.parentFile == File(filesDir, "Books")) {
-            return shareFile(filesDir, "Books/${folder.name}", source.name, mime)
+        return try {
+            val parent = folder.parentFile?.canonicalFile ?: return false
+            if (parent == File(filesDir, "Books").canonicalFile) {
+                return shareFile(filesDir, "Books/${folder.name}", source.name, mime)
+            }
+            val external = getExternalFilesDir(null) ?: return false
+            if (parent != File(external, "NovelAI/Output").canonicalFile) return false
+            shareFile(external, "NovelAI/Output/${folder.name}", source.name, mime)
+        } catch (_: Exception) {
+            false
         }
-        val external = getExternalFilesDir(null) ?: return false
-        if (folder.parentFile != File(external, "NovelAI/Output")) return false
-        return shareFile(external, "NovelAI/Output/${folder.name}", source.name, mime)
     }
 
     private fun shareFile(base: File, folder: String, name: String, mime: String): Boolean {

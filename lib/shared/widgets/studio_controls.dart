@@ -111,7 +111,7 @@ void showDeleteUndo(
   }
   showStudioFeedback(
     context,
-    zh ? '已删除「$name」' : 'Deleted',
+    zh ? '已删除「$name」' : 'Deleted “$name”',
     actionLabel: zh ? '撤销' : 'Undo',
     onAction: onUndo,
     haptic: false,
@@ -197,43 +197,47 @@ class StudioSwitch extends StatelessWidget {
     final primary = Theme.of(context).colorScheme.primary;
     final interactive = enabled && onChanged != null;
 
-    return Opacity(
-      opacity: interactive ? 1.0 : 0.45,
-      child: MouseRegion(
-        cursor: interactive
-            ? SystemMouseCursors.click
-            : SystemMouseCursors.basic,
-        child: GestureDetector(
-          onTap: interactive ? () => onChanged!(!value) : null,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            curve: Curves.easeOutCubic,
-            width: 34,
-            height: 19,
-            padding: const EdgeInsets.all(2),
-            decoration: BoxDecoration(
-              color: value ? primary : palette.hairline,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: AnimatedAlign(
+    return Semantics(
+      toggled: value,
+      enabled: interactive,
+      child: Opacity(
+        opacity: interactive ? 1.0 : 0.45,
+        child: MouseRegion(
+          cursor: interactive
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
+          child: GestureDetector(
+            onTap: interactive ? () => onChanged!(!value) : null,
+            child: AnimatedContainer(
               duration: const Duration(milliseconds: 160),
               curve: Curves.easeOutCubic,
-              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-              child: Container(
-                width: 15,
-                height: 15,
-                decoration: BoxDecoration(
-                  color: value
-                      ? Theme.of(context).colorScheme.onPrimary
-                      : Colors.white.withValues(alpha: 0.9),
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.2),
-                      blurRadius: 3,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
+              width: 34,
+              height: 19,
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                color: value ? primary : palette.hairline,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: AnimatedAlign(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+                child: Container(
+                  width: 15,
+                  height: 15,
+                  decoration: BoxDecoration(
+                    color: value
+                        ? Theme.of(context).colorScheme.onPrimary
+                        : Colors.white.withValues(alpha: 0.9),
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.2),
+                        blurRadius: 3,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

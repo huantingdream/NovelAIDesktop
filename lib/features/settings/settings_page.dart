@@ -13,6 +13,9 @@ import '../../core/services/file_transfer_service.dart';
 import '../../core/services/google_drive_service.dart';
 import '../../core/services/image_archive.dart';
 import '../../core/services/network_proxy.dart';
+import '../../core/services/novelai_api.dart';
+import '../../core/services/novelai_auth.dart';
+import '../../core/services/novelai_text_service.dart';
 import '../../core/services/platform_opener.dart';
 import '../../core/services/window_chrome.dart';
 import '../../core/theme/app_theme.dart';
@@ -71,12 +74,56 @@ class _SettingsPageState extends State<SettingsPage> {
     _textBaseCtrl = TextEditingController(text: c.textBaseUrl);
     _proxyUrlCtrl = TextEditingController(text: c.proxy.customUrl);
     _proxyBypassCtrl = TextEditingController(text: c.proxy.bypassHosts);
+    _lastSyncedFields = _currentFieldValues(c);
     c.addListener(_syncControllerTab);
   }
 
+  Map<String, String> _lastSyncedFields = const {};
+
+  Map<String, String> _currentFieldValues(AppController c) => {
+    'dirTemplate': c.archive.dirTemplate,
+    'fileTemplate': c.archive.fileTemplate,
+    'driveClientId': c.drive.clientId,
+    'driveClientSecret': c.drive.clientSecret,
+    'driveFolder': c.drive.rootFolderName,
+    'apiBase': c.apiBaseUrl,
+    'imageBase': c.imageBaseUrl,
+    'textBase': c.textBaseUrl,
+    'proxyUrl': c.proxy.customUrl,
+    'proxyBypass': c.proxy.bypassHosts,
+  };
+
+  void _syncExternalFields(AppController c) {
+    final next = _currentFieldValues(c);
+    final ctrls = <String, TextEditingController>{
+      'dirTemplate': _dirTemplateCtrl,
+      'fileTemplate': _fileTemplateCtrl,
+      'driveClientId': _driveClientIdCtrl,
+      'driveClientSecret': _driveClientSecretCtrl,
+      'driveFolder': _driveFolderCtrl,
+      'apiBase': _apiBaseCtrl,
+      'imageBase': _imageBaseCtrl,
+      'textBase': _textBaseCtrl,
+      'proxyUrl': _proxyUrlCtrl,
+      'proxyBypass': _proxyBypassCtrl,
+    };
+    for (final entry in next.entries) {
+      final prev = _lastSyncedFields[entry.key];
+      if (prev != null && prev != entry.value) {
+        final ctrl = ctrls[entry.key]!;
+        if (ctrl.text != entry.value) {
+          ctrl.text = entry.value;
+        }
+      }
+    }
+    _lastSyncedFields = next;
+  }
+
   void _syncControllerTab() {
+    if (!mounted) return;
+    _syncExternalFields(widget.controller);
     final target = widget.controller.settingsTabIndex;
-    if (mounted && _section != target) {
+    if (_section != target) {
       setState(() => _section = target);
     }
   }
@@ -276,6 +323,7 @@ class _SettingsPageState extends State<SettingsPage> {
     var fetchedModels = <String>[];
     var testing = false;
     var fetching = false;
+    var obscureKey = true;
     String? statusMsg;
     var request = 0;
 
@@ -486,12 +534,26 @@ class _SettingsPageState extends State<SettingsPage> {
                   TextField(
                     controller: keyCtrl,
                     onChanged: (_) => setS(resetProvider),
-                    obscureText: true,
+                    obscureText: obscureKey,
                     decoration: InputDecoration(
                       labelText: 'API Key',
                       hintText: baseUrlCtrl.text.contains('x.ai')
                           ? 'xai-...'
-                          : 'sk-... (Ollama 可留空)',
+                          : (zh
+                                ? 'sk-... (Ollama 可留空)'
+                                : 'sk-... (optional for Ollama)'),
+                      suffixIcon: IconButton(
+                        tooltip: obscureKey
+                            ? (zh ? '显示 API Key' : 'Show API Key')
+                            : (zh ? '隐藏 API Key' : 'Hide API Key'),
+                        onPressed: () => setS(() => obscureKey = !obscureKey),
+                        icon: Icon(
+                          obscureKey
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -864,7 +926,9 @@ class _SettingsPageState extends State<SettingsPage> {
       dirTemplate: _dirTemplateCtrl.text,
       fileTemplate: _fileTemplateCtrl.text,
       when: DateTime.now(),
-      presetName: c.activePresetName.isEmpty ? '默认' : c.activePresetName,
+      presetName: c.activePresetName.isEmpty
+          ? (zh ? '默认' : 'Default')
+          : c.activePresetName,
       batchId: 'a1b2c3d4e5',
       index: 0,
       seed: 1234567890,
@@ -1025,8 +1089,8 @@ class _SettingsPageState extends State<SettingsPage> {
               ? 'Google Drive 原图直传与云同步'
               : 'Google Drive Upload & Cloud Sync',
           subtitle: zh
-              ? '支持同时直传原图 PNG 到 Google Drive，并跨设备同步预设、词块、故事、画廊分类与统计（兼容 Chrome 插件同步目录，支持自动无感续期）'
-              : 'Direct PNG upload + cross-device sync for presets, snippets, stories, gallery albums & stats',
+              ? '支持同时直传原图 PNG 到 Google Drive，并跨设备同步预设、词块、故事、画廊分类与统计（使用 appDataFolder + drive.file 最小权限作用域）'
+              : 'Direct PNG upload + cross-device sync for presets, snippets, stories, gallery albums & stats (appDataFolder + drive.file)',
           trailing: drive.isConnected
               ? Wrap(
                   spacing: 6,
@@ -1038,7 +1102,42 @@ class _SettingsPageState extends State<SettingsPage> {
                       label: Text(zh ? '打开云端目录' : 'Open Drive'),
                     ),
                     TextButton(
-                      onPressed: c.disconnectGoogleDrive,
+                      onPressed: () async {
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: Text(
+                              zh
+                                  ? '断开 Google Drive？'
+                                  : 'Disconnect Google Drive?',
+                            ),
+                            content: Text(
+                              zh ? '断开后本机不再自动同步，云端已有文件不会被删除。' : 'Auto-sync will stop. Existing files in Google Drive are kept.',
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx, false),
+                                child: Text(zh ? '取消' : 'Cancel'),
+                              ),
+                              FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: Theme.of(ctx)
+                                      .colorScheme
+                                      .error,
+                                  foregroundColor: Theme.of(ctx)
+                                      .colorScheme
+                                      .onError,
+                                ),
+                                onPressed: () => Navigator.pop(ctx, true),
+                                child: Text(zh ? '断开连接' : 'Disconnect'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (ok == true && mounted) {
+                          c.disconnectGoogleDrive();
+                        }
+                      },
                       child: Text(
                         zh ? '断开连接' : 'Disconnect',
                         style: TextStyle(
@@ -1812,6 +1911,7 @@ class _SettingsPageState extends State<SettingsPage> {
           FilledButton(
             style: FilledButton.styleFrom(
               backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(zh ? '确认删除' : 'Delete'),
@@ -2108,7 +2208,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           style: const TextStyle(fontSize: 12),
                         ),
                         onPressed: () {
-                          _proxyUrlCtrl.text = preset.$2;
+                          setState(() => _proxyUrlCtrl.text = preset.$2);
                         },
                       ),
                   ],
@@ -2215,42 +2315,76 @@ class _SettingsPageState extends State<SettingsPage> {
             children: [
               TextField(
                 controller: _apiBaseCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Auth / Subscription API Base URL',
+                decoration: InputDecoration(
+                  labelText: zh
+                      ? '认证 / 订阅 API 地址'
+                      : 'Auth / Subscription API Base URL',
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: _imageBaseCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Image Generation API Base URL',
+                decoration: InputDecoration(
+                  labelText: zh ? '生图 API 地址' : 'Image Generation API Base URL',
                 ),
               ),
               const SizedBox(height: 10),
               TextField(
                 controller: _textBaseCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Text Generation API Base URL',
+                decoration: InputDecoration(
+                  labelText: zh ? '写文 API 地址' : 'Text Generation API Base URL',
                 ),
               ),
               const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.tonal(
-                  onPressed: () {
-                    c.updateEndpoints(
-                      apiUrl: _apiBaseCtrl.text,
-                      imageUrl: _imageBaseCtrl.text,
-                      textUrl: _textBaseCtrl.text,
-                    );
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(zh ? '接口地址已更新' : 'Endpoints updated'),
-                      ),
-                    );
-                  },
-                  child: Text(zh ? '保存接口地址' : 'Save Endpoints'),
-                ),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton(
+                    onPressed: () {
+                      setState(() {
+                        _apiBaseCtrl.text =
+                            NovelAiAuthService.defaultApiBaseUrl;
+                        _imageBaseCtrl.text =
+                            NovelAiImageService.defaultImageBaseUrl;
+                        _textBaseCtrl.text =
+                            NovelAiTextService.defaultTextBaseUrl;
+                      });
+                    },
+                    child: Text(zh ? '恢复官方地址' : 'Restore Defaults'),
+                  ),
+                  FilledButton.tonal(
+                    onPressed: () {
+                      for (final raw in [
+                        _apiBaseCtrl.text.trim(),
+                        _imageBaseCtrl.text.trim(),
+                        _textBaseCtrl.text.trim(),
+                      ]) {
+                        final uri = Uri.tryParse(raw);
+                        if (uri == null ||
+                            (uri.scheme != 'https' && uri.scheme != 'http') ||
+                            uri.host.isEmpty) {
+                          showStudioFeedback(
+                            context,
+                            zh ? '接口地址格式无效，请填写完整的 http/https URL' : 'Invalid endpoint URL. Use a full http/https URL.',
+                          );
+                          return;
+                        }
+                      }
+                      c.updateEndpoints(
+                        apiUrl: _apiBaseCtrl.text,
+                        imageUrl: _imageBaseCtrl.text,
+                        textUrl: _textBaseCtrl.text,
+                      );
+                      showStudioFeedback(
+                        context,
+                        zh ? '接口地址已更新' : 'Endpoints updated',
+                      );
+                    },
+                    child: Text(zh ? '保存接口地址' : 'Save Endpoints'),
+                  ),
+                ],
               ),
             ],
           ),

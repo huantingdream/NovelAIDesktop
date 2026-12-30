@@ -26,20 +26,27 @@ class ImageArchiveService {
   }
 
   static String safeSegment(String input) {
-    final cleaned = input
-        .trim()
-        .replaceAll(RegExp(r'[\x00-\x1f\\/:*?"<>|]'), '_')
-        .replaceAll(RegExp(r'^\.+|[. ]+$'), '')
-        .trim()
-        .replaceFirstMapped(
-          RegExp(r'^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', caseSensitive: false),
-          (m) => '_${m.group(1)}${m.group(2)}',
-        );
-    if (cleaned.isEmpty) return '_';
+    final reserved = RegExp(
+      r'^(con|prn|aux|nul|com\d|lpt\d)(\.|$)',
+      caseSensitive: false,
+    );
+    String guardReserved(String value) {
+      final trimmed = value.replaceAll(RegExp(r'^\.+|[. ]+$'), '').trim();
+      if (trimmed.isEmpty) return '_';
+      return trimmed.replaceFirstMapped(
+        reserved,
+        (m) => '_${m.group(1)}${m.group(2)}',
+      );
+    }
+
+    final cleaned = guardReserved(
+      input.trim().replaceAll(RegExp(r'[\x00-\x1f\\/:*?"<>|]'), '_'),
+    );
     if (cleaned.length <= 72) return cleaned;
-    // Truncation must not split a surrogate pair or leave a trailing dot.
+    // Truncation must not split a surrogate pair, leave a trailing dot/space,
+    // or expose a Windows reserved device name (e.g. "CON" + spaces).
     final end = (cleaned.codeUnitAt(71) & 0xfc00) == 0xd800 ? 71 : 72;
-    return cleaned.substring(0, end).replaceAll(RegExp(r'[. ]+$'), '');
+    return guardReserved(cleaned.substring(0, end));
   }
 
   /// Resolves relative archive path from templates like `{date}/{preset}` and
@@ -174,6 +181,8 @@ class ImageArchiveService {
     }
 
     await Future.wait(pending);
+    final presentPaths = stats.map((e) => e.file.path).toSet();
+    _metaCache.removeWhere((path, _) => !presentPaths.contains(path));
     stats.sort((a, b) {
       final order = b.stat.modified.compareTo(a.stat.modified);
       return order != 0 ? order : a.file.path.compareTo(b.file.path);

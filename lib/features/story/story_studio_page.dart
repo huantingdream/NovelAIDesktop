@@ -205,14 +205,20 @@ class StoryStudioPageState extends State<StoryStudioPage> {
         final text = c.activeStoryText;
         final saved = c.storyProgress.positions[selected];
         if (switchedScope || _contentCtrl.text != text) {
+          final prevOffset = _contentCtrl.selection.isValid
+              ? _contentCtrl.selection.baseOffset
+              : text.length;
+          final targetOffset = switchedScope
+              ? (saved?.cursor ?? (selected.isEmpty ? text.length : 0)).clamp(
+                  0,
+                  text.length,
+                )
+              : (c.isGeneratingStory
+                    ? text.length
+                    : prevOffset.clamp(0, text.length));
           _contentCtrl.value = TextEditingValue(
             text: text,
-            selection: TextSelection.collapsed(
-              offset: switchedScope
-                  ? (saved?.cursor ?? (selected.isEmpty ? text.length : 0))
-                        .clamp(0, text.length)
-                  : text.length,
-            ),
+            selection: TextSelection.collapsed(offset: targetOffset),
           );
           if (switchedScope) {
             _restorePosition(saved);
@@ -227,21 +233,23 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   }
 
   void _scrollReadersToBottom() {
+    final streaming = widget.controller.isGeneratingStory;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_editorScrollCtrl.hasClients) {
-        _editorScrollCtrl.animateTo(
-          _editorScrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOut,
-        );
-      }
-      if (_previewScrollCtrl.hasClients) {
-        _previewScrollCtrl.animateTo(
-          _previewScrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOut,
-        );
+      for (final ctrl in [_editorScrollCtrl, _previewScrollCtrl]) {
+        if (!ctrl.hasClients) continue;
+        final pos = ctrl.position;
+        if (streaming) {
+          if (pos.maxScrollExtent - pos.pixels <= 160) {
+            ctrl.jumpTo(pos.maxScrollExtent);
+          }
+        } else {
+          ctrl.animateTo(
+            pos.maxScrollExtent,
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+          );
+        }
       }
     });
   }
@@ -319,7 +327,15 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     });
   }
 
+  String? _cachedAssembleScope;
+
   AssembledStoryContext _resolveAssembled(AppController c, StoryDocument doc) {
+    final scope = '${doc.id}|${c.activeChapterId}|${c.storyConfig.model.id}';
+    if (c.isGeneratingStory &&
+        _cachedAssembled != null &&
+        _cachedAssembleScope == scope) {
+      return _cachedAssembled!;
+    }
     final guidance = c.continuationGuidance(_guidanceCtrl.text);
     final plan = c.storyContextBudget(c.storyConfig);
     final planLimit = plan.subscriptionLimit;
@@ -340,6 +356,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       resumeXialong: c.canResumeXialong,
       subscriptionLimit: planLimit,
     );
+    _cachedAssembleScope = scope;
     _cachedAssembleKey = key;
     _cachedAssembled = built;
     return built;
@@ -359,8 +376,14 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     final chapter = c.activeChapterId;
     final count = c.activeStory.book.chapters.length;
     await c.continueStory(guidance: guidance);
-    if (mounted &&
-        c.activeStory.id == storyId &&
+    if (!mounted) return;
+    if (c.storyError != null &&
+        guidance.isNotEmpty &&
+        _guidanceCtrl.text.trim().isEmpty &&
+        c.activeStory.id == storyId) {
+      _guidanceCtrl.text = guidance;
+    }
+    if (c.activeStory.id == storyId &&
         chapter.isNotEmpty &&
         c.activeChapterId != chapter &&
         c.activeStory.book.chapters.length > count) {
@@ -626,7 +649,17 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     int start = 0;
     int end = full.length;
     final sel = _contentCtrl.selection;
-    if (sel.isValid && !sel.isCollapsed) {
+    final previewPicked = _selectedPreviewText.trim();
+    final usePreview =
+        (c.storyConfig.viewMode == StoryViewMode.preview ||
+            !sel.isValid ||
+            sel.isCollapsed) &&
+        previewPicked.isNotEmpty;
+    final previewHit = usePreview ? full.indexOf(previewPicked) : -1;
+    if (previewHit >= 0) {
+      start = previewHit;
+      end = previewHit + previewPicked.length;
+    } else if (sel.isValid && !sel.isCollapsed) {
       start = safeStoryOffset(full, sel.start);
       end = safeStoryOffset(full, sel.end);
     } else {
@@ -849,19 +882,28 @@ class StoryStudioPageState extends State<StoryStudioPage> {
 
   void _jumpToChapter(StoryChapterHeading heading) {
     final c = widget.controller;
-    if (c.storyConfig.viewMode == StoryViewMode.preview) {
-      c.updateStoryConfig(c.storyConfig.copyWith(viewMode: StoryViewMode.edit));
-    }
-    final offset = heading.charOffset.clamp(0, _contentCtrl.text.length);
+    final text = _contentCtrl.text;
+    final offset = heading.charOffset.clamp(0, text.length);
     _contentCtrl.selection = TextSelection.collapsed(offset: offset);
-    if (_editorScrollCtrl.hasClients && _contentCtrl.text.isNotEmpty) {
-      final ratio = (offset / _contentCtrl.text.length).clamp(0.0, 1.0);
+    final ratio = text.isEmpty ? 0.0 : (offset / text.length).clamp(0.0, 1.0);
+    if (c.storyConfig.viewMode == StoryViewMode.preview) {
+      if (_previewScrollCtrl.hasClients) {
+        _previewScrollCtrl.animateTo(
+          _previewScrollCtrl.position.maxScrollExtent * ratio,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_editorScrollCtrl.hasClients || text.isEmpty) return;
       _editorScrollCtrl.animateTo(
         _editorScrollCtrl.position.maxScrollExtent * ratio,
         duration: const Duration(milliseconds: 220),
         curve: Curves.easeOutCubic,
       );
-    }
+    });
   }
 
   void _showOutlineDialog(BuildContext context, bool zh) {
@@ -1527,82 +1569,93 @@ class StoryStudioPageState extends State<StoryStudioPage> {
     final saved = await showEditorDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          title: Text(
-            existing == null
-                ? (zh ? '新增设定集词条 (Lorebook)' : 'New Lorebook Entry')
-                : (zh ? '编辑设定集词条' : 'Edit Lorebook Entry'),
-          ),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    zh ? '当故事正文提到任意「触发关键词」时，该设定会自动注入 AI 上下文，防止长文吃设定。' : 'Injected automatically whenever any trigger keyword appears in recent story text.',
-                    style: Theme.of(ctx).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameCtrl,
-                    onChanged: (_) => setS(() {}),
-                    decoration: InputDecoration(
-                      labelText: zh ? '词条名称（人物 / 地点 / 道具）' : 'Entry Name',
-                      hintText: zh ? '例如：艾莉丝（银发少女）' : 'e.g. Iris',
+        builder: (ctx, setS) {
+          final hasKeys = keysCtrl.text
+              .split(RegExp(r'[,，\n]'))
+              .any((e) => e.trim().isNotEmpty);
+          final missingKeys = !alwaysActive && !hasKeys;
+          return AlertDialog(
+            title: Text(
+              existing == null
+                  ? (zh ? '新增设定集词条 (Lorebook)' : 'New Lorebook Entry')
+                  : (zh ? '编辑设定集词条' : 'Edit Lorebook Entry'),
+            ),
+            content: SizedBox(
+              width: 520,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      zh ? '当故事正文提到任意「触发关键词」时，该设定会自动注入 AI 上下文，防止长文吃设定。' : 'Injected automatically whenever any trigger keyword appears in recent story text.',
+                      style: Theme.of(ctx).textTheme.bodySmall,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: keysCtrl,
-                    decoration: InputDecoration(
-                      labelText: zh
-                          ? '触发关键词（逗号分隔）'
-                          : 'Trigger Keywords (comma-separated)',
-                      hintText: zh ? '艾莉丝, 银发少女, 占星师' : 'Iris, silver hair',
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: nameCtrl,
+                      onChanged: (_) => setS(() {}),
+                      decoration: InputDecoration(
+                        labelText: zh ? '词条名称（人物 / 地点 / 道具）' : 'Entry Name',
+                        hintText: zh ? '例如：艾莉丝（银发少女）' : 'e.g. Iris',
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: contentCtrl,
-                    onChanged: (_) => setS(() {}),
-                    maxLines: 5,
-                    decoration: InputDecoration(
-                      labelText: zh ? '设定内容' : 'Lore Content',
-                      hintText: zh
-                          ? '简洁描述外貌、性格、关系或物品作用（建议 1~3 句话）'
-                          : 'Concise description of character, place, or item',
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: keysCtrl,
+                      onChanged: (_) => setS(() {}),
+                      decoration: InputDecoration(
+                        labelText: zh
+                            ? '触发关键词（逗号分隔）'
+                            : 'Trigger Keywords (comma-separated)',
+                        hintText: zh ? '艾莉丝, 银发少女, 占星师' : 'Iris, silver hair',
+                        helperText:
+                            missingKeys && nameCtrl.text.trim().isNotEmpty
+                            ? (zh
+                                  ? '未填触发词：需开启常驻或稍后补充关键词才会自动触发'
+                                  : 'No keywords yet: enable Always active or add keywords later to trigger')
+                            : null,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  StudioSwitchRow(
-                    label: zh ? '常驻生效（不依赖关键词）' : 'Always active',
-                    subtitle: zh
-                        ? '开启后每次续写都会注入，适合核心世界观规则'
-                        : 'Always injected regardless of keywords',
-                    value: alwaysActive,
-                    onChanged: (v) => setS(() => alwaysActive = v),
-                  ),
-                ],
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: contentCtrl,
+                      onChanged: (_) => setS(() {}),
+                      maxLines: 5,
+                      decoration: InputDecoration(
+                        labelText: zh ? '设定内容' : 'Lore Content',
+                        hintText: zh ? '简洁描述外貌、性格、关系或物品作用（建议 1~3 句话）' : 'Concise description of character, place, or item',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    StudioSwitchRow(
+                      label: zh ? '常驻生效（不依赖关键词）' : 'Always active',
+                      subtitle: zh
+                          ? '开启后每次续写都会注入，适合核心世界观规则'
+                          : 'Always injected regardless of keywords',
+                      value: alwaysActive,
+                      onChanged: (v) => setS(() => alwaysActive = v),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(zh ? '取消' : 'Cancel'),
-            ),
-            FilledButton(
-              onPressed:
-                  nameCtrl.text.trim().isEmpty ||
-                      contentCtrl.text.trim().isEmpty
-                  ? null
-                  : () => Navigator.pop(ctx, true),
-              child: Text(zh ? '保存词条' : 'Save'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(zh ? '取消' : 'Cancel'),
+              ),
+              FilledButton(
+                onPressed:
+                    nameCtrl.text.trim().isEmpty ||
+                        contentCtrl.text.trim().isEmpty
+                    ? null
+                    : () => Navigator.pop(ctx, true),
+                child: Text(zh ? '保存词条' : 'Save'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
@@ -1912,6 +1965,16 @@ class StoryStudioPageState extends State<StoryStudioPage> {
               decoration: InputDecoration(
                 isDense: true,
                 prefixIcon: const Icon(Icons.search_rounded, size: 16),
+                suffixIcon: _searchCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: zh ? '清空搜索' : 'Clear search',
+                        icon: const Icon(Icons.close_rounded, size: 15),
+                        onPressed: () {
+                          _searchCtrl.clear();
+                          updateShelf(() {});
+                        },
+                      ),
                 hintText: zh ? '搜索故事标题、分类或内容...' : 'Search stories...',
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 10,
@@ -3216,6 +3279,7 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                         onPressed: c.stopStoryGeneration,
                         style: FilledButton.styleFrom(
                           backgroundColor: const Color(0xFFDC2626),
+                          foregroundColor: Colors.white,
                         ),
                         icon: const SizedBox(
                           width: 14,
@@ -3703,7 +3767,50 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       case 'edit':
         _openLorebookEditor(existing: entry);
       case 'delete':
+        final savedEntry = entry;
+        final savedIndex = c.activeStory.lorebook.indexOf(entry);
+        final savedPortraits = c.activeStory.portraitsFor(entry.id).toList();
         c.deleteLorebookEntry(entry.id);
+        showDeleteUndo(
+          context,
+          name: savedEntry.name,
+          zh: zh,
+          onUndo: () {
+            if (!mounted || !_isCurrentStory(c, storyId)) return;
+            final cur = c.activeStory;
+            final nextLore = List<LorebookEntry>.from(cur.lorebook);
+            if (!nextLore.any((e) => e.id == savedEntry.id)) {
+              nextLore.insert(savedIndex.clamp(0, nextLore.length), savedEntry);
+            }
+            final nextDeleted = Map<String, int>.from(cur.deletedIllustrations);
+            final restoredPortraits = <StoryIllustration>[];
+            final nowMs = DateTime.now().millisecondsSinceEpoch;
+            for (final p in savedPortraits) {
+              final tombstone = nextDeleted.remove(p.id) ?? 0;
+              if (!cur.illustrations.any((i) => i.id == p.id)) {
+                restoredPortraits.add(
+                  p.copyWith(
+                    updatedAtMs: math.max(
+                      nowMs,
+                      math.max(p.updatedAtMs, tombstone) + 1,
+                    ),
+                  ),
+                );
+              }
+            }
+            c.updateActiveStory(
+              cur.copyWith(
+                lorebook: nextLore,
+                illustrations: restoredPortraits.isEmpty
+                    ? null
+                    : [...cur.illustrations, ...restoredPortraits],
+                deletedIllustrations: nextDeleted,
+                updatedAtMs: math.max(nowMs, cur.updatedAtMs + 1),
+              ),
+              immediatePersist: true,
+            );
+          },
+        );
       case 'illustrate':
         _flushPendingEdits();
         final route = ModalRoute.of(inspector);
@@ -3912,6 +4019,26 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                                     ),
                                   ),
                                 ),
+                              Tooltip(
+                                message: entry.enabled
+                                    ? (zh
+                                          ? '已启用（点击停用）'
+                                          : 'Enabled (tap to disable)')
+                                    : (zh
+                                          ? '已停用（点击启用）'
+                                          : 'Disabled (tap to enable)'),
+                                child: Transform.scale(
+                                  scale: 0.72,
+                                  child: Switch(
+                                    value: entry.enabled,
+                                    materialTapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                    onChanged: (v) => c.upsertLorebookEntry(
+                                      entry.copyWith(enabled: v),
+                                    ),
+                                  ),
+                                ),
+                              ),
                               IconButton(
                                 icon: const Icon(Icons.edit_outlined, size: 15),
                                 padding: EdgeInsets.zero,
@@ -4729,7 +4856,7 @@ class _StoryShelfTileState extends State<_StoryShelfTile> {
                       width: 28,
                       height: 36,
                       fit: BoxFit.cover,
-                      cacheWidth: 640,
+                      cacheWidth: 128,
                       filterQuality: FilterQuality.medium,
                       errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),

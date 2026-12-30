@@ -101,7 +101,11 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
       final clean = ctrl.text.trim();
       controller.updateCharacter(
         index,
-        role.copyWith(name: clean.isEmpty ? '角色 #${index + 1}' : clean),
+        role.copyWith(
+          name: clean.isEmpty
+              ? (zh ? '角色 #${index + 1}' : 'Character #${index + 1}')
+              : clean,
+        ),
       );
     }
     ctrl.dispose();
@@ -123,7 +127,7 @@ class _CharacterPromptsPanelState extends State<CharacterPromptsPanel> {
         children: [
           for (var i = 0; i < roles.length; i++) ...[
             _CharacterSlotCard(
-              key: ValueKey('role-$i-${roles.length}'),
+              key: ValueKey('role-$i'),
               anchor: widget.roleAnchor?.call(i),
               controller: c,
               index: i,

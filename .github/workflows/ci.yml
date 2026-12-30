@@ -27,6 +27,16 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check app version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          pubspec_ver=$(sed -n 's/^version: \([0-9.]*\)+[0-9]*$/\1/p' pubspec.yaml)
+          const_ver=$(sed -n "s/.*static const String appVersion = '\([0-9.]*\)';.*/\1/p" lib/core/constants/app_constants.dart)
+          echo "pubspec=$pubspec_ver AppConstants=$const_ver"
+          test -n "$pubspec_ver"
+          test "$pubspec_ver" = "$const_ver"
+
       - name: Check release version and platform selection
         id: targets
         if: github.ref_type == 'tag'
@@ -77,7 +87,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -142,7 +152,7 @@ jobs:
         run: ./windows/packaging/verify.ps1
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novelai-desktop-windows
           path: dist-artifacts/*
@@ -218,13 +228,19 @@ jobs:
           echo "iOS Runner: $archs"
           test "$archs" = arm64
           mkdir -p dist-artifacts ios-ipa-staging/Payload
-          cp -R build/ios/iphoneos/Runner.app ios-ipa-staging/Payload/Runner.app
-          (cd ios-ipa-staging && zip -qr ../dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa Payload)
+          ditto build/ios/iphoneos/Runner.app ios-ipa-staging/Payload/Runner.app
+          profiles="$(find ios-ipa-staging/Payload/Runner.app -iname '*.mobileprovision' -print)"
+          if [[ -n "$profiles" ]]; then
+            echo "::error::Unexpected private profile in unsigned iOS app"
+            exit 1
+          fi
+          (cd ios-ipa-staging && zip -qry ../dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa Payload)
+          unzip -tq dist-artifacts/NovelAI-Studio-iOS-unsigned.ipa
 
       - name: Package macOS DMG, ZIP & update installer
         run: |
           mkdir -p dist-artifacts dmg-staging
-          cp -R build/macos/Build/Products/Release/novel_ai_desktop.app "dmg-staging/NovelAI Desktop.app"
+          ditto build/macos/Build/Products/Release/novel_ai_desktop.app "dmg-staging/NovelAI Desktop.app"
           ln -s /Applications dmg-staging/Applications
           hdiutil create -volname "NovelAI Desktop" \
             -srcfolder dmg-staging \
@@ -233,9 +249,11 @@ jobs:
           ditto -c -k --keepParent "dmg-staging/NovelAI Desktop.app" dist-artifacts/NovelAI-Desktop-macOS.zip
           pkgbuild --component "dmg-staging/NovelAI Desktop.app" \
             --install-location /Applications dist-artifacts/NovelAI-Desktop-macOS.pkg
+          hdiutil verify dist-artifacts/NovelAI-Desktop-macOS.dmg
+          unzip -tq dist-artifacts/NovelAI-Desktop-macOS.zip
 
       - name: Upload Apple artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: novelai-desktop-macos
           path: dist-artifacts/*
@@ -430,19 +448,19 @@ jobs:
     steps:
       - name: Download macOS & iOS packages (CI fallback)
         if: needs.build-apple.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: novelai-desktop-macos
           path: release-assets
 
       - name: Download Windows packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: novelai-desktop-windows
           path: release-assets
 
       - name: Download Android package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: novelai-desktop-android
           path: release-assets

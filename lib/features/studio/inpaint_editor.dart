@@ -1,10 +1,11 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/platform/desktop_platform.dart';
 import '../../core/services/inpaint_codec.dart';
 import '../../core/theme/app_theme.dart';
 
@@ -13,6 +14,14 @@ class InpaintEditorController extends ChangeNotifier {
   (int, int)? get requestSize {
     final layout = _state?._layout;
     return layout == null ? null : (layout.width, layout.height);
+  }
+
+  bool get hasEdits {
+    final state = _state;
+    if (state == null) return false;
+    return state._undo.isNotEmpty ||
+        !state._mask.path.getBounds().isEmpty ||
+        state._margins.any((m) => m != 0);
   }
 
   Future<InpaintCanvas> render() async {
@@ -126,7 +135,7 @@ class _InpaintEditorState extends State<InpaintEditor> {
   _Snapshot? _before;
   Offset? _start;
   Offset? _last;
-  Offset? _hover;
+  final ValueNotifier<Offset?> _hover = ValueNotifier(null);
   double _zoom = 1;
   double _startZoom = 1;
   Offset _pan = Offset.zero;
@@ -175,6 +184,7 @@ class _InpaintEditorState extends State<InpaintEditor> {
   @override
   void dispose() {
     if (widget.controller._state == this) widget.controller._state = null;
+    _hover.dispose();
     _image?.dispose();
     super.dispose();
   }
@@ -241,16 +251,62 @@ class _InpaintEditorState extends State<InpaintEditor> {
   }
 
   void _clear() {
+    if (_mask.path.getBounds().isEmpty && _margins.every((v) => v == 0)) return;
     _before = _snapshot();
     _mask.replace(Uint8List(_mask.cells.length));
     _margins = [0, 0, 0, 0];
     _commit();
   }
 
+  bool get _isEditingText =>
+      FocusManager.instance.primaryFocus?.context?.widget is EditableText;
+
+  KeyEventResult _handleKeyEvent(FocusNode _, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    final mod = DesktopPlatform.isMacOS
+        ? HardwareKeyboard.instance.isMetaPressed
+        : HardwareKeyboard.instance.isControlPressed;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    if (mod && key == LogicalKeyboardKey.keyZ) {
+      if (shift) {
+        if (_redo.isNotEmpty) _history(true);
+      } else {
+        if (_undo.isNotEmpty) _history(false);
+      }
+      return KeyEventResult.handled;
+    }
+    if (!DesktopPlatform.isMacOS && mod && key == LogicalKeyboardKey.keyY) {
+      if (_redo.isNotEmpty) _history(true);
+      return KeyEventResult.handled;
+    }
+    if (_isEditingText || mod) return KeyEventResult.ignored;
+    if (key == LogicalKeyboardKey.bracketLeft) {
+      setState(() => _brush = (_brush - 8).clamp(8, 256));
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.bracketRight) {
+      setState(() => _brush = (_brush + 8).clamp(8, 256));
+      return KeyEventResult.handled;
+    }
+    final nextTool = switch (key) {
+      LogicalKeyboardKey.keyB => _Tool.brush,
+      LogicalKeyboardKey.keyE => _Tool.erase,
+      LogicalKeyboardKey.keyR => _Tool.rectangle,
+      LogicalKeyboardKey.keyH => _Tool.pan,
+      _ => null,
+    };
+    if (nextTool != null && (!widget.outpaint || nextTool != _Tool.rectangle)) {
+      setState(() => _tool = nextTool);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
   void _resetView() {
     _zoom = 1;
     _pan = Offset.zero;
-    _hover = null;
+    _hover.value = null;
   }
 
   Offset get _centre => _viewport.center(Offset.zero);
@@ -334,7 +390,7 @@ class _InpaintEditorState extends State<InpaintEditor> {
         _brush,
       );
       _last = point;
-      _hover = pos;
+      _hover.value = pos;
     });
   }
 
@@ -354,10 +410,8 @@ class _InpaintEditorState extends State<InpaintEditor> {
           cursor: _tool == _Tool.pan
               ? SystemMouseCursors.grab
               : SystemMouseCursors.precise,
-          onHover: (e) => setState(() => _hover = e.localPosition),
-          onExit: (_) {
-            if (mounted) setState(() => _hover = null);
-          },
+          onHover: (e) => _hover.value = e.localPosition,
+          onExit: (_) => _hover.value = null,
           child: Listener(
             onPointerSignal: (event) {
               if (event is PointerScrollEvent) {
@@ -382,25 +436,44 @@ class _InpaintEditorState extends State<InpaintEditor> {
               onScaleStart: (d) => _begin(d.localFocalPoint, d.pointerCount),
               onScaleUpdate: _update,
               onScaleEnd: (_) => _end(),
-              child: CustomPaint(
-                painter: _Preview(
-                  source: _image!,
-                  layout: layout,
-                  frame: frame,
-                  selection: layout.selection(_mask.path),
-                  cursor: _tool == _Tool.brush || _tool == _Tool.erase
-                      ? _hover
-                      : null,
-                  radius: frame.isEmpty
-                      ? 0
-                      : _brush * frame.width / layout.outputWidth / 2,
-                  focus: _focus,
-                  backdrop:
-                      Theme.of(context).extension<StudioPalette>()?.canvasBg ??
-                      const Color(0xff14151b),
-                  isDark: Theme.of(context).brightness == Brightness.dark,
-                ),
-                size: box.biggest,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  RepaintBoundary(
+                    child: CustomPaint(
+                      painter: _Preview(
+                        source: _image!,
+                        layout: layout,
+                        frame: frame,
+                        selection: layout.selection(_mask.path),
+                        focus: _focus,
+                        backdrop:
+                            Theme.of(context)
+                                .extension<StudioPalette>()
+                                ?.canvasBg ??
+                            const Color(0xff14151b),
+                        isDark: Theme.of(context).brightness == Brightness.dark,
+                      ),
+                      size: box.biggest,
+                    ),
+                  ),
+                  if (_tool == _Tool.brush || _tool == _Tool.erase)
+                    IgnorePointer(
+                      child: ValueListenableBuilder<Offset?>(
+                        valueListenable: _hover,
+                        builder: (_, cursor, _) => CustomPaint(
+                          painter: _CursorPainter(
+                            cursor: cursor,
+                            frame: frame,
+                            radius: frame.isEmpty
+                                ? 0
+                                : _brush * frame.width / layout.outputWidth / 2,
+                          ),
+                          size: box.biggest,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -476,7 +549,13 @@ class _InpaintEditorState extends State<InpaintEditor> {
           _t('重做', 'Redo'),
           _redo.isEmpty ? null : () => _history(true),
         ),
-        _button(Icons.delete_sweep_outlined, _t('清空选区', 'Clear mask'), _clear),
+        _button(
+          Icons.delete_sweep_outlined,
+          _t('清空选区', 'Clear mask'),
+          (_mask.path.getBounds().isEmpty && _margins.every((v) => v == 0))
+              ? null
+              : _clear,
+        ),
       ],
     );
   }
@@ -595,79 +674,126 @@ class _InpaintEditorState extends State<InpaintEditor> {
     final status = empty
         ? _t('涂抹或框选要重绘的区域', 'Paint or draw a rectangle')
         : '${layout.outputWidth} × ${layout.outputHeight}';
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SizedBox(
-          height: 36,
-          child: LayoutBuilder(
-            builder: (context, box) => SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SizedBox(
-                // Keep the divider and its margins inside the scroll extent.
-                width: math.max(
-                  (widget.outpaint ? 7 : 8) * 36.0 + 13,
-                  box.maxWidth,
+    return Focus(
+      onKeyEvent: _handleKeyEvent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(
+            height: 36,
+            child: LayoutBuilder(
+              builder: (context, box) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  // Keep the divider and its margins inside the scroll extent.
+                  width: math.max(
+                    (widget.outpaint ? 7 : 8) * 36.0 + 13,
+                    box.maxWidth,
+                  ),
+                  child: _tools(),
                 ),
-                child: _tools(),
               ),
             ),
           ),
-        ),
-        _slider(
-          _t('笔刷', 'Brush'),
-          _brush,
-          16,
-          320,
-          8,
-          (v) => setState(() => _brush = v),
-        ),
-        if (widget.outpaint) _expansion(),
-        if (_focus)
-          _slider(_t('聚焦 · 上下文', 'Focus padding'), _padding, 64, 512, 32, (v) {
-            setState(() => _padding = v);
-            widget.controller._changed();
-          }),
-        Expanded(child: _canvas(layout)),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                status,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  fontSize: 11,
+          _slider(
+            _t('笔刷', 'Brush'),
+            _brush,
+            16,
+            320,
+            8,
+            (v) => setState(() => _brush = v),
+          ),
+          if (widget.outpaint) _expansion(),
+          if (_focus)
+            _slider(_t('聚焦 · 上下文', 'Focus padding'), _padding, 64, 512, 32, (
+              v,
+            ) {
+              setState(() => _padding = v);
+              widget.controller._changed();
+            }),
+          Expanded(child: _canvas(layout)),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  status,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    fontSize: 11,
+                  ),
                 ),
               ),
-            ),
-            _button(
-              Icons.remove,
-              _t('缩小', 'Zoom out'),
-              _zoom <= 1 ? null : () => _magnify(.8, _centre),
-            ),
-            TextButton(
-              onPressed: () => setState(_resetView),
-              style: TextButton.styleFrom(
-                padding: EdgeInsets.zero,
-                minimumSize: const Size(50, 32),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              _button(
+                Icons.remove,
+                _t('缩小', 'Zoom out'),
+                _zoom <= 1 ? null : () => _magnify(.8, _centre),
               ),
-              child: Text(
-                '${(_zoom * 100).round()}%',
-                style: StudioFonts.monoStyle(size: 11),
+              Tooltip(
+                message: _t('重置视图', 'Reset view'),
+                child: TextButton(
+                  onPressed: () => setState(_resetView),
+                  style: TextButton.styleFrom(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(50, 32),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    '${(_zoom * 100).round()}%',
+                    style: StudioFonts.monoStyle(size: 11),
+                  ),
+                ),
               ),
-            ),
-            _button(
-              Icons.add,
-              _t('放大', 'Zoom in'),
-              _zoom >= 20 ? null : () => _magnify(1.25, _centre),
-            ),
-          ],
-        ),
-      ],
+              _button(
+                Icons.add,
+                _t('放大', 'Zoom in'),
+                _zoom >= 20 ? null : () => _magnify(1.25, _centre),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
+}
+
+class _CursorPainter extends CustomPainter {
+  const _CursorPainter({
+    required this.cursor,
+    required this.frame,
+    required this.radius,
+  });
+
+  final Offset? cursor;
+  final Rect frame;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final point = cursor;
+    if (point == null || !frame.contains(point)) return;
+    final paint = Paint()..style = PaintingStyle.stroke;
+    canvas.drawCircle(
+      point,
+      radius,
+      paint
+        ..color = const Color(0x88000000)
+        ..strokeWidth = 3,
+    );
+    canvas.drawCircle(
+      point,
+      radius,
+      paint
+        ..color = const Color(0xffffffff)
+        ..strokeWidth = 1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CursorPainter oldDelegate) =>
+      oldDelegate.cursor != cursor ||
+      oldDelegate.frame != frame ||
+      oldDelegate.radius != radius;
 }
 
 class _Preview extends CustomPainter {
@@ -676,8 +802,6 @@ class _Preview extends CustomPainter {
     required this.layout,
     required this.frame,
     required this.selection,
-    required this.cursor,
-    required this.radius,
     required this.focus,
     required this.backdrop,
     required this.isDark,
@@ -686,8 +810,6 @@ class _Preview extends CustomPainter {
   final InpaintLayout layout;
   final Rect frame;
   final Path selection;
-  final Offset? cursor;
-  final double radius;
   final bool focus;
   final Color backdrop;
   final bool isDark;
@@ -747,24 +869,15 @@ class _Preview extends CustomPainter {
       );
     }
     canvas.restore();
-    if (cursor != null && frame.contains(cursor!)) {
-      canvas.drawCircle(
-        cursor!,
-        radius,
-        paint
-          ..color = const Color(0x88000000)
-          ..strokeWidth = 3,
-      );
-      canvas.drawCircle(
-        cursor!,
-        radius,
-        paint
-          ..color = const Color(0xffffffff)
-          ..strokeWidth = 1,
-      );
-    }
   }
 
   @override
-  bool shouldRepaint(_Preview oldDelegate) => true;
+  bool shouldRepaint(_Preview oldDelegate) =>
+      oldDelegate.source != source ||
+      oldDelegate.layout != layout ||
+      oldDelegate.frame != frame ||
+      oldDelegate.selection != selection ||
+      oldDelegate.focus != focus ||
+      oldDelegate.backdrop != backdrop ||
+      oldDelegate.isDark != isDark;
 }

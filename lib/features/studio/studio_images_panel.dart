@@ -42,43 +42,50 @@ class _StudioImagesPanelState extends State<StudioImagesPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
-          key: const ValueKey('studio-images-toggle'),
+        Material(
+          color: palette.inputBg,
           borderRadius: BorderRadius.circular(7),
-          onTap: () => setState(() => _expanded = !open),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(7),
-              color: palette.inputBg,
-              border: Border.all(color: palette.hairline),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            child: Row(
-              children: [
-                Icon(Icons.layers_outlined, size: 16, color: palette.mutedText),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    s.t('图生图与参考图', 'Image inputs'),
-                    style: theme.textTheme.labelSmall,
+          child: InkWell(
+            key: const ValueKey('studio-images-toggle'),
+            borderRadius: BorderRadius.circular(7),
+            onTap: () => setState(() => _expanded = !open),
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: palette.hairline),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.layers_outlined,
+                    size: 16,
+                    color: palette.mutedText,
                   ),
-                ),
-                if (count > 0) ...[
-                  Text(
-                    '${images.active.length}/$count',
-                    style: StudioFonts.monoStyle(
-                      size: 11,
-                      color: theme.colorScheme.primary,
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      s.t('图生图与参考图', 'Image inputs'),
+                      style: theme.textTheme.labelSmall,
                     ),
                   ),
-                  const SizedBox(width: 4),
+                  if (count > 0) ...[
+                    Text(
+                      '${images.active.length}/$count',
+                      style: StudioFonts.monoStyle(
+                        size: 11,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Icon(
+                    open ? Icons.expand_less : Icons.expand_more,
+                    size: 17,
+                    color: palette.mutedText,
+                  ),
                 ],
-                Icon(
-                  open ? Icons.expand_less : Icons.expand_more,
-                  size: 17,
-                  color: palette.mutedText,
-                ),
-              ],
+              ),
             ),
           ),
         ),

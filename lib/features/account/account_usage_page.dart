@@ -248,6 +248,9 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                     const SizedBox(height: 9),
                     TextField(
                       controller: _emailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.email],
                       decoration: InputDecoration(
                         labelText: zh ? 'NovelAI 注册邮箱' : 'Email',
                       ),
@@ -330,7 +333,38 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                     label: Text(zh ? '刷新余额' : 'Refresh'),
                   ),
                   TextButton.icon(
-                    onPressed: c.logout,
+                    onPressed: () async {
+                      final ok = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: Text(zh ? '退出登录？' : 'Sign out?'),
+                          content: Text(
+                            zh ? '退出后将清除本机保存的 NovelAI 登录令牌。' : 'Signing out clears the saved NovelAI token on this device.',
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.pop(ctx, false),
+                              child: Text(zh ? '取消' : 'Cancel'),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Theme.of(ctx)
+                                    .colorScheme
+                                    .error,
+                                foregroundColor: Theme.of(ctx)
+                                    .colorScheme
+                                    .onError,
+                              ),
+                              onPressed: () => Navigator.pop(ctx, true),
+                              child: Text(zh ? '退出登录' : 'Sign Out'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (ok == true && mounted) {
+                        await c.logout();
+                      }
+                    },
                     icon: Icon(
                       Icons.logout_rounded,
                       size: 15,
