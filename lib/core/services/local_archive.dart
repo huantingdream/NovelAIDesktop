@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
+import 'file_ops.dart';
 import 'state_journal.dart';
 import 'store_codec.dart';
 
@@ -167,9 +168,9 @@ class LocalArchive {
         if (await _type(target) != FileSystemEntityType.file) {
           throw const StateConflict();
         }
-        await target.rename(quarantine);
+        await renameFileWithRetry(target, quarantine);
       }
-      await tmp.rename(target.path);
+      await renameFileWithRetry(tmp, target.path);
     } finally {
       if (await tmp.exists()) await tmp.delete();
     }

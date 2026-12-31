@@ -157,7 +157,7 @@ void main() {
       expect(canConfirm(), isTrue);
       await tap(find.text('取消'));
       expect(c.config.characters, original.characters);
-      await tap(find.byTooltip('撤回'));
+      await tap(find.byTooltip('撤回：清空提示词'));
       expect(c.promptBlocks, blocks);
 
       c.setUseBlocksMode(false);
@@ -176,7 +176,7 @@ void main() {
       expect(c.characterPromptBlocks(0), isEmpty);
       expect(c.characterPromptBlocks(1), isEmpty);
       expect(c.config.seed, 123);
-      await tap(find.byTooltip('撤回'));
+      await tap(find.byTooltip('撤回：清空提示词'));
       expect(find.text('sunset'), findsOneWidget);
       expect(c.config.negativePrompt, 'blur');
       expect(c.characterPromptBlocks(0), firstRole);

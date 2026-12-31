@@ -34,7 +34,6 @@ class AppPersistedState {
   const AppPersistedState({
     this.themePreset = AppThemePreset.obsidian,
     this.language = AppLanguage.zh,
-    this.sidebarExpanded = true,
     this.closeToTray = true,
     this.alwaysShowTrayIcon = true,
     this.rememberWindow = true,
@@ -80,7 +79,6 @@ class AppPersistedState {
 
   final AppThemePreset themePreset;
   final AppLanguage language;
-  final bool sidebarExpanded;
   final bool closeToTray;
   final bool alwaysShowTrayIcon;
   final bool rememberWindow;
@@ -437,7 +435,6 @@ class StorageService {
     return AppPersistedState(
       themePreset: AppThemePreset.fromString(json['themePreset']?.toString()),
       language: AppLanguage.fromString(json['language']?.toString()),
-      sidebarExpanded: json['sidebarExpanded'] != false,
       closeToTray: json['closeToTray'] != false,
       alwaysShowTrayIcon: json['alwaysShowTrayIcon'] != false,
       rememberWindow: json['rememberWindow'] != false,
@@ -530,7 +527,6 @@ class StorageService {
       'version': StoreCodec.version,
       'themePreset': state.themePreset.name,
       'language': state.language.name,
-      'sidebarExpanded': state.sidebarExpanded,
       'closeToTray': state.closeToTray,
       'alwaysShowTrayIcon': state.alwaysShowTrayIcon,
       'rememberWindow': state.rememberWindow,

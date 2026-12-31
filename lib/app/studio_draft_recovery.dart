@@ -165,7 +165,7 @@ class _DraftRecovery {
           await file.parent.create(recursive: true);
           try {
             await tmp.writeAsBytes(bytes, flush: true);
-            await tmp.rename(file.path);
+            await renameFileWithRetry(tmp, file.path);
           } finally {
             if (await tmp.exists()) await tmp.delete();
           }

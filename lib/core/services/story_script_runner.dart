@@ -9,13 +9,37 @@ import '../models/story_script.dart';
 import '../models/story_models.dart';
 import 'novelai_text_service.dart';
 
+class StoryScriptLogEntry {
+  const StoryScriptLogEntry({
+    required this.scriptName,
+    required this.level,
+    required this.message,
+    required this.timestampMs,
+  });
+
+  final String scriptName;
+  final String level; // 'log' | 'warn' | 'error'
+  final String message;
+  final int timestampMs;
+}
+
 /// Per-generation workers. No timers, network, modules, file system,
 /// credentials or Dart callbacks are granted to script code.
 class StoryScriptRunner {
   StoryScriptRunner(this.zh);
   final bool zh;
   final _workers = <JsIsolateRuntime>[];
+  final _workerNames = <String>[];
   final _registered = <String>{};
+  final _logs = <StoryScriptLogEntry>[];
+
+  List<StoryScriptLogEntry> get logs => List.unmodifiable(_logs);
+
+  static final List<StoryScriptLogEntry> _recentLogs = [];
+  static List<StoryScriptLogEntry> get recentLogs =>
+      List.unmodifiable(_recentLogs);
+  static void clearRecentLogs() => _recentLogs.clear();
+  static const _maxRecentLogs = 60;
   // Omitted passages cannot be checked against a script that rewrites the
   // assembled input. Do not send the unfiltered manuscript to a recap API.
   bool get transformsContext =>
@@ -40,6 +64,15 @@ class StoryScriptRunner {
   static const _maxCompiledCache = 64;
   static const _init = r"""
     const callbacks = new Map();
+    const _logs = [];
+    const _pushLog = (level, args) => {
+      if (_logs.length >= 64) _logs.shift();
+      const text = args.map((v) => {
+        if (typeof v === 'string') return v;
+        try { return JSON.stringify(v); } catch (_) { return String(v); }
+      }).join(' ').slice(0, 240);
+      _logs.push({level, text});
+    };
     const api = Object.freeze({v1: Object.freeze({
       hooks: {register: (name, fn) => {
         if (!['onScriptsLoaded','onTextAdventureInput','onGenerationRequested',
@@ -49,7 +82,9 @@ class StoryScriptRunner {
         callbacks.set(name,fn);
         return () => { if(callbacks.get(name)===fn) callbacks.delete(name); };
       }},
-      log: () => {}, error: () => {}, warn: () => {},
+      log: (...a) => _pushLog('log', a),
+      error: (...a) => _pushLog('error', a),
+      warn: (...a) => _pushLog('warn', a),
       document: {
         scan: async () => draft.content.split('\n').map((text,i)=>({sectionId:i+1,text})),
         text: async ()=>draft.content,
@@ -58,6 +93,7 @@ class StoryScriptRunner {
       authorsNote: {get: async ()=>draft.note},
       story: {getTitle: async ()=>draft.title},
     })});
+    globalThis.drainLogs = () => JSON.stringify(_logs.splice(0, _logs.length));
     globalThis.dispatchHook=async(name, params)=>{
       const fn=callbacks.get(name);
       if(!fn) return '{}';
@@ -152,6 +188,7 @@ class StoryScriptRunner {
         currentStage = zh ? '初始化' : 'initialization';
         final js = await JsRuntime.spawn(options: _runtimeOptions);
         _workers.add(js);
+        _workerNames.add(currentName);
         _held.add([]);
         await js.setGlobal('draft', {
           'content': doc.content,
@@ -163,6 +200,7 @@ class StoryScriptRunner {
         await js
             .evaluate('(async()=>{"use strict";\n$program\n})()')
             .timeout(_deadline);
+        await _drainWorkerLogs(js, currentName);
       }
     } catch (e) {
       await dispose();
@@ -203,11 +241,47 @@ class StoryScriptRunner {
     }
   }
 
+  Future<void> _drainWorkerLogs(
+    JsIsolateRuntime runtime,
+    String scriptName,
+  ) async {
+    try {
+      final raw = await runtime.call('drainLogs', const []).timeout(_deadline);
+      if (raw is! String || raw.isEmpty || raw == '[]') return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final level = item['level']?.toString() ?? 'log';
+        final text = item['text']?.toString() ?? '';
+        if (text.isEmpty) continue;
+        final entry = StoryScriptLogEntry(
+          scriptName: scriptName,
+          level: level,
+          message: text,
+          timestampMs: nowMs,
+        );
+        _logs.add(entry);
+        _recentLogs.add(entry);
+        if (_recentLogs.length > _maxRecentLogs) {
+          _recentLogs.removeRange(0, _recentLogs.length - _maxRecentLogs);
+        }
+      }
+    } catch (_) {
+      // Never allow diagnostics draining to break story generation.
+    }
+  }
+
   Future<Map<String, dynamic>> _call(
     JsIsolateRuntime runtime,
     String name,
     Map<String, dynamic> data,
   ) async {
+    final idx = _workers.indexOf(runtime);
+    final scriptName = idx >= 0 && idx < _workerNames.length
+        ? _workerNames[idx]
+        : '';
     late Map<String, dynamic> result;
     try {
       final json = await runtime
@@ -216,9 +290,11 @@ class StoryScriptRunner {
             {...data, 'model': _model, 'continuityId': _continuityId},
           ])
           .timeout(_deadline);
+      await _drainWorkerLogs(runtime, scriptName);
       if (json is! String || json.length > _maxText) throw _error;
       result = jsonDecode(json) as Map<String, dynamic>;
     } catch (_) {
+      await _drainWorkerLogs(runtime, scriptName);
       throw _error;
     }
     if (result['stopGeneration'] == true) {
@@ -492,6 +568,7 @@ class StoryScriptRunner {
       await js.dispose();
     }
     _workers.clear();
+    _workerNames.clear();
     _registered.clear();
     _held.clear();
   }

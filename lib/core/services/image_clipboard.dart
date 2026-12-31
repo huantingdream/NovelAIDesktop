@@ -34,10 +34,9 @@ abstract final class ImageClipboard {
       if (images.length == maxImages || remaining == 0) break;
       if (bytes.length > remaining || bytes.length > 32 * 1024 * 1024) continue;
       try {
-        // Bound dimensions from the encoded header before any pixel decode.
-        if (BookPicture.validate(bytes) == 'png' && !_hasPngData(bytes)) {
-          continue;
-        }
+        // Bound dimensions and validate structure (including PNG IHDR/IDAT/IEND
+        // + CRC32) from the encoded header before any pixel decode.
+        BookPicture.validate(bytes);
       } on FormatException {
         continue;
       }

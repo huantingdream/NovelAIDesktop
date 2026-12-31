@@ -260,7 +260,7 @@ void main() {
     await first.setLastModified(DateTime.utc(2020));
     final stamp = await first.lastModified();
     await store.save(
-      const AppPersistedState(sidebarExpanded: false, stories: [book, other]),
+      const AppPersistedState(rememberWindow: false, stories: [book, other]),
     );
     expect((await header())['bookshelfRef'], original['bookshelfRef']);
     expect(await names(), ids);

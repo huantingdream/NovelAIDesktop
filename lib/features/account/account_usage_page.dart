@@ -512,6 +512,10 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                 0,
                 (acc, s) => acc + s.bookImages.length,
               );
+              final storyInsights = UsageAnalytics.buildStoryInsights(
+                c.storyEvents,
+                zh: zh,
+              );
               final unlocked = c.canUseStoryModel;
 
               return SectionCard(
@@ -519,8 +523,8 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                     ? '故事写文概览与文本模型权益'
                     : 'Storyteller Overview & Text Models',
                 subtitle: zh
-                    ? '统一汇总故事库创作规模、AI 续写次数，以及当前订阅对应的 NovelAI 写文模型可用状态'
-                    : 'Unified story library metrics, continuations, and NovelAI text model access',
+                    ? '统一汇总故事库创作规模、AI 续写产出与模型分布，以及当前订阅对应的 NovelAI 写文模型可用状态'
+                    : 'Unified story library metrics, AI continuation output, and NovelAI text model access',
                 trailing: FilledButton.tonalIcon(
                   onPressed: () {
                     c.setStudioMode(StudioWorkspaceMode.story);
@@ -546,14 +550,56 @@ class _AccountUsagePageState extends State<AccountUsagePage> {
                         ),
                         _MiniStatPill(
                           label: zh ? 'AI 续写' : 'Continuations',
-                          value: '${c.storyEvents.length} ${zh ? "次" : "runs"}',
+                          value:
+                              '${storyInsights.totalRuns} ${zh ? "次" : "runs"} · ${storyInsights.totalChars} ${zh ? "字" : "ch"}',
                         ),
+                        if (storyInsights.totalRuns > 0)
+                          _MiniStatPill(
+                            label: zh ? '近 7 天续写' : 'Last 7d Output',
+                            value:
+                                '${storyInsights.last7DaysChars} ${zh ? "字" : "chars"} (${storyInsights.last7DaysRuns})',
+                          ),
+                        if (storyInsights.activeDays > 0)
+                          _MiniStatPill(
+                            label: zh ? '写作活跃 / 连写' : 'Active / Streak',
+                            value: zh
+                                ? '${storyInsights.activeDays} 天 · 连写 ${storyInsights.currentStreakDays} 天'
+                                : '${storyInsights.activeDays}d · ${storyInsights.currentStreakDays}d streak',
+                          ),
                         _MiniStatPill(
                           label: zh ? '设定集 / 插图' : 'Lore / Art',
                           value: '$totalLore / $totalArt',
                         ),
                       ],
                     ),
+                    if (storyInsights.modelSlices.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final slice in storyInsights.modelSlices.take(5))
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.elevatedBg,
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(color: palette.hairline),
+                              ),
+                              child: Text(
+                                '${slice.label}: ${slice.runs} (${(slice.ratio * 100).round()}%) · ${slice.chars} ${zh ? "字" : "ch"}',
+                                style: StudioFonts.monoStyle(
+                                  size: 10.5,
+                                  color: palette.mutedText,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Wrap(
                       spacing: 6,

@@ -5,7 +5,6 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart' show compute;
-import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -904,13 +903,9 @@ Future<void> showBookExport(
       }
       final file = await ExportFile.create(p.join(dir.path, name), bytes);
       if (!context.mounted) return;
-      var opened = false;
-      try {
-        opened =
-            await const MethodChannel('novelai_desktop/window')
-                .invokeMethod<bool>('shareBook', p.basename(file.path)) ??
-            false;
-      } catch (_) {}
+      final opened = await FileTransferService.shareBookFile(
+        p.basename(file.path),
+      );
       if (context.mounted && !opened) {
         showStudioFeedback(
           context,

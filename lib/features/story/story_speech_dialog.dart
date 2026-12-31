@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/app_controller.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/export_file.dart';
+import '../../core/services/file_transfer_service.dart';
 import '../../core/services/novelai_speech_service.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
@@ -178,13 +179,9 @@ class _StorySpeechDialogState extends State<StorySpeechDialog> {
         final dir = Directory(p.join(root.path, 'Books'));
         await dir.create(recursive: true);
         final file = await ExportFile.create(p.join(dir.path, name), bytes);
-        var shared = false;
-        try {
-          shared =
-              await const MethodChannel('novelai_desktop/window')
-                  .invokeMethod<bool>('shareBook', p.basename(file.path)) ??
-              false;
-        } catch (_) {}
+        final shared = await FileTransferService.shareBookFile(
+          p.basename(file.path),
+        );
         if (mounted) {
           setState(() {
             _noticeIsError = false;

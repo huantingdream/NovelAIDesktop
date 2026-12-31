@@ -56,13 +56,6 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     }
                 }
-                "canRequestPackageInstalls" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        result.success(packageManager.canRequestPackageInstalls())
-                    } else {
-                        result.success(true)
-                    }
-                }
                 "installApk" -> {
                     val apkPath = (call.arguments as? String)?.trim().orEmpty()
                     result.success(installDownloadedApk(apkPath))
@@ -81,34 +74,6 @@ class MainActivity : FlutterActivity() {
                 }
                 "shareBook" -> result.success(shareBook(call.arguments as? String))
                 "shareExport" -> result.success(shareExport(call.arguments as? String))
-                "shareText" -> {
-                    val args = call.arguments as? Map<*, *>
-                    val text = (args?.get("text") as? String).orEmpty()
-                    val subject = (args?.get("subject") as? String).orEmpty()
-                    if (text.isEmpty()) {
-                        result.success(false)
-                        return@setMethodCallHandler
-                    }
-                    try {
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, text)
-                            if (subject.isNotEmpty()) {
-                                putExtra(Intent.EXTRA_SUBJECT, subject)
-                            }
-                        }
-                        val chooser = Intent.createChooser(
-                            sendIntent,
-                            subject.ifEmpty { "NovelAI Studio" }
-                        ).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        startActivity(chooser)
-                        result.success(true)
-                    } catch (_: Exception) {
-                        result.success(false)
-                    }
-                }
                 "openPath", "revealFile" -> {
                     result.success(false)
                 }

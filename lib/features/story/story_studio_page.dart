@@ -24,6 +24,7 @@ import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/image_actions.dart';
+import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/studio_image_picker.dart';
@@ -93,6 +94,8 @@ class StoryStudioPageState extends State<StoryStudioPage> {
   Timer? _guidanceDebounceTimer;
   String _selectedPreviewText = '';
   bool _extractingLore = false;
+  double _shelfWidth = 256;
+  double _inspectorWidth = 324;
 
   // Cached assembled context so hover/minor UI rebuilds don't re-scan prose.
   String _cachedAssembleKey = '';
@@ -1713,10 +1716,12 @@ class StoryStudioPageState extends State<StoryStudioPage> {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final shelfW = _shelfWidth.clamp(200.0, 380.0);
+          final inspectorW = _inspectorWidth.clamp(260.0, 480.0);
           final editorWidth =
               constraints.maxWidth -
-              (c.showStoryShelfPane ? 257 : 0) -
-              (c.showStoryInspectorPane ? 325 : 0);
+              (c.showStoryShelfPane ? shelfW + 7 : 0) -
+              (c.showStoryInspectorPane ? inspectorW + 7 : 0);
           final isCompact = constraints.maxWidth < 760 || editorWidth < 460;
           if (isCompact) {
             return _buildEditorColumn(
@@ -1733,10 +1738,15 @@ class StoryStudioPageState extends State<StoryStudioPage> {
             children: [
               if (c.showStoryShelfPane) ...[
                 SizedBox(
-                  width: 256,
+                  width: shelfW,
                   child: _buildShelfColumn(context, c, zh, palette),
                 ),
-                Container(width: 1, color: palette.hairline),
+                ResizableSplitHandle(
+                  onDragDelta: (dx) => setState(
+                    () => _shelfWidth = (_shelfWidth + dx).clamp(200.0, 380.0),
+                  ),
+                  onDoubleTap: () => setState(() => _shelfWidth = 256),
+                ),
               ],
               Expanded(
                 child: _buildEditorColumn(
@@ -1752,9 +1762,17 @@ class StoryStudioPageState extends State<StoryStudioPage> {
                 ),
               ),
               if (c.showStoryInspectorPane) ...[
-                Container(width: 1, color: palette.hairline),
+                ResizableSplitHandle(
+                  onDragDelta: (dx) => setState(
+                    () => _inspectorWidth = (_inspectorWidth - dx).clamp(
+                      260.0,
+                      480.0,
+                    ),
+                  ),
+                  onDoubleTap: () => setState(() => _inspectorWidth = 324),
+                ),
                 SizedBox(
-                  width: 324,
+                  width: inspectorW,
                   child: _buildInspectorColumn(
                     context,
                     c,

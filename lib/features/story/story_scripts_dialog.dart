@@ -10,6 +10,7 @@ import '../../app/app_controller.dart';
 import '../../core/models/story_script.dart';
 import '../../core/services/file_transfer_service.dart';
 import '../../core/services/image_archive.dart';
+import '../../core/services/story_script_runner.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
 
@@ -346,6 +347,10 @@ class _ScriptsState extends State<_Scripts> {
                         ),
                       ),
                     for (final script in scripts) _item(script),
+                    if (StoryScriptRunner.recentLogs.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      _recentLogsCard(),
+                    ],
                   ],
                 ),
               ),
@@ -355,6 +360,63 @@ class _ScriptsState extends State<_Scripts> {
       );
     },
   );
+
+  Widget _recentLogsCard() {
+    final palette = StudioPalette.of(context);
+    final logs = StoryScriptRunner.recentLogs.reversed.take(20).toList();
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: palette.panelBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: palette.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.terminal_rounded, size: 15, color: palette.mutedText),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  t(
+                    '最近脚本日志 (${StoryScriptRunner.recentLogs.length})',
+                    'Recent Script Logs (${StoryScriptRunner.recentLogs.length})',
+                  ),
+                  style: Theme.of(context).textTheme.labelMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  StoryScriptRunner.clearRecentLogs();
+                  setState(() {});
+                },
+                child: Text(t('清空', 'Clear')),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (final entry in logs)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                '[${entry.level.toUpperCase()}] ${entry.scriptName}: ${entry.message}',
+                style: StudioFonts.monoStyle(
+                  size: 11,
+                  color: entry.level == 'error'
+                      ? Theme.of(context).colorScheme.error
+                      : entry.level == 'warn'
+                      ? const Color(0xFFF59E0B)
+                      : palette.mutedText,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _item(StoryScript script) => Container(
     margin: const EdgeInsets.only(top: 8),

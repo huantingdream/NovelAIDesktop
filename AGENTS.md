@@ -9,7 +9,8 @@
 - **默认交流语言**：中文；UI 默认简体中文（`zh_CN`）并保留英文实时切换。
 - **核心架构**：
   - 左侧固定 `72px` 图标栏保留 5 个一级页面：`创作 (Studio)`、`词库 (Library)`、`画廊 (Gallery)`、`用量 (Account)`、`设置 (Settings)`。
-  - **创作与管理分离**：创作页左侧 `StudioLibraryPanel`（词块 / AI 转换 / 预设）专注快速单击插入与拖拽；独立 `词库 (LibraryManagerPage)` 提供全屏三栏词块管理（分类树、二级子分组、换装分支、批量移动/删除）与全屏预设编辑器。
+  - **创作双工作区**：`创作 (Studio)` 通过顶栏胶囊在「生图 (`StudioPage`)」与「写文 (`StoryStudioPage`)」间切换。生图侧包含多角色提示词、底图/精准参考/Vibe Transfer、多图层画布、3D 姿势与自定义 glTF/MMD 模型、图片工具箱（Inpaint/Outpaint/Enhance/Upscale/Director Tools）与剪贴板读图导参；写文侧包含多章节/分卷电子书、EPUB/官网文件互导、Lorebook、TTS 语音朗读与 QuickJS 沙箱写作脚本。
+  - **创作与管理分离**：创作页左侧 `StudioLibraryPanel`（词块 / AI 转换与历史 / 预设）专注快速单击插入与拖拽；独立 `词库 (LibraryManagerPage)` 提供全屏可调分栏管理（分类树、二级子分组、换装分支、一键去重、批量移动/删除）与全屏预设编辑器。
   - 每次提交前必须本地跑通：`dart format --output=none --set-exit-if-changed lib test && flutter analyze && flutter test`。
   - 严禁把 NovelAI Token、账号密码、AI API Key、Google OAuth Client Secret / Refresh Token 写入仓库、导出备份或日志。
 

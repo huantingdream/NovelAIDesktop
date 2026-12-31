@@ -63,7 +63,7 @@ class AiPromptService {
     return host == 'localhost' || host == '127.0.0.1' || host == '::1';
   }
 
-  static bool _prefersMaxCompletionTokens(String baseUrl, String model) {
+  static bool prefersMaxCompletionTokens(String baseUrl, String model) {
     final host = Uri.tryParse(baseUrl)?.host.toLowerCase() ?? '';
     final m = model.toLowerCase();
     if (host.contains('x.ai') ||
@@ -74,14 +74,14 @@ class AiPromptService {
     return RegExp(r'^(?:gpt-5|o1|o3|o4)').hasMatch(m);
   }
 
-  static bool _isReasoningModel(String model) {
+  static bool isReasoningModel(String model) {
     final m = model.toLowerCase();
     if (m.contains('non-reasoning')) return false;
     return RegExp(r'^(?:gpt-5|o1|o3|o4)|reasoning|deepseek-r1|grok-3-mini')
         .hasMatch(m);
   }
 
-  static String _resolveChatUrl(AiProfile profile) {
+  static String resolveChatUrl(AiProfile profile, {bool stream = false}) {
     final base = normalizeBaseUrl(profile.baseUrl, profile.protocol);
     final uri = Uri.parse(base);
     final path = uri.path.replaceAll(RegExp(r'/+$'), '');
@@ -98,7 +98,13 @@ class AiPromptService {
             ? '$base/v1/chat/completions'
             : '$base/chat/completions';
       case AiProtocol.gemini:
-        if (RegExp(r':generateContent$', caseSensitive: false).hasMatch(path)) {
+        final action = stream
+            ? 'streamGenerateContent?alt=sse'
+            : 'generateContent';
+        if (RegExp(
+          r':(?:stream)?generateContent$',
+          caseSensitive: false,
+        ).hasMatch(path)) {
           return base;
         }
         final cleanModel = profile.model.trim().replaceFirst(
@@ -106,11 +112,11 @@ class AiPromptService {
           '',
         );
         final enc = Uri.encodeComponent(cleanModel);
-        if (path.isEmpty) return '$base/v1beta/models/$enc:generateContent';
+        if (path.isEmpty) return '$base/v1beta/models/$enc:$action';
         if (RegExp(r'/models$', caseSensitive: false).hasMatch(path)) {
-          return '$base/$enc:generateContent';
+          return '$base/$enc:$action';
         }
-        return '$base/models/$enc:generateContent';
+        return '$base/models/$enc:$action';
       case AiProtocol.claude:
         if (RegExp(r'/messages$', caseSensitive: false).hasMatch(path)) {
           return base;
@@ -256,7 +262,7 @@ class AiPromptService {
       profile: profile,
       systemPrompt: systemPrompt,
       userPrompt: userPrompt,
-      maxTokens: _isReasoningModel(profile.model) ? 4096 : 1600,
+      maxTokens: isReasoningModel(profile.model) ? 4096 : 1600,
     );
     sw.stop();
 
@@ -276,7 +282,7 @@ class AiPromptService {
     required String userPrompt,
     required int maxTokens,
   }) async {
-    final url = _resolveChatUrl(profile);
+    final url = resolveChatUrl(profile);
 
     if (profile.protocol == AiProtocol.openai) {
       final headers = <String, String>{
@@ -286,11 +292,11 @@ class AiPromptService {
           'Authorization': 'Bearer ${profile.apiKey.trim()}',
       };
 
-      var useMaxCompletion = _prefersMaxCompletionTokens(
+      var useMaxCompletion = prefersMaxCompletionTokens(
         profile.baseUrl,
         profile.model,
       );
-      var includeTemp = !_isReasoningModel(profile.model);
+      var includeTemp = !isReasoningModel(profile.model);
 
       for (var attempt = 0; attempt < 3; attempt++) {
         final body = <String, dynamic>{

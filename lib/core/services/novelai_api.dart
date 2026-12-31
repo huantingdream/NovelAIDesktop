@@ -518,6 +518,23 @@ class NovelAiImageService {
     return const [];
   }
 
+  /// Shared single-image Anlas estimator aligned with NovelAI's linear step
+  /// pricing, V5 multipliers, and optional enhance strength scaling.
+  static int estimateSingleImageAnlas({
+    required int width,
+    required int height,
+    required int steps,
+    required NaiModel model,
+    required bool isV5Medium,
+    double strengthMultiplier = 1.0,
+  }) {
+    final base =
+        (width * height * (2.951823174884865e-6 + steps * 5.753298233447344e-7))
+            .ceil();
+    final weight = (model.isV5 ? 1.5 : 1.0) * (isV5Medium ? 0.58 : 1.0);
+    return max(2, (base * weight * strengthMultiplier).ceil());
+  }
+
   /// Estimates Anlas cost and model-specific Opus free policy for UI preview.
   static GenerationBillingEstimate estimateBilling(
     GenerationConfig config, {
@@ -557,11 +574,12 @@ class NovelAiImageService {
     }
     final pixels = config.width * config.height;
     final baseSteps = config.effectiveSteps;
-    final effortFactor = config.isV5Medium ? 0.58 : 1.0;
-    final perImage = max(
-      2,
-      ((pixels / (832 * 1216)) * (baseSteps / 28.0) * 17 * effortFactor)
-          .round(),
+    final perImage = estimateSingleImageAnlas(
+      width: config.width,
+      height: config.height,
+      steps: baseSteps,
+      model: config.model,
+      isV5Medium: config.isV5Medium,
     );
     final rawAnlas = perImage * config.nSamples;
 

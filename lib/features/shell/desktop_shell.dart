@@ -1049,7 +1049,11 @@ class _FramelessTopBar extends StatelessWidget {
                 StudioTopPill(
                   icon: Icons.undo_rounded,
                   label: compactActions ? null : (zh ? '撤回' : 'Undo'),
-                  tooltip: zh ? '撤回' : 'Undo',
+                  tooltip: (controller.undoLabel ?? '').isNotEmpty
+                      ? (zh
+                            ? '撤回：${controller.undoLabel}'
+                            : 'Undo: ${controller.undoLabel}')
+                      : (zh ? '撤回' : 'Undo'),
                   accent: true,
                   onTap: controller.undoStudioChange,
                 ),
@@ -1318,7 +1322,13 @@ class _MobileTopBar extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-              tooltip: zh ? '撤回' : 'Undo',
+              tooltip:
+                  controller.studioMode == StudioWorkspaceMode.image &&
+                      (controller.undoLabel ?? '').isNotEmpty
+                  ? (zh
+                        ? '撤回：${controller.undoLabel}'
+                        : 'Undo: ${controller.undoLabel}')
+                  : (zh ? '撤回' : 'Undo'),
               icon: Icon(
                 Icons.undo_rounded,
                 size: 18,

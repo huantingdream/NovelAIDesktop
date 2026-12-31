@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/story_models.dart';
 import '../platform/desktop_platform.dart';
+import 'file_ops.dart';
 import 'storage_service.dart';
 import 'story_book_files.dart';
 
@@ -138,7 +139,7 @@ class StoryAssets {
     final temporary = File(p.join(root.path, '${const Uuid().v4()}.tmp'));
     try {
       await temporary.writeAsBytes(bytes, flush: true);
-      await temporary.rename(path);
+      await renameFileWithRetry(temporary, path);
     } on FileSystemException {
       // Another import may have just stored the very same original.
       if (await _read(path, digest) == null) rethrow;

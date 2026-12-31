@@ -19,6 +19,7 @@ import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/action_menu_region.dart';
 import '../../shared/widgets/image_actions.dart';
 import '../../shared/widgets/preset_categories.dart';
+import '../../shared/widgets/split_image_compare.dart';
 import '../../shared/widgets/studio_controls.dart';
 import 'gallery_collections.dart';
 import 'gallery_sweep.dart';
@@ -2549,6 +2550,19 @@ class _GalleryPageState extends State<GalleryPage> {
             spacing: 6,
             runSpacing: 6,
             children: [
+              if (selectedCount == 2)
+                FilledButton.tonalIcon(
+                  key: const ValueKey('gallery-batch-compare'),
+                  onPressed: () => _openBatchCompare(
+                    context,
+                    c,
+                    zh,
+                    isCloud: isCloud,
+                    ids: activeIds.toList(),
+                  ),
+                  icon: const Icon(Icons.compare_rounded, size: 15),
+                  label: Text(zh ? '对比' : 'Compare'),
+                ),
               FilledButton.tonalIcon(
                 onPressed: selectedCount == 0 ? null : onAssignCategory,
                 icon: const Icon(Icons.drive_file_move_outlined, size: 15),
@@ -2593,6 +2607,156 @@ class _GalleryPageState extends State<GalleryPage> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _openBatchCompare(
+    BuildContext context,
+    AppController c,
+    bool zh, {
+    required bool isCloud,
+    required List<String> ids,
+  }) async {
+    if (ids.length != 2) return;
+    Uint8List? leftBytes;
+    Uint8List? rightBytes;
+    String leftLabel = 'A';
+    String rightLabel = 'B';
+    try {
+      if (isCloud) {
+        final leftItem = c.cloudImages
+            .where((img) => img.id == ids[0])
+            .firstOrNull;
+        final rightItem = c.cloudImages
+            .where((img) => img.id == ids[1])
+            .firstOrNull;
+        if (leftItem == null || rightItem == null) return;
+        leftLabel = leftItem.name;
+        rightLabel = rightItem.name;
+        final results = await Future.wait([
+          c.loadCloudImageBytes(leftItem),
+          c.loadCloudImageBytes(rightItem),
+        ]);
+        leftBytes = results[0];
+        rightBytes = results[1];
+      } else {
+        final leftItem = c.galleryItems
+            .where((img) => img.path == ids[0])
+            .firstOrNull;
+        final rightItem = c.galleryItems
+            .where((img) => img.path == ids[1])
+            .firstOrNull;
+        if (leftItem == null || rightItem == null) return;
+        leftLabel = leftItem.fileName;
+        rightLabel = rightItem.fileName;
+        final results = await Future.wait([
+          File(leftItem.path).readAsBytes(),
+          File(rightItem.path).readAsBytes(),
+        ]);
+        leftBytes = results[0];
+        rightBytes = results[1];
+      }
+    } catch (_) {
+      if (context.mounted) {
+        _batchFeedback(
+          zh ? '读取对比图片失败，请稍后重试' : 'Failed to load images for comparison',
+        );
+      }
+      return;
+    }
+    if (!context.mounted || leftBytes == null || rightBytes == null) {
+      if (context.mounted) {
+        _batchFeedback(zh ? '未能获取完整图片数据' : 'Could not load both images');
+      }
+      return;
+    }
+    final initialLeft = leftBytes;
+    final initialRight = rightBytes;
+    final initialLeftLabel = leftLabel;
+    final initialRightLabel = rightLabel;
+    var swapped = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final palette = StudioPalette.of(ctx);
+          final size = MediaQuery.sizeOf(ctx);
+          return Dialog(
+            insetPadding: const EdgeInsets.all(20),
+            backgroundColor: palette.panelBg,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: palette.hairline),
+            ),
+            child: SizedBox(
+              width: (size.width * 0.88).clamp(320.0, 1180.0),
+              height: (size.height * 0.84).clamp(320.0, 860.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    decoration: BoxDecoration(
+                      color: palette.sidebarBg,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(14),
+                      ),
+                      border: Border(
+                        bottom: BorderSide(color: palette.hairline),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.compare_rounded, size: 17),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            zh ? '画廊双图滑动对比' : 'Gallery Split Compare',
+                            style: Theme.of(ctx).textTheme.titleSmall,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () =>
+                              setDialogState(() => swapped = !swapped),
+                          icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+                          label: Text(zh ? '互换左右' : 'Swap'),
+                        ),
+                        IconButton(
+                          tooltip: zh ? '关闭' : 'Close',
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: ColoredBox(
+                          color: Colors.black,
+                          child: SplitImageCompare(
+                            leftBytes: swapped ? initialRight : initialLeft,
+                            rightBytes: swapped ? initialLeft : initialRight,
+                            leftLabel: swapped
+                                ? initialRightLabel
+                                : initialLeftLabel,
+                            rightLabel: swapped
+                                ? initialLeftLabel
+                                : initialRightLabel,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

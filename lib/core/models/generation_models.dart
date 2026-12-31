@@ -408,9 +408,6 @@ class GenerationConfig {
       model.opusFreePolicy == OpusFreePolicy.unlimited &&
       isSingleImageOpusStandardEligible;
 
-  bool get isOpusFreeEligible =>
-      width * height <= 1024 * 1024 && effectiveSteps <= 28 && nSamples == 1;
-
   /// True when a multi-image batch should execute as sequential client-side
   /// single-image calls to keep every image Opus unlimited free (0 Anlas).
   /// Whenever any credits or free quota would be spent (V5, non-Opus, >1024²,

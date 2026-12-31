@@ -885,38 +885,6 @@ class NovelAiTextService {
     if (_ownsClient) _client.close();
   }
 
-  static String _resolveOpenAiChatUrl(String rawBase) {
-    final base = AiPromptService.normalizeBaseUrl(rawBase, AiProtocol.openai);
-    final uri = Uri.parse(base);
-    final path = uri.path.replaceAll(RegExp(r'/+$'), '');
-    if (RegExp(r'/chat/completions$', caseSensitive: false).hasMatch(path)) {
-      return base;
-    }
-    return path.isEmpty
-        ? '$base/v1/chat/completions'
-        : '$base/chat/completions';
-  }
-
-  static String _resolveGeminiUrl(
-    String rawBase,
-    String model, {
-    required bool stream,
-  }) {
-    final base = rawBase.trim().isEmpty
-        ? 'https://generativelanguage.googleapis.com/v1beta'
-        : rawBase.trim().replaceAll(RegExp(r'/+$'), '');
-    final cleanModel = model.trim().replaceFirst(
-      RegExp(r'^models/', caseSensitive: false),
-      '',
-    );
-    final encodedModel = Uri.encodeComponent(cleanModel);
-    final action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    return '$base/models/$encodedModel:$action';
-  }
-
-  static bool _isOpenAiReasoningModel(String model) =>
-      RegExp(r'^(?:gpt-5|o1|o3|o4)', caseSensitive: false).hasMatch(model);
-
   Stream<String> _withIdleTimeout(Stream<String> source) => source.timeout(
     _streamIdleTimeout,
     onTimeout: (sink) => sink.addError(
@@ -1180,11 +1148,14 @@ class NovelAiTextService {
         ..writeln('（本次剧情引导：${guidance.trim()}）');
     }
 
-    final base = profile.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     switch (profile.protocol) {
       case AiProtocol.openai:
-        final uri = Uri.parse(_resolveOpenAiChatUrl(base));
-        final openAiReasoning = _isOpenAiReasoningModel(model);
+        final uri = Uri.parse(AiPromptService.resolveChatUrl(profile));
+        final useMaxCompletion = AiPromptService.prefersMaxCompletionTokens(
+          uri.toString(),
+          model,
+        );
+        final isReasoning = AiPromptService.isReasoningModel(model);
         final req = http.Request('POST', uri)
           ..headers.addAll({
             'Content-Type': 'application/json',
@@ -1194,9 +1165,8 @@ class NovelAiTextService {
           ..body = jsonEncode({
             'model': model,
             'stream': true,
-            if (!openAiReasoning)
-              'temperature': config.temperature.clamp(0.0, 2.0),
-            if (openAiReasoning)
+            if (!isReasoning) 'temperature': config.temperature.clamp(0.0, 2.0),
+            if (useMaxCompletion)
               'max_completion_tokens': limit
             else
               'max_tokens': limit,
@@ -1236,7 +1206,9 @@ class NovelAiTextService {
         }
 
       case AiProtocol.gemini:
-        final uri = Uri.parse(_resolveGeminiUrl(base, model, stream: true));
+        final uri = Uri.parse(
+          AiPromptService.resolveChatUrl(profile, stream: true),
+        );
         final req = http.Request('POST', uri)
           ..headers.addAll({
             'Content-Type': 'application/json',
@@ -1293,10 +1265,7 @@ class NovelAiTextService {
         }
 
       case AiProtocol.claude:
-        final root = base.isEmpty ? 'https://api.anthropic.com/v1' : base;
-        final uri = Uri.parse(
-          root.endsWith('/messages') ? root : '$root/messages',
-        );
+        final uri = Uri.parse(AiPromptService.resolveChatUrl(profile));
         final req = http.Request('POST', uri)
           ..headers.addAll({
             'Content-Type': 'application/json',
@@ -1548,11 +1517,14 @@ class NovelAiTextService {
   }) async {
     final key = profile.apiKey.trim();
     final model = profile.model.trim();
-    final base = profile.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     switch (profile.protocol) {
       case AiProtocol.openai:
-        final uri = Uri.parse(_resolveOpenAiChatUrl(base));
-        final openAiReasoning = _isOpenAiReasoningModel(model);
+        final uri = Uri.parse(AiPromptService.resolveChatUrl(profile));
+        final useMaxCompletion = AiPromptService.prefersMaxCompletionTokens(
+          uri.toString(),
+          model,
+        );
+        final isReasoning = AiPromptService.isReasoningModel(model);
         final resp = await _client
             .post(
               uri,
@@ -1562,8 +1534,8 @@ class NovelAiTextService {
               },
               body: jsonEncode({
                 'model': model,
-                if (!openAiReasoning) 'temperature': temperature,
-                if (openAiReasoning)
+                if (!isReasoning) 'temperature': temperature,
+                if (useMaxCompletion)
                   'max_completion_tokens': maxTokens
                 else
                   'max_tokens': maxTokens,
@@ -1584,7 +1556,9 @@ class NovelAiTextService {
         return extractJsonText(respBody);
 
       case AiProtocol.gemini:
-        final uri = Uri.parse(_resolveGeminiUrl(base, model, stream: false));
+        final uri = Uri.parse(
+          AiPromptService.resolveChatUrl(profile, stream: false),
+        );
         final resp = await _client
             .post(
               uri,
@@ -1623,10 +1597,7 @@ class NovelAiTextService {
         return extractGeminiChunk(respBody);
 
       case AiProtocol.claude:
-        final root = base.isEmpty ? 'https://api.anthropic.com/v1' : base;
-        final uri = Uri.parse(
-          root.endsWith('/messages') ? root : '$root/messages',
-        );
+        final uri = Uri.parse(AiPromptService.resolveChatUrl(profile));
         final resp = await _client
             .post(
               uri,
@@ -1806,7 +1777,6 @@ class StoryStreamSanitizer {
   bool _suppressTrailingMeta = false;
   String _emittedTailWindow = '';
 
-  bool get isCurrentlyThinking => _activeCloseTag != null;
   bool get sawThinking => _sawThinking;
 
   static String _extractTailLine(String story) {

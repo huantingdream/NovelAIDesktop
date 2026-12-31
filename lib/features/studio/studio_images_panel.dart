@@ -6,8 +6,9 @@ import '../../core/models/studio_images.dart';
 import '../../core/theme/app_theme.dart';
 import '../../shared/widgets/studio_controls.dart';
 import '../../shared/widgets/studio_image_picker.dart';
-import 'image_tools_dialog.dart';
+import 'canvas_3d_dialog.dart';
 import 'canvas_editor_dialog.dart';
+import 'image_tools_dialog.dart';
 
 class StudioImagesPanel extends StatefulWidget {
   const StudioImagesPanel({super.key, required this.controller});
@@ -234,6 +235,27 @@ class _StudioImagesPanelState extends State<StudioImagesPanel> {
                     icon: Icons.draw_outlined,
                     label: s.t('空白画布', 'Canvas'),
                     onTap: () => showCanvasEditor(context, c),
+                  ),
+                  tile(
+                    key: const ValueKey('open-3d-pose'),
+                    icon: Icons.accessibility_new_rounded,
+                    label: s.t('3D 姿势', '3D Pose'),
+                    onTap: () async {
+                      final png = await showCanvas3DDialog(
+                        context,
+                        zh: s.zh,
+                        width: cfg.width,
+                        height: cfg.height,
+                      );
+                      if (png == null || !context.mounted) return;
+                      await chooseStudioImageUse(context, c, () async => png);
+                    },
+                  ),
+                  tile(
+                    key: const ValueKey('paste-studio-image'),
+                    icon: Icons.content_paste_go_rounded,
+                    label: s.t('粘贴图片', 'Paste'),
+                    onTap: () => pasteStudioImagesFromClipboard(context, c),
                   ),
                   tile(
                     icon: Icons.auto_fix_high_outlined,

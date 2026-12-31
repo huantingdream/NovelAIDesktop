@@ -3120,8 +3120,8 @@ class _InlineAiViewState extends State<_InlineAiView> {
 
   @override
   Widget build(BuildContext context) {
-    final result = _latest;
     final c = widget.controller;
+    final result = _latest ?? c.aiHistory.firstOrNull;
     final zh = c.strings.zh;
     final palette = StudioPalette.of(context);
     final active = c.activeAiProfile;
@@ -3422,6 +3422,125 @@ class _InlineAiViewState extends State<_InlineAiView> {
                       ),
                     ],
                   ),
+                ],
+              ),
+            ),
+          ],
+          if (c.aiHistory.length > 1) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: palette.panelBg,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: palette.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.history_rounded,
+                        size: 14,
+                        color: palette.mutedText,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        zh
+                            ? '最近转换记录 (${c.aiHistory.length})'
+                            : 'Recent conversions (${c.aiHistory.length})',
+                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: palette.mutedText,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  for (var i = 0; i < c.aiHistory.length; i++)
+                    Builder(
+                      builder: (context) {
+                        final item = c.aiHistory[i];
+                        final active = identical(item, result);
+                        final preview = item.sourceInput.trim().isNotEmpty
+                            ? item.sourceInput.trim()
+                            : item.positive.trim();
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(7),
+                            onTap: () => setState(() => _latest = item),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? Theme.of(context).colorScheme.primary
+                                          .withValues(alpha: 0.1)
+                                    : palette.elevatedBg,
+                                borderRadius: BorderRadius.circular(7),
+                                border: Border.all(
+                                  color: active
+                                      ? Theme.of(context).colorScheme.primary
+                                            .withValues(alpha: 0.35)
+                                      : palette.hairline,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          preview,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${item.model} · ${(item.elapsedMs / 1000).toStringAsFixed(1)}s',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .labelSmall
+                                              ?.copyWith(
+                                                color: palette.mutedText,
+                                              ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 26,
+                                      minHeight: 26,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    tooltip: zh ? '追加填入' : 'Append',
+                                    icon: const Icon(
+                                      Icons.add_circle_outline_rounded,
+                                      size: 16,
+                                    ),
+                                    onPressed: () =>
+                                        _applyConversion(item, replace: false),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                 ],
               ),
             ),

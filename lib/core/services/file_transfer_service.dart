@@ -296,4 +296,15 @@ class FileTransferService {
     );
     return SavedTextFileResult(path: file.path, savedToAppStorage: true);
   }
+
+  /// Opens the native mobile share sheet for a file previously saved under the
+  /// app-managed `Books/` export folder.
+  static Future<bool> shareBookFile(String fileName) async {
+    if (!DesktopPlatform.isMobile || fileName.isEmpty) return false;
+    try {
+      return await _channel.invokeMethod<bool>('shareBook', fileName) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 }

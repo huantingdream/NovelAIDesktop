@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/drive_models.dart';
+import 'file_ops.dart';
 import 'storage_service.dart';
 
 class DriveHistoryEntry {
@@ -162,7 +163,7 @@ class DriveHistory {
       final temp = File(p.join(dir.path, '${const Uuid().v4()}.tmp'));
       try {
         await temp.writeAsBytes(parts.config, flush: true);
-        await temp.rename(p.join(dir.path, '$id.json'));
+        await renameFileWithRetry(temp, p.join(dir.path, '$id.json'));
       } finally {
         if (await temp.exists()) await temp.delete();
       }
@@ -175,7 +176,7 @@ class DriveHistory {
             .writeAsBytes(parts.config, flush: true);
         await File(p.join(temp.path, _booksName))
             .writeAsBytes(books, flush: true);
-        await temp.rename(p.join(dir.path, '$id.revision'));
+        await renameDirectoryWithRetry(temp, p.join(dir.path, '$id.revision'));
       } finally {
         if (await temp.exists()) await temp.delete(recursive: true);
       }

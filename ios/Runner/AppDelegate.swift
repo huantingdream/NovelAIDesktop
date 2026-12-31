@@ -79,7 +79,7 @@ import UIKit
         let board = UIPasteboard.general
         board.setData(png.data, forPasteboardType: "public.png")
         result(board.hasImages)
-      case "shareText", "shareBook", "shareExport":
+      case "shareBook", "shareExport":
         let item: Any
         if call.method == "shareExport" {
           guard let path = call.arguments as? String,
@@ -99,7 +99,7 @@ import UIKit
             return
           }
           item = file
-        } else if call.method == "shareBook" {
+        } else {
           guard let name = call.arguments as? String,
                 !name.isEmpty, !name.contains("/"), !name.contains("\\"),
                 let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
@@ -115,14 +115,6 @@ import UIKit
             return
           }
           item = file
-        } else {
-          guard let args = call.arguments as? [String: Any],
-                let text = args["text"] as? String,
-                !text.isEmpty else {
-            result(false)
-            return
-          }
-          item = ShareTextItemSource(text: text, subject: args["subject"] as? String)
         }
         DispatchQueue.main.async {
           guard let presenter = Self.topViewController() else {
@@ -229,33 +221,5 @@ import UIKit
       top = presented
     }
     return top
-  }
-}
-
-private final class ShareTextItemSource: NSObject, UIActivityItemSource {
-  private let text: String
-  private let subject: String?
-
-  init(text: String, subject: String?) {
-    self.text = text
-    self.subject = subject
-  }
-
-  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
-    return text
-  }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    itemForActivityType activityType: UIActivity.ActivityType?
-  ) -> Any? {
-    return text
-  }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    subjectForActivityType activityType: UIActivity.ActivityType?
-  ) -> String {
-    return subject ?? ""
   }
 }

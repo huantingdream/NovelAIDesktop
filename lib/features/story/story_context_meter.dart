@@ -1,4 +1,3 @@
-import 'package:intl/intl.dart' show NumberFormat;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -7,8 +6,16 @@ import '../../core/models/story_models.dart';
 import '../../core/services/novelai_text_service.dart';
 import '../../core/theme/app_theme.dart';
 
-final _tokens = NumberFormat.decimalPattern('en_US');
-String tokenCount(int n) => _tokens.format(n);
+String tokenCount(int n) {
+  final negative = n < 0;
+  final digits = (negative ? -n : n).toString();
+  final buf = StringBuffer(negative ? '-' : '');
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
+    buf.write(digits[i]);
+  }
+  return buf.toString();
+}
 
 /// The account response has one general figure, while the web editor and
 /// model-specific plans may expose substantially larger context windows.

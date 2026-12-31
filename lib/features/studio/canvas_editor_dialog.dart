@@ -271,13 +271,9 @@ class _CanvasEditorState extends State<CanvasEditorDialog> {
       final dir = await Directory(p.join(root.path, 'Books'))
           .create(recursive: true);
       final file = await ExportFile.create(p.join(dir.path, name), bytes);
-      var shared = false;
-      try {
-        shared =
-            await const MethodChannel('novelai_desktop/window')
-                .invokeMethod<bool>('shareBook', p.basename(file.path)) ??
-            false;
-      } catch (_) {}
+      final shared = await FileTransferService.shareBookFile(
+        p.basename(file.path),
+      );
       message = shared
           ? t('已打开系统分享面板', 'Opened share sheet')
           : t('已导出 ${file.path}', 'Saved ${file.path}');

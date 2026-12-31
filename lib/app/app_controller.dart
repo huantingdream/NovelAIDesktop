@@ -230,7 +230,6 @@ class AppController extends ChangeNotifier {
   AppDestination _destination = AppDestination.studio;
   AppThemePreset _themePreset = AppThemePreset.obsidian;
   AppLanguage _language = AppLanguage.zh;
-  bool _sidebarExpanded = true;
   bool _closeToTray = true;
   bool _alwaysShowTrayIcon = true;
   bool _rememberWindow = true;
@@ -485,7 +484,6 @@ class AppController extends ChangeNotifier {
   AppThemePreset get themePreset => _themePreset;
   AppLanguage get language => _language;
   S get strings => S(_language);
-  bool get sidebarExpanded => _sidebarExpanded;
   bool get closeToTray => _closeToTray;
   bool get alwaysShowTrayIcon => _alwaysShowTrayIcon;
   bool get rememberWindow => _rememberWindow;
@@ -897,7 +895,6 @@ class AppController extends ChangeNotifier {
     final state = await _storage.load();
     _themePreset = state.themePreset;
     _language = state.language;
-    _sidebarExpanded = state.sidebarExpanded;
     _closeToTray = state.closeToTray;
     _alwaysShowTrayIcon = state.alwaysShowTrayIcon;
     _rememberWindow = state.rememberWindow;
@@ -1132,7 +1129,6 @@ class AppController extends ChangeNotifier {
         AppPersistedState(
           themePreset: _themePreset,
           language: _language,
-          sidebarExpanded: _sidebarExpanded,
           closeToTray: _closeToTray,
           alwaysShowTrayIcon: _alwaysShowTrayIcon,
           rememberWindow: _rememberWindow,
@@ -1233,12 +1229,6 @@ class AppController extends ChangeNotifier {
     unawaited(_persist(trackDirty: false));
   }
 
-  void cycleThemePreset() {
-    final values = AppThemePreset.values;
-    final next = values[(_themePreset.index + 1) % values.length];
-    setThemePreset(next);
-  }
-
   void setLanguage(AppLanguage lang) {
     if (_language == lang) return;
     _language = lang;
@@ -1299,19 +1289,6 @@ class AppController extends ChangeNotifier {
     setLanguage(_language == AppLanguage.zh ? AppLanguage.en : AppLanguage.zh);
   }
 
-  void toggleSidebar() {
-    _sidebarExpanded = !_sidebarExpanded;
-    notifyListeners();
-    unawaited(_persist(trackDirty: false));
-  }
-
-  void setSidebarExpanded(bool value) {
-    if (_sidebarExpanded == value) return;
-    _sidebarExpanded = value;
-    notifyListeners();
-    unawaited(_persist(trackDirty: false));
-  }
-
   void setStudioMode(StudioWorkspaceMode mode) {
     if (_studioMode == mode) return;
     _studioMode = mode;
@@ -1334,12 +1311,6 @@ class AppController extends ChangeNotifier {
 
   void toggleStoryInspectorPane() {
     _showStoryInspectorPane = !_showStoryInspectorPane;
-    notifyListeners();
-  }
-
-  void setShowLibraryPane(bool value) {
-    if (_showLibraryPane == value) return;
-    _showLibraryPane = value;
     notifyListeners();
   }
 
@@ -2934,25 +2905,6 @@ class AppController extends ChangeNotifier {
         updatedAtMs: _nextEdit(max(story.updatedAtMs, story.coverUpdatedAtMs)),
       ),
     );
-  }
-
-  void setStoryCoverImage(String storyId, String imagePath) {
-    final path = imagePath.trim();
-    final story = _stories.where((s) => s.id == storyId).firstOrNull;
-    if (story == null) return;
-    final image = story.illustrations
-        .where((i) => !i.isPortrait && i.imagePath == path)
-        .firstOrNull;
-    if (path.isEmpty || image != null) {
-      setStoryCoverIllustration(storyId, path.isEmpty ? '' : image!.id);
-    } else {
-      attachImageToStory(
-        storyId: storyId,
-        imagePath: path,
-        setAsCover: true,
-        alsoAddToStoryCollection: false,
-      );
-    }
   }
 
   /// Imports a Snippet (including any default outfit/accessory branches) from
@@ -5917,9 +5869,6 @@ class AppController extends ChangeNotifier {
   Uint8List? cachedCloudThumbnailBytes(DriveCloudImage img) =>
       _cloudThumbCache[img.thumbCacheKey] ?? _cloudImageCache[img.id];
 
-  bool isLoadingCloudThumbnail(DriveCloudImage img) =>
-      _loadingCloudThumbKeys.contains(img.thumbCacheKey);
-
   /// Per-tile isolated [ValueListenable] so thumbnail arrivals repaint ONLY
   /// that single tile without rebuilding `MaterialApp`, `DesktopShell`, or
   /// `GalleryPage`.
@@ -7988,7 +7937,6 @@ class AppController extends ChangeNotifier {
         generationDefaults: _generationDefaults,
         themePreset: _themePreset,
         language: _language,
-        sidebarExpanded: _sidebarExpanded,
         archive: _archive,
         snippets: _snippets,
         categories: _categories,

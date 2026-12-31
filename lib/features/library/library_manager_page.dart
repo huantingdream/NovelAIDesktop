@@ -14,6 +14,7 @@ import '../../shared/widgets/category_browser_dialog.dart';
 import '../../shared/widgets/preset_categories.dart';
 import '../../shared/widgets/prompt_syntax_bar.dart';
 import '../../shared/widgets/prompt_tag_field.dart';
+import '../../shared/widgets/resizable_split.dart';
 import '../../shared/widgets/responsive_pair.dart';
 import '../../shared/widgets/studio_controls.dart';
 
@@ -127,6 +128,25 @@ class LibraryManagerPage extends StatelessWidget {
                 ),
               ],
               StudioTopPill(
+                icon: Icons.cleaning_services_outlined,
+                label: width >= 720 ? (zh ? '清理重复' : 'Deduplicate') : null,
+                tooltip: zh
+                    ? '扫描并合并重复词块、预设与相册'
+                    : 'Remove duplicate snippets, presets & collections',
+                onTap: () {
+                  final removed = controller.deduplicateLocalLibrary();
+                  showStudioFeedback(
+                    context,
+                    removed > 0
+                        ? (zh
+                              ? '已合并清理 $removed 条重复项'
+                              : 'Removed $removed duplicate item(s)')
+                        : (zh ? '词库、预设与相册均无重复项' : 'No duplicates found'),
+                  );
+                },
+              ),
+              const SizedBox(width: 6),
+              StudioTopPill(
                 icon: Icons.arrow_back_rounded,
                 label: width >= 600 ? (zh ? '返回创作台' : 'Back to Studio') : null,
                 tooltip: zh ? '返回创作台' : 'Back to Studio',
@@ -177,6 +197,8 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
   bool _batchMode = false;
   bool _reorderCatsMode = false;
   int _mobilePane = 1; // 0: Categories, 1: List, 2: Editor
+  double _categoryWidth = 224;
+  double _editorWidth = 416;
   final Set<String> _batchSelectedIds = {};
   final Set<String> _expandedCats = {};
   final Set<String> _collapsedMatches = {};
@@ -2267,11 +2289,28 @@ class _SnippetsManagerWorkspaceState extends State<_SnippetsManagerWorkspace> {
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            SizedBox(width: 224, child: categoriesPane),
-            Container(width: 1, color: palette.hairline),
+            SizedBox(
+              width: _categoryWidth.clamp(180.0, 340.0),
+              child: categoriesPane,
+            ),
+            ResizableSplitHandle(
+              onDragDelta: (dx) => setState(
+                () =>
+                    _categoryWidth = (_categoryWidth + dx).clamp(180.0, 340.0),
+              ),
+              onDoubleTap: () => setState(() => _categoryWidth = 224),
+            ),
             Expanded(child: listPane),
-            Container(width: 1, color: palette.hairline),
-            SizedBox(width: 416, child: editorPane),
+            ResizableSplitHandle(
+              onDragDelta: (dx) => setState(
+                () => _editorWidth = (_editorWidth - dx).clamp(320.0, 580.0),
+              ),
+              onDoubleTap: () => setState(() => _editorWidth = 416),
+            ),
+            SizedBox(
+              width: _editorWidth.clamp(320.0, 580.0),
+              child: editorPane,
+            ),
           ],
         );
       },
@@ -2988,6 +3027,7 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
   bool _draftEdited = false;
   bool get _creatingDraft => _draftKey != null;
   int _mobilePane = 0; // 0: List, 1: Editor
+  double _presetEditorWidth = 460;
 
   List<Preset> get _visible => widget.controller.filterPresets(
     category: _category,
@@ -3806,8 +3846,19 @@ class _PresetsManagerWorkspaceState extends State<_PresetsManagerWorkspace> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(child: presetListPane(compact: false)),
-            Container(width: 1, color: palette.hairline),
-            SizedBox(width: 460, child: presetEditorPane),
+            ResizableSplitHandle(
+              onDragDelta: (dx) => setState(
+                () => _presetEditorWidth = (_presetEditorWidth - dx).clamp(
+                  340.0,
+                  640.0,
+                ),
+              ),
+              onDoubleTap: () => setState(() => _presetEditorWidth = 460),
+            ),
+            SizedBox(
+              width: _presetEditorWidth.clamp(340.0, 640.0),
+              child: presetEditorPane,
+            ),
           ],
         );
       },

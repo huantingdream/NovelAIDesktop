@@ -10,6 +10,8 @@ import '../../core/models/story_models.dart';
 import '../../core/models/studio_images.dart';
 import '../../core/platform/desktop_platform.dart';
 import '../../core/services/file_transfer_service.dart';
+import '../../core/services/image_clipboard.dart';
+import '../../core/services/png_metadata.dart';
 import '../../core/services/studio_image_codec.dart';
 import '../../core/services/vibe_files.dart';
 import '../../core/theme/app_theme.dart';
@@ -298,6 +300,295 @@ Future<void> chooseStudioImageUse(
   );
   if (purpose != null && context.mounted) {
     await addStudioImage(context, controller, purpose, readBytes: readBytes);
+  }
+}
+
+/// Reads one or more images from the OS clipboard and lets the user import
+/// NovelAI PNG parameters (when present on a single PNG) or attach them as
+/// base / reference / vibe images.
+Future<void> pasteStudioImagesFromClipboard(
+  BuildContext context,
+  AppController controller,
+) async {
+  final s = controller.strings;
+  final pasted = await ImageClipboard.readImages();
+  if (!context.mounted) return;
+  if (pasted.isEmpty) {
+    showStudioFeedback(
+      context,
+      s.t('剪贴板中没有可用图片', 'No image found in clipboard'),
+    );
+    return;
+  }
+
+  final meta = pasted.length == 1
+      ? PngMetadataParser.tryParse(pasted.first)
+      : null;
+  final hasMeta =
+      meta != null &&
+      (meta.prompt.trim().isNotEmpty ||
+          meta.negative.trim().isNotEmpty ||
+          meta.seed != null ||
+          meta.steps != null);
+  final model = controller.config.model;
+  final purposes = [
+    for (final use in ImagePurpose.values)
+      if (use.supported(model) &&
+          (pasted.length == 1 || use != ImagePurpose.base))
+        use,
+  ];
+  if (purposes.isEmpty && !hasMeta) {
+    showStudioFeedback(
+      context,
+      s.t(
+        '当前模型仅支持单张底图，请复制单张图片后重试',
+        'Current model supports a single base image only',
+      ),
+    );
+    return;
+  }
+
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (ctx) {
+      final palette = StudioPalette.of(ctx);
+      final primary = Theme.of(ctx).colorScheme.primary;
+      return Dialog(
+        insetPadding: const EdgeInsets.all(16),
+        backgroundColor: palette.panelBg,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(color: palette.hairline),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        pasted.length == 1
+                            ? s.t('从剪贴板导入图片', 'Import Clipboard Image')
+                            : s.t(
+                                '从剪贴板导入 ${pasted.length} 张图片',
+                                'Import ${pasted.length} Clipboard Images',
+                              ),
+                        style: Theme.of(ctx).textTheme.titleMedium,
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (hasMeta) ...[
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => Navigator.pop(ctx, 'metadata'),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.accentSoft,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: primary.withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: primary.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Icon(
+                              Icons.tune_rounded,
+                              size: 18,
+                              color: primary,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  s.t(
+                                    '导入 NovelAI 生图参数',
+                                    'Import NovelAI Parameters',
+                                  ),
+                                  style: Theme.of(ctx).textTheme.titleSmall,
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  s.t(
+                                    '检测到 PNG 内嵌元数据，自动填充提示词与设置',
+                                    'Detected embedded PNG metadata; load prompts & settings',
+                                  ),
+                                  style: Theme.of(ctx).textTheme.labelSmall
+                                      ?.copyWith(color: palette.mutedText),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                for (final use in purposes) ...[
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => Navigator.pop(ctx, use.name),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.elevatedBg,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.hairline),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: palette.accentSoft,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Icon(use.icon, size: 18, color: primary),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              use.title(s.zh),
+                              style: Theme.of(ctx).textTheme.titleSmall,
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: palette.mutedText,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text(s.t('取消', 'Cancel')),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  if (choice == null || !context.mounted) return;
+  if (choice == 'metadata' && hasMeta) {
+    controller.importMetadataToStudio(meta);
+    showStudioFeedback(
+      context,
+      s.t('已从剪贴板 PNG 导入生图参数', 'Imported parameters from clipboard PNG'),
+    );
+    return;
+  }
+  final purpose = ImagePurpose.values
+      .where((u) => u.name == choice)
+      .firstOrNull;
+  if (purpose == null) return;
+  final endpoint = controller.imageBaseUrl;
+  try {
+    final additions = <StudioImage>[];
+    for (var i = 0; i < pasted.length; i++) {
+      final bytes = await StudioImageCodec.importImage(pasted[i]);
+      additions.add(
+        StudioImage(
+          bytes: bytes,
+          name: pasted.length == 1
+              ? s.t('剪贴板图片', 'Clipboard image')
+              : s.t('剪贴板图片 ${i + 1}', 'Clipboard image ${i + 1}'),
+          purpose: purpose,
+          strength: switch (purpose) {
+            ImagePurpose.base => .7,
+            ImagePurpose.precise => 1.0,
+            ImagePurpose.vibe => .6,
+          },
+          information: model == NaiModel.v45Full ? .7 : 1,
+        ),
+      );
+      if (purpose == ImagePurpose.base) break;
+    }
+    if (additions.isEmpty ||
+        !context.mounted ||
+        controller.imageBaseUrl != endpoint) {
+      return;
+    }
+    var images = controller.studioImages;
+    for (final item in additions) {
+      images = images.add(item);
+    }
+    if (purpose == ImagePurpose.base && controller.config.img2img == null) {
+      final added = additions.single;
+      controller.updateConfig(
+        controller.config.copyWith(
+          img2img: Img2ImgSettings(
+            strength: added.strength,
+            noise: added.noise,
+            colorCorrect: added.colorCorrect,
+          ),
+        ),
+      );
+    }
+    if (purpose == ImagePurpose.vibe && model.isV4Family && !model.isV5) {
+      for (final item in additions) {
+        await controller.vibeCache.read(item, model, endpoint);
+      }
+      if (!context.mounted || controller.imageBaseUrl != endpoint) return;
+    }
+    controller.updateStudioImages(images);
+    showStudioFeedback(
+      context,
+      s.t(
+        '已从剪贴板添加 ${additions.length} 张${purpose.title(true)}',
+        'Added ${additions.length} ${purpose.title(false)} from clipboard',
+      ),
+    );
+  } catch (_) {
+    if (context.mounted) {
+      showStudioFeedback(
+        context,
+        s.t('剪贴板图片格式不受支持或超出大小限制', 'Clipboard image is invalid or too large'),
+      );
+    }
   }
 }
 

@@ -130,16 +130,13 @@ class ImageEditRequest {
     final additional = inputs.extraPerImage(cfg.model) + newEncodings * 2;
     if (waived) return additional;
     // Same snapped dimensions as the request. Actual prices are set by NovelAI.
-    final base =
-        (cfg.width *
-                cfg.height *
-                (2.951823174884865e-6 +
-                    cfg.effectiveSteps * 5.753298233447344e-7))
-            .ceil();
-    final weight = (cfg.model.isV5 ? 1.5 : 1.0) * (cfg.isV5Medium ? .58 : 1.0);
-    return max(
-          2,
-          (base * weight * (tool == ImageTool.enhance ? strength : 1)).ceil(),
+    return NovelAiImageService.estimateSingleImageAnlas(
+          width: cfg.width,
+          height: cfg.height,
+          steps: cfg.effectiveSteps,
+          model: cfg.model,
+          isV5Medium: cfg.isV5Medium,
+          strengthMultiplier: tool == ImageTool.enhance ? strength : 1.0,
         ) +
         additional;
   }

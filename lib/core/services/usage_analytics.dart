@@ -2,6 +2,7 @@ import 'dart:math';
 
 import '../models/account_models.dart';
 import '../models/generation_models.dart';
+import '../models/story_models.dart';
 
 class ModelUsageSlice {
   const ModelUsageSlice({
@@ -78,6 +79,44 @@ class DetailedUsageInsights {
 
   double get freeRatio =>
       totalImages > 0 ? (freeImages / totalImages).clamp(0.0, 1.0) : 0.0;
+}
+
+class StoryModelUsageSlice {
+  const StoryModelUsageSlice({
+    required this.label,
+    required this.runs,
+    required this.chars,
+    required this.ratio,
+  });
+
+  final String label;
+  final int runs;
+  final int chars;
+  final double ratio;
+}
+
+class StoryUsageInsights {
+  const StoryUsageInsights({
+    required this.totalRuns,
+    required this.totalChars,
+    required this.last7DaysRuns,
+    required this.last7DaysChars,
+    required this.monthRuns,
+    required this.monthChars,
+    required this.activeDays,
+    required this.currentStreakDays,
+    required this.modelSlices,
+  });
+
+  final int totalRuns;
+  final int totalChars;
+  final int last7DaysRuns;
+  final int last7DaysChars;
+  final int monthRuns;
+  final int monthChars;
+  final int activeDays;
+  final int currentStreakDays;
+  final List<StoryModelUsageSlice> modelSlices;
 }
 
 abstract final class UsageAnalytics {
@@ -357,5 +396,89 @@ abstract final class UsageAnalytics {
       return zh ? '历史同步 / 未标注' : 'Synced / Unspecified';
     }
     return NaiModel.fromIdOrLabel(clean).shortLabel;
+  }
+
+  static StoryUsageInsights buildStoryInsights(
+    List<StoryUsageEvent> events, {
+    DateTime? now,
+    bool zh = true,
+  }) {
+    final ref = now ?? DateTime.now();
+    final monthPrefix = _dateKey(ref).substring(0, 7);
+    final sevenDaysAgoMs = DateTime(
+      ref.year,
+      ref.month,
+      ref.day,
+    ).subtract(const Duration(days: 6)).millisecondsSinceEpoch;
+    final unique = {for (final e in events) e.id: e}.values;
+
+    var totalRuns = 0;
+    var totalChars = 0;
+    var last7Runs = 0;
+    var last7Chars = 0;
+    var monthRuns = 0;
+    var monthChars = 0;
+    final activeDayKeys = <String>{};
+    final byModel = <String, ({int runs, int chars})>{};
+
+    for (final e in unique) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(e.timestampMs);
+      final dayKey = _dateKey(dt);
+      final chars = max(0, e.charsAdded);
+      totalRuns++;
+      totalChars += chars;
+      activeDayKeys.add(dayKey);
+
+      if (e.timestampMs >= sevenDaysAgoMs) {
+        last7Runs++;
+        last7Chars += chars;
+      }
+      if (dayKey.startsWith(monthPrefix)) {
+        monthRuns++;
+        monthChars += chars;
+      }
+
+      final cleanModel = e.modelId.trim();
+      final label = cleanModel.isEmpty
+          ? (zh ? '未标注模型' : 'Unspecified')
+          : cleanModel;
+      final prev = byModel[label] ?? (runs: 0, chars: 0);
+      byModel[label] = (runs: prev.runs + 1, chars: prev.chars + chars);
+    }
+
+    var streak = 0;
+    var cursor = DateTime(ref.year, ref.month, ref.day);
+    if (!activeDayKeys.contains(_dateKey(cursor))) {
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
+    while (activeDayKeys.contains(_dateKey(cursor))) {
+      streak++;
+      cursor = cursor.subtract(const Duration(days: 1));
+    }
+
+    final modelEntries = byModel.entries.toList()
+      ..sort((a, b) => b.value.runs.compareTo(a.value.runs));
+    final modelSlices = modelEntries
+        .map(
+          (e) => StoryModelUsageSlice(
+            label: e.key,
+            runs: e.value.runs,
+            chars: e.value.chars,
+            ratio: totalRuns > 0 ? e.value.runs / totalRuns : 0.0,
+          ),
+        )
+        .toList();
+
+    return StoryUsageInsights(
+      totalRuns: totalRuns,
+      totalChars: totalChars,
+      last7DaysRuns: last7Runs,
+      last7DaysChars: last7Chars,
+      monthRuns: monthRuns,
+      monthChars: monthChars,
+      activeDays: activeDayKeys.length,
+      currentStreakDays: streak,
+      modelSlices: modelSlices,
+    );
   }
 }
